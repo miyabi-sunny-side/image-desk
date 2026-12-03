@@ -2,17 +2,20 @@
 //! families of models differ in how they are loaded and in their empty latent; the sampling
 //! is the same for all of them, so that a draft and the finished picture of one seed are the
 //! same picture at two points of one schedule.
-use image_desk_catalog::{Catalog, Family, Model, Role};
+use image_desk_catalog::{Catalog, Family, Gacha, Model, Role, Settings};
 use serde_json::{Map, Value, json};
 
-/// What a picture is drawn from.
+/// What a picture is drawn from. Its settings are its own: those the catalog recommended when
+/// it was asked for, which the catalog may since have changed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Order<'a> {
     pub positive: &'a str,
     pub negative: &'a str,
-    pub width: u32,
-    pub height: u32,
     pub seed: u64,
+    /// The size, the steps, the guidance and the sampling of the finished picture.
+    pub settings: &'a Settings,
+    /// How much of the schedule of the finished picture a draft runs.
+    pub gacha: Gacha,
 }
 
 /// Which picture of an order is drawn.
@@ -26,6 +29,10 @@ pub enum Pass {
 
 /// The node of the graph whose images are the picture.
 pub const PICTURE: &str = "picture";
+
+/// The long side of a draft, in pixels: it is shrunk to it in the graph, so that what
+/// `ComfyUI` keeps of it and sends is small.
+pub const DRAFT_SIDE: u32 = 384;
 
 /// The graph that draws `order` with `model` of `catalog`. `listed` names a file of the
 /// catalog, by its path inside `models/`, as `ComfyUI` lists it, or tells that it is not there.
@@ -46,12 +53,12 @@ pub fn graph(
     let mut nodes = Nodes::default();
 
     let (weights, text_encoder, vae) = files.load(&way, &mut nodes)?;
-    let settings = &model.recommended;
+    let settings = order.settings;
     encode(&mut nodes, order, settings.cfg, &text_encoder);
     nodes.add(
         "latent",
         way.empty_latent,
-        json!({"width": order.width, "height": order.height, "batch_size": 1}),
+        json!({"width": settings.width, "height": settings.height, "batch_size": 1}),
     );
     nodes.add("noise", "RandomNoise", json!({"noise_seed": order.seed}));
     nodes.add(
@@ -78,7 +85,7 @@ pub fn graph(
     // estimate of the finished picture there: the same picture, not yet detailed
     let (sigmas, sampled) = match pass {
         Pass::Gacha => {
-            let step = share(model.gacha.cut, settings.steps);
+            let step = share(order.gacha.cut, settings.steps);
             nodes.add(
                 "cut",
                 "SplitSigmas",
@@ -111,13 +118,35 @@ pub fn graph(
         "VAEDecode",
         json!({"samples": link("sample", sampled), "vae": decoder}),
     );
+    let mut picture = link("decode", 0);
+    let (width, height) = draft_size(settings.width, settings.height);
+    if pass == Pass::Gacha && (width, height) != (settings.width, settings.height) {
+        nodes.add(
+            "shrink",
+            "ImageScale",
+            json!({"image": picture, "upscale_method": "area", "width": width, "height": height, "crop": "disabled"}),
+        );
+        picture = link("shrink", 0);
+    }
     // shown, not saved: ComfyUI keeps it among its temporary files, not in its output
-    nodes.add(
-        PICTURE,
-        "PreviewImage",
-        json!({"images": link("decode", 0)}),
-    );
+    nodes.add(PICTURE, "PreviewImage", json!({"images": picture}));
     Ok(Value::Object(nodes.0))
+}
+
+/// The size a draft of a picture of `width` by `height` is shown at: its long side
+/// [`DRAFT_SIDE`], its shape kept. A picture that is no larger keeps its size.
+#[must_use]
+pub fn draft_size(width: u32, height: u32) -> (u32, u32) {
+    let long = width.max(height);
+    if long <= DRAFT_SIDE {
+        return (width, height);
+    }
+    let scaled = |side: u32| {
+        let side =
+            (u64::from(side) * u64::from(DRAFT_SIDE) + u64::from(long) / 2) / u64::from(long);
+        u32::try_from(side).unwrap_or(DRAFT_SIDE).max(1)
+    };
+    (scaled(width), scaled(height))
 }
 
 /// What sets a family apart in drawing, besides the files of its model.
@@ -419,18 +448,32 @@ models:
         move |path| (!paths.contains(&path)).then(|| everything(path)).flatten()
     }
 
-    const ORDER: Order = Order {
-        positive: "a girl standing in a field of flowers, blue sky",
-        negative: "blurry",
-        width: 832,
-        height: 1216,
-        seed: 1_234_567_890_123,
-    };
+    const POSITIVE: &str = "a girl standing in a field of flowers, blue sky";
+    const NEGATIVE: &str = "blurry";
+    const SEED: u64 = 1_234_567_890_123;
+
+    /// The order of the tests for `model`: drawn as the catalog recommends, at 832x1216.
+    fn order(model: &Model) -> (Settings, Gacha) {
+        let settings = Settings {
+            width: 832,
+            height: 1216,
+            ..model.recommended.clone()
+        };
+        (settings, model.gacha)
+    }
 
     fn draw(id: &str, pass: Pass, listed: &dyn Fn(&str) -> Option<String>) -> Value {
         let catalog = catalog();
         let model = catalog.model(id).expect("the model is in the catalog");
-        graph(&catalog, model, &ORDER, pass, listed)
+        let (settings, gacha) = order(model);
+        let order = Order {
+            positive: POSITIVE,
+            negative: NEGATIVE,
+            seed: SEED,
+            settings: &settings,
+            gacha,
+        };
+        graph(&catalog, model, &order, pass, listed)
             .unwrap_or_else(|error| panic!("{id} {pass:?}: {error}"))
     }
 
@@ -458,17 +501,25 @@ models:
             .to_owned()
     }
 
+    /// The decoding of the picture of `PICTURE`, a draft shrunk after it.
+    fn decoded(graph: &Value) -> &str {
+        assert_eq!(class(graph, PICTURE), "PreviewImage", "{graph:#}");
+        let (mut decode, _) = source(graph, PICTURE, "images");
+        if class(graph, decode) == "ImageScale" {
+            decode = source(graph, decode, "image").0;
+        }
+        assert_eq!(class(graph, decode), "VAEDecode");
+        decode
+    }
+
     /// The node that makes the picture: the image of `PICTURE`, through its decoder.
     fn decoder(graph: &Value) -> (&str, u64) {
-        assert_eq!(class(graph, PICTURE), "PreviewImage", "{graph:#}");
-        let (decode, _) = source(graph, PICTURE, "images");
-        assert_eq!(class(graph, decode), "VAEDecode");
-        source(graph, decode, "vae")
+        source(graph, decoded(graph), "vae")
     }
 
     /// The sampler of the picture and the output of it that is decoded.
     fn sampled(graph: &Value) -> (&str, u64) {
-        let (decode, _) = source(graph, PICTURE, "images");
+        let decode = decoded(graph);
         let (sample, slot) = source(graph, decode, "samples");
         assert_eq!(class(graph, sample), "SamplerCustomAdvanced");
         (sample, slot)
@@ -533,7 +584,7 @@ models:
         let graph = draw("sample-anima", Pass::Final, &everything);
         let (sample, _) = sampled(&graph);
         let (guider, _) = source(&graph, sample, "guider");
-        for (input, text) in [("positive", ORDER.positive), ("negative", ORDER.negative)] {
+        for (input, text) in [("positive", POSITIVE), ("negative", NEGATIVE)] {
             let (encode, _) = source(&graph, guider, input);
             assert_eq!(class(&graph, encode), "CLIPTextEncode", "{input}");
             assert_eq!(
@@ -575,7 +626,7 @@ models:
         let (positive, _) = source(&graph, guider, "positive");
         assert_eq!(source(&graph, negative, "conditioning"), (positive, 0));
         assert!(
-            !graph.to_string().contains(ORDER.negative),
+            !graph.to_string().contains(NEGATIVE),
             "the negative is nowhere: {graph:#}"
         );
     }
@@ -768,6 +819,87 @@ models:
     }
 
     #[test]
+    fn the_order_is_drawn_with_its_own_settings_whatever_the_catalog_recommends_now() {
+        let catalog = catalog();
+        let model = catalog.model("sample-anima").unwrap();
+        let settings = Settings {
+            width: 640,
+            height: 960,
+            steps: 12,
+            cfg: 3.5,
+            sampler: "euler".into(),
+            scheduler: "beta".into(),
+        };
+        let order = Order {
+            positive: POSITIVE,
+            negative: NEGATIVE,
+            seed: 7,
+            settings: &settings,
+            gacha: Gacha { cut: 0.5 },
+        };
+        let finished = graph(&catalog, model, &order, Pass::Final, &everything).unwrap();
+        let (sample, _) = sampled(&finished);
+        let (sigmas, _) = source(&finished, sample, "sigmas");
+        let inputs = &node(&finished, sigmas)["inputs"];
+        assert_eq!(
+            (&inputs["scheduler"], &inputs["steps"]),
+            (&json!("beta"), &json!(12))
+        );
+        let (guider, _) = source(&finished, sample, "guider");
+        assert_eq!(node(&finished, guider)["inputs"]["cfg"], json!(3.5));
+        let (sampler, _) = source(&finished, sample, "sampler");
+        assert_eq!(
+            node(&finished, sampler)["inputs"]["sampler_name"],
+            json!("euler")
+        );
+        let (latent, _) = source(&finished, sample, "latent_image");
+        assert_eq!(
+            (
+                &node(&finished, latent)["inputs"]["width"],
+                &node(&finished, latent)["inputs"]["height"]
+            ),
+            (&json!(640), &json!(960))
+        );
+        let draft = graph(&catalog, model, &order, Pass::Gacha, &everything).unwrap();
+        let (split, _) = source(&draft, sampled(&draft).0, "sigmas");
+        assert_eq!(
+            node(&draft, split)["inputs"]["step"],
+            json!(6),
+            "half of 12"
+        );
+    }
+
+    #[test]
+    fn a_draft_is_shrunk_to_its_long_side_before_it_is_shown_and_a_finished_picture_is_not() {
+        let draft = draw("sample-anima", Pass::Gacha, &everything);
+        let (shrink, _) = source(&draft, PICTURE, "images");
+        assert_eq!(class(&draft, shrink), "ImageScale");
+        let inputs = &node(&draft, shrink)["inputs"];
+        // 832x1216 to a long side of 384, the shape kept
+        assert_eq!(
+            (&inputs["width"], &inputs["height"]),
+            (&json!(263), &json!(384))
+        );
+        assert_eq!(
+            (&inputs["upscale_method"], &inputs["crop"]),
+            (&json!("area"), &json!("disabled"))
+        );
+        let finished = draw("sample-anima", Pass::Final, &everything);
+        let (shown, _) = source(&finished, PICTURE, "images");
+        assert_eq!(class(&finished, shown), "VAEDecode", "at its own size");
+    }
+
+    #[test]
+    fn a_draft_has_a_long_side_of_384_and_one_that_is_no_larger_keeps_its_size() {
+        assert_eq!(draft_size(1024, 1024), (384, 384));
+        assert_eq!(draft_size(1344, 768), (384, 219));
+        assert_eq!(draft_size(832, 1216), (263, 384));
+        assert_eq!(draft_size(384, 256), (384, 256));
+        assert_eq!(draft_size(256, 320), (256, 320));
+        assert_eq!(draft_size(8000, 16), (384, 1), "never nothing");
+    }
+
+    #[test]
     fn a_draft_is_decoded_by_the_tiny_autoencoder_of_the_family_when_comfyui_has_it() {
         for (id, tiny) in [
             ("sample-xl", "taesdxl"),
@@ -825,7 +957,15 @@ models:
         ] {
             let model = catalog.model(id).unwrap();
             let listed = |p: &str| (p != path).then(|| everything(p)).flatten();
-            let error = graph(&catalog, model, &ORDER, Pass::Final, &listed)
+            let (settings, gacha) = order(model);
+            let order = Order {
+                positive: POSITIVE,
+                negative: NEGATIVE,
+                seed: SEED,
+                settings: &settings,
+                gacha,
+            };
+            let error = graph(&catalog, model, &order, Pass::Final, &listed)
                 .expect_err(&format!("{id} without {path}"));
             assert!(error.contains(path), "{error}");
         }
@@ -881,10 +1021,18 @@ models:
             )
             .unwrap();
             let catalog = image_desk_catalog::parse(&text).expect(&text);
+            let (settings, gacha) = order(&catalog.models[0]);
+            let order = Order {
+                positive: POSITIVE,
+                negative: NEGATIVE,
+                seed: SEED,
+                settings: &settings,
+                gacha,
+            };
             let error = graph(
                 &catalog,
                 &catalog.models[0],
-                &ORDER,
+                &order,
                 Pass::Final,
                 &everything,
             )
@@ -897,8 +1045,16 @@ models:
     fn every_model_of_the_built_in_catalog_can_be_drawn_both_ways() {
         let catalog = image_desk_catalog::parse(crate::catalog::BUILT_IN).unwrap();
         for model in &catalog.models {
+            let (settings, gacha) = order(model);
+            let order = Order {
+                positive: POSITIVE,
+                negative: NEGATIVE,
+                seed: SEED,
+                settings: &settings,
+                gacha,
+            };
             for pass in [Pass::Gacha, Pass::Final] {
-                let graph = graph(&catalog, model, &ORDER, pass, &everything)
+                let graph = graph(&catalog, model, &order, pass, &everything)
                     .unwrap_or_else(|error| panic!("{} {pass:?}: {error}", model.id));
                 decoder(&graph);
             }

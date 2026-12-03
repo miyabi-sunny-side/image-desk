@@ -14,7 +14,10 @@ use image_desk::{
     Desk, catalog,
     cli::{self, Cli},
     comfyui::ComfyUi,
-    config, db, switches,
+    config, db,
+    jobs::{self, Jobs},
+    switches,
+    worker::Worker,
 };
 use image_desk_paths::{self as paths, System};
 use tokio::net::TcpListener;
@@ -74,13 +77,14 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
         None => paths::state(system, |key| std::env::var_os(key))
             .ok_or("no state directory is known here: give --state DIR")?,
     };
-    let database = open_state(&state)?;
+    let jobs = open_state(&state)?;
     info!(
         config = %config_path.display(),
         state = %state.display(),
         video_desk = switches.video_desk,
         restricted_categories = switches.restricted_categories,
         comfyui = %config.comfyui,
+        manage_models = config.manage_models,
         models = catalog.models.len(),
         catalogs = 1 + config.catalogs.len(),
         "the desk is open"
@@ -89,7 +93,17 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
         switches,
         catalog: Arc::new(catalog),
         comfyui: ComfyUi::new(&config.comfyui, http),
+        jobs,
     };
+    let worker = tokio::spawn(
+        Worker {
+            jobs: desk.jobs.clone(),
+            comfyui: desk.comfyui.clone(),
+            catalog: desk.catalog.clone(),
+            manage_models: config.manage_models,
+        }
+        .work(),
+    );
 
     let bind_addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = TcpListener::bind(bind_addr)
@@ -97,23 +111,27 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
         .map_err(|error| format!("{bind_addr}: {error}"))?;
     info!(%bind_addr, "server listening");
 
+    let desk_jobs = desk.jobs.clone();
     axum::serve(listener, image_desk::app(desk))
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown_signal(desk_jobs))
         .await
         .map_err(|error| error.to_string())?;
 
-    drop(database);
+    // the job being drawn is taken up again at the next start
+    worker.abort();
     info!("server stopped");
     Ok(())
 }
 
-/// Makes the state directory if it is not there, and opens the database in it.
-fn open_state(state: &Path) -> Result<rusqlite::Connection, String> {
+/// Makes the state directory if it is not there, and opens the database and the pictures in it.
+fn open_state(state: &Path) -> Result<Jobs, String> {
     std::fs::create_dir_all(state).map_err(|error| format!("{}: {error}", state.display()))?;
-    db::open(&state.join(db::FILE))
+    let database = db::open(&state.join(db::FILE))?;
+    Jobs::new(database, &state.join(jobs::PICTURES))
 }
 
-async fn shutdown_signal() {
+/// Waits for a stop signal, and then has the requests that wait for a change of `jobs` answer.
+async fn shutdown_signal(jobs: Jobs) {
     let ctrl_c = async {
         tokio::signal::ctrl_c()
             .await
@@ -137,4 +155,5 @@ async fn shutdown_signal() {
     }
 
     info!("shutdown signal received");
+    jobs.close();
 }

@@ -1,0 +1,276 @@
+//! The routes of the gachas, their candidates, the finished pictures and the queue, under
+//! `/api`. Errors are told as `{"error": "..."}`.
+use axum::{
+    Json, Router,
+    extract::{FromRequestParts, Path, Query, State, rejection::JsonRejection},
+    http::{StatusCode, header, request::Parts},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::json;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::Desk;
+use crate::jobs::Status;
+use crate::orders::{self, Asked};
+use crate::queue::Kind;
+use crate::store::{FinalView, GachaView, Refused};
+
+/// How many gachas or finished pictures a list holds when it is not told, and at most.
+const PAGE: u32 = 20;
+const PAGE_MAX: u32 = 100;
+/// How long `GET /api/queue?after=` waits for a change before it answers as things are.
+const LONG_POLL: Duration = Duration::from_secs(25);
+
+pub fn routes() -> Router<Desk> {
+    Router::new()
+        .route("/gachas", get(gachas).post(add_gacha))
+        .route("/gachas/{id}", get(gacha).delete(delete_gacha))
+        .route("/gachas/{id}/cancel", post(cancel_gacha))
+        .route("/candidates/{id}/picture", get(candidate_picture))
+        .route("/finals", get(finals).post(add_final))
+        .route("/finals/{id}", get(final_view).delete(delete_final))
+        .route("/finals/{id}/cancel", post(cancel_final))
+        .route("/finals/{id}/picture", get(final_picture))
+        .route("/queue", get(queue))
+}
+
+/// An error, told with its status.
+#[derive(Debug)]
+struct Failure(StatusCode, String);
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error": self.1}))).into_response()
+    }
+}
+
+impl From<Refused> for Failure {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::NotFound(why) => Self(StatusCode::NOT_FOUND, why),
+            Refused::Conflict(why) => Self(StatusCode::CONFLICT, why),
+            Refused::Failed(why) => {
+                tracing::error!(%why, "the jobs failed");
+                Self(StatusCode::INTERNAL_SERVER_ERROR, why)
+            }
+        }
+    }
+}
+
+fn bad(why: impl Into<String>) -> Failure {
+    Failure(StatusCode::BAD_REQUEST, why.into())
+}
+
+/// A body that is no JSON of the form asked for.
+fn unreadable(rejection: &JsonRejection) -> Failure {
+    bad(rejection.body_text())
+}
+
+/// The id in the path of a route, refused as other errors are when it is no number.
+struct Id(i64);
+
+impl<S: Send + Sync> FromRequestParts<S> for Id {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Failure> {
+        Path::<i64>::from_request_parts(parts, state)
+            .await
+            .map(|Path(id)| Self(id))
+            .map_err(|rejection| bad(rejection.body_text()))
+    }
+}
+
+/// The query of a request, refused as other errors are when it is not of the form asked for.
+struct Asking<T>(T);
+
+impl<S: Send + Sync, T: DeserializeOwned> FromRequestParts<S> for Asking<T> {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Failure> {
+        Query::<T>::from_request_parts(parts, state)
+            .await
+            .map(|Query(query)| Self(query))
+            .map_err(|rejection| bad(rejection.body_text()))
+    }
+}
+
+/// A number no one can guess, to choose a seed with.
+fn random() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    hasher.write_u128(now.as_nanos());
+    hasher.finish()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Page {
+    /// The id the list goes on below.
+    before: Option<i64>,
+    limit: Option<u32>,
+}
+
+impl Page {
+    fn limit(&self) -> u32 {
+        self.limit.unwrap_or(PAGE).clamp(1, PAGE_MAX)
+    }
+}
+
+/// `POST /api/gachas`: draws a gacha of the model and the prompts asked for, with a candidate
+/// for each seed. A model whose files `ComfyUI` says it lacks is refused; when it cannot say,
+/// the gacha waits for it.
+async fn add_gacha(
+    State(desk): State<Desk>,
+    asked: Result<Json<Asked>, JsonRejection>,
+) -> Result<(StatusCode, Json<GachaView>), Failure> {
+    let Json(asked) = asked.map_err(|rejection| unreadable(&rejection))?;
+    let (recipe, seeds) = orders::gacha(&desk.catalog, asked, random()).map_err(bad)?;
+    if let Some(model) = desk.catalog.model(&recipe.model) {
+        let paths = model.files.iter().map(|file| file.path.as_str());
+        if let Ok(installed) = desk.comfyui.installed(paths).await {
+            let missing = model.missing(|path| installed.has(path));
+            if !missing.is_empty() {
+                return Err(bad(format!(
+                    "model: ComfyUI does not have {}",
+                    missing.join(", ")
+                )));
+            }
+        }
+    }
+    let view = desk.jobs.add_gacha(&recipe, &seeds)?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// `GET /api/gachas?before=&limit=`: the gachas, the last asked for first.
+async fn gachas(
+    State(desk): State<Desk>,
+    Asking(page): Asking<Page>,
+) -> Result<Json<serde_json::Value>, Failure> {
+    let gachas = desk.jobs.gachas(page.before, page.limit())?;
+    Ok(Json(json!({ "gachas": gachas })))
+}
+
+async fn gacha(State(desk): State<Desk>, Id(id): Id) -> Result<Json<GachaView>, Failure> {
+    Ok(Json(desk.jobs.gacha(id)?))
+}
+
+/// `POST /api/gachas/{id}/cancel`: cancels the candidates still to be drawn.
+async fn cancel_gacha(State(desk): State<Desk>, Id(id): Id) -> Result<Json<GachaView>, Failure> {
+    desk.jobs.cancel(Kind::Draft, id)?;
+    Ok(Json(desk.jobs.gacha(id)?))
+}
+
+async fn delete_gacha(State(desk): State<Desk>, Id(id): Id) -> Result<StatusCode, Failure> {
+    desk.jobs.delete(Kind::Draft, id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn candidate_picture(State(desk): State<Desk>, Id(id): Id) -> Result<Response, Failure> {
+    let bytes = desk.jobs.picture(Kind::Draft, id)?;
+    Ok(picture("image/webp", None, bytes))
+}
+
+/// A picture of a job: what it is, and the name it is saved by. The picture of a job never
+/// changes once it is drawn.
+fn picture(content_type: &'static str, name: Option<String>, bytes: Vec<u8>) -> Response {
+    let mut response = (
+        [
+            (header::CONTENT_TYPE, content_type),
+            (
+                header::CACHE_CONTROL,
+                "private, max-age=31536000, immutable",
+            ),
+        ],
+        bytes,
+    )
+        .into_response();
+    if let Some(name) = name
+        && let Ok(value) = format!("inline; filename=\"{name}\"").parse()
+    {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_DISPOSITION, value);
+    }
+    response
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FinalAsked {
+    /// The candidate whose finished picture is asked for.
+    candidate: i64,
+}
+
+/// `POST /api/finals`: asks for the finished picture of a drawn candidate: 201 when it is asked
+/// for now, 200 with the one asked for before while that is to be drawn or drawn.
+async fn add_final(
+    State(desk): State<Desk>,
+    asked: Result<Json<FinalAsked>, JsonRejection>,
+) -> Result<(StatusCode, Json<FinalView>), Failure> {
+    let Json(asked) = asked.map_err(|rejection| unreadable(&rejection))?;
+    let (view, added) = desk.jobs.add_final(asked.candidate)?;
+    let status = if added {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(view)))
+}
+
+/// `GET /api/finals?before=&limit=`: the finished pictures, the last asked for first.
+async fn finals(
+    State(desk): State<Desk>,
+    Asking(page): Asking<Page>,
+) -> Result<Json<serde_json::Value>, Failure> {
+    let finals = desk.jobs.finals(page.before, page.limit())?;
+    Ok(Json(json!({ "finals": finals })))
+}
+
+async fn final_view(State(desk): State<Desk>, Id(id): Id) -> Result<Json<FinalView>, Failure> {
+    Ok(Json(desk.jobs.final_view(id)?))
+}
+
+async fn cancel_final(State(desk): State<Desk>, Id(id): Id) -> Result<Json<FinalView>, Failure> {
+    desk.jobs.cancel(Kind::Final, id)?;
+    Ok(Json(desk.jobs.final_view(id)?))
+}
+
+async fn delete_final(State(desk): State<Desk>, Id(id): Id) -> Result<StatusCode, Failure> {
+    desk.jobs.delete(Kind::Final, id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn final_picture(State(desk): State<Desk>, Id(id): Id) -> Result<Response, Failure> {
+    let bytes = desk.jobs.picture(Kind::Final, id)?;
+    Ok(picture(
+        "image/png",
+        Some(format!("image-desk-{id}.png")),
+        bytes,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct After {
+    /// The revision the page saw last: the answer waits for another.
+    after: Option<u64>,
+}
+
+/// `GET /api/queue?after=`: where the queue stands. With the revision the page saw last, the
+/// answer waits until something changes, or a while.
+async fn queue(
+    State(desk): State<Desk>,
+    Asking(after): Asking<After>,
+) -> Result<Json<Status>, Failure> {
+    let status = desk.jobs.status()?;
+    if after.after != Some(status.revision) {
+        return Ok(Json(status));
+    }
+    desk.jobs.changed_from(status.revision, LONG_POLL).await;
+    Ok(Json(desk.jobs.status()?))
+}

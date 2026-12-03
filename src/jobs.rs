@@ -1,0 +1,463 @@
+//! The jobs of the desk as the routes and the worker share them: the database, the folder the
+//! pictures are kept in, what tells the worker that there is something to do, and the
+//! revision that tells the page that something changed.
+//!
+//! A picture is kept as a file named by the id and the kind of its job (`12.webp` for a draft,
+//! `13.png` for a finished one) in the folder `pictures` of the state directory. The database
+//! keeps no path, so that the state directory can be moved, and the same on every system.
+use image_desk_catalog::Family;
+use rusqlite::Connection;
+use serde::Serialize;
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::{Notify, watch};
+
+use crate::orders::Recipe;
+use crate::queue::{self, Kind, State};
+use crate::store::{self, FinalView, GachaView, Job, Refused};
+
+/// The folder of the state directory the pictures are kept in.
+pub const PICTURES: &str = "pictures";
+
+/// The jobs of the desk. Clones share them.
+#[derive(Debug, Clone)]
+pub struct Jobs {
+    shared: Arc<Shared>,
+}
+
+#[derive(Debug)]
+struct Shared {
+    db: Mutex<Connection>,
+    pictures: PathBuf,
+    /// The number of this database among others.
+    instance: u64,
+    /// Changes whenever a job, or what the worker can tell of `ComfyUI`, changes.
+    revision: watch::Sender<u64>,
+    /// Wakes the worker: there is a job to draw, or the one it draws may have been cancelled.
+    wake: Notify,
+    /// Why `ComfyUI` could not be reached the last time it was asked, until it is again.
+    comfyui_error: Mutex<Option<String>>,
+    /// The desk is stopping: no request waits for a change any more.
+    closing: AtomicBool,
+}
+
+/// Where the queue stands.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Status {
+    /// Changes whenever anything of the jobs changes: a page that saw another one reads them
+    /// again.
+    pub revision: u64,
+    /// The job being drawn, if any.
+    pub running: Option<Running>,
+    /// How many jobs wait to be drawn.
+    pub waiting: usize,
+    /// Why `ComfyUI` could not be reached, while it cannot.
+    pub comfyui_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Running {
+    pub id: i64,
+    pub kind: Kind,
+}
+
+/// Now, as Unix time in milliseconds.
+#[must_use]
+pub fn now() -> i64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// The name of the file of the picture of job `id`, which draws `kind`.
+#[must_use]
+pub fn file_name(id: i64, kind: Kind) -> String {
+    match kind {
+        Kind::Draft => format!("{id}.webp"),
+        Kind::Final => format!("{id}.png"),
+    }
+}
+
+impl Jobs {
+    /// The jobs of the database `conn`, whose pictures are kept in the folder `pictures`, made
+    /// when the first is.
+    ///
+    /// # Errors
+    ///
+    /// Tells why the database cannot be read.
+    pub fn new(conn: Connection, pictures: &Path) -> Result<Self, String> {
+        let instance = store::instance(&conn).map_err(|error| format!("{error:?}"))?;
+        // a page that read the jobs before a restart reads them again
+        let (revision, _) = watch::channel(now().cast_unsigned());
+        Ok(Self {
+            shared: Arc::new(Shared {
+                db: Mutex::new(conn),
+                pictures: pictures.to_owned(),
+                instance,
+                revision,
+                wake: Notify::new(),
+                comfyui_error: Mutex::new(None),
+                closing: AtomicBool::new(false),
+            }),
+        })
+    }
+
+    fn db(&self) -> MutexGuard<'_, Connection> {
+        // a panic while the lock was held leaves the database as SQLite left it
+        self.shared
+            .db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Tells the page that something changed, and the worker to look again.
+    fn changed(&self) {
+        self.shared.revision.send_modify(|revision| *revision += 1);
+        self.shared.wake.notify_one();
+    }
+
+    fn path(&self, id: i64, kind: Kind) -> PathBuf {
+        self.shared.pictures.join(file_name(id, kind))
+    }
+
+    /// The number of this database among others.
+    #[must_use]
+    pub fn instance(&self) -> u64 {
+        self.shared.instance
+    }
+
+    /// Adds a gacha of `recipe` with a candidate for each of `seeds`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when the database failed.
+    pub fn add_gacha(&self, recipe: &Recipe, seeds: &[u64]) -> Result<GachaView, Refused> {
+        let view = {
+            let mut db = self.db();
+            let id = store::add_gacha(&mut db, recipe, seeds, now())?;
+            store::gacha(&db, id)?.ok_or_else(|| Refused::Failed("the gacha is gone".into()))?
+        };
+        self.changed();
+        Ok(view)
+    }
+
+    /// Asks for the finished picture of candidate `candidate`, and answers with it and whether
+    /// it was asked for now: one asked for before is answered while it is still to be drawn
+    /// or drawn.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when there is no such candidate or it is not drawn.
+    pub fn add_final(&self, candidate: i64) -> Result<(FinalView, bool), Refused> {
+        let (view, added) = {
+            let mut db = self.db();
+            let (id, added) = store::add_final(&mut db, candidate, now())?;
+            let view = store::final_view(&db, id)?
+                .ok_or_else(|| Refused::Failed("the finished picture is gone".into()))?;
+            (view, added)
+        };
+        if added {
+            self.changed();
+        }
+        Ok((view, added))
+    }
+
+    /// Gacha `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when it is not there.
+    pub fn gacha(&self, id: i64) -> Result<GachaView, Refused> {
+        store::gacha(&self.db(), id)?.ok_or_else(|| Refused::NotFound(format!("no gacha {id}")))
+    }
+
+    /// # Errors
+    ///
+    /// [`Refused`] when the database failed.
+    pub fn gachas(&self, before: Option<i64>, limit: u32) -> Result<Vec<GachaView>, Refused> {
+        store::gachas(&self.db(), before, limit)
+    }
+
+    /// Finished picture `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when it is not there.
+    pub fn final_view(&self, id: i64) -> Result<FinalView, Refused> {
+        store::final_view(&self.db(), id)?
+            .ok_or_else(|| Refused::NotFound(format!("no finished picture {id}")))
+    }
+
+    /// # Errors
+    ///
+    /// [`Refused`] when the database failed.
+    pub fn finals(&self, before: Option<i64>, limit: u32) -> Result<Vec<FinalView>, Refused> {
+        store::finals(&self.db(), before, limit)
+    }
+
+    /// The ids of the jobs of gacha `id` or of finished picture `id`.
+    fn ids(db: &Connection, kind: Kind, id: i64) -> Result<Vec<i64>, Refused> {
+        let ids = match kind {
+            Kind::Draft => store::candidates(db, id)?,
+            Kind::Final => store::kind(db, id)?
+                .filter(|(of, _)| *of == Kind::Final)
+                .map(|_| vec![id])
+                .unwrap_or_default(),
+        };
+        if ids.is_empty() {
+            return Err(Refused::NotFound(match kind {
+                Kind::Draft => format!("no gacha {id}"),
+                Kind::Final => format!("no finished picture {id}"),
+            }));
+        }
+        Ok(ids)
+    }
+
+    /// Cancels the candidates of gacha `id` (`Kind::Draft`) or finished picture `id`
+    /// (`Kind::Final`) that are still to be drawn. The one being drawn is stopped in `ComfyUI`
+    /// by the worker.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when it is not there.
+    pub fn cancel(&self, kind: Kind, id: i64) -> Result<(), Refused> {
+        let cancelled = {
+            let db = self.db();
+            let ids = Self::ids(&db, kind, id)?;
+            store::cancel(&db, &ids, now())?
+        };
+        if !cancelled.is_empty() {
+            self.changed();
+        }
+        Ok(())
+    }
+
+    /// Deletes gacha `id` with its candidates (`Kind::Draft`), or finished picture `id`
+    /// (`Kind::Final`), with their pictures. What is being drawn of it is stopped by the
+    /// worker.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when it is not there, or a picture could not be deleted.
+    pub fn delete(&self, kind: Kind, id: i64) -> Result<(), Refused> {
+        let result = {
+            let mut db = self.db();
+            let ids = Self::ids(&db, kind, id)?;
+            let deleted = store::delete(&mut db, &ids)?;
+            let mut failed = Vec::new();
+            for (id, kind) in deleted {
+                let path = self.path(id, kind);
+                match std::fs::remove_file(&path) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        failed.push(format!("{}: {error}", path.display()));
+                    }
+                    _ => {}
+                }
+            }
+            if failed.is_empty() {
+                Ok(())
+            } else {
+                Err(Refused::Failed(failed.join("; ")))
+            }
+        };
+        self.changed();
+        result
+    }
+
+    /// The picture of job `id`, which draws `kind`, once it is drawn.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when there is no such job of `kind`, it is not drawn, or its file cannot be
+    /// read.
+    pub fn picture(&self, kind: Kind, id: i64) -> Result<Vec<u8>, Refused> {
+        let found = store::kind(&self.db(), id)?;
+        match found {
+            Some((of, State::Done)) if of == kind => {}
+            Some((of, state)) if of == kind => {
+                return Err(Refused::NotFound(format!(
+                    "the picture of {id} is not drawn: it is {state:?}"
+                )));
+            }
+            _ => return Err(Refused::NotFound(format!("no picture {id}"))),
+        }
+        let path = self.path(id, kind);
+        std::fs::read(&path)
+            .map_err(|error| Refused::Failed(format!("{}: {error}", path.display())))
+    }
+
+    /// Where the queue stands.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when the database failed.
+    pub fn status(&self) -> Result<Status, Refused> {
+        // the revision first: a change after it is told by the next one
+        let revision = *self.shared.revision.borrow();
+        let open = store::open_jobs(&self.db())?;
+        let running = open
+            .iter()
+            .find(|job| job.state == State::Running)
+            .map(|job| Running {
+                id: job.id,
+                kind: job.kind,
+            });
+        Ok(Status {
+            revision,
+            running,
+            waiting: open
+                .iter()
+                .filter(|job| job.state == State::Waiting)
+                .count(),
+            comfyui_error: self.comfyui_error(),
+        })
+    }
+
+    /// Waits until the revision is other than `seen`, at most `longest`, and not at all once
+    /// the desk is stopping.
+    pub async fn changed_from(&self, seen: u64, longest: Duration) {
+        let mut revision = self.shared.revision.subscribe();
+        let changed =
+            revision.wait_for(|now| *now != seen || self.shared.closing.load(Ordering::Relaxed));
+        let _ = tokio::time::timeout(longest, changed).await;
+    }
+
+    /// Ends the waits for a change: the desk is stopping, and waits for the requests it is
+    /// answering.
+    pub fn close(&self) {
+        self.shared.closing.store(true, Ordering::Relaxed);
+        self.shared.revision.send_modify(|revision| *revision += 1);
+    }
+
+    fn comfyui_error(&self) -> Option<String> {
+        self.shared
+            .comfyui_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Notes why `ComfyUI` could not be reached, or that it can (`None`).
+    pub fn set_comfyui_error(&self, error: Option<String>) {
+        let changed = {
+            let mut told = self
+                .shared
+                .comfyui_error
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changed = *told != error;
+            *told = error;
+            changed
+        };
+        if changed {
+            self.shared.revision.send_modify(|revision| *revision += 1);
+        }
+    }
+
+    /// The job to draw next, if any.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when the database failed.
+    pub fn next(&self) -> Result<Option<Job>, Refused> {
+        let db = self.db();
+        match queue::next(&store::open_jobs(&db)?) {
+            Some(id) => store::job(&db, id),
+            None => Ok(None),
+        }
+    }
+
+    /// Has job `id` be drawn, if it is still to be: answers whether it is.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when the database failed.
+    pub fn start(&self, id: i64) -> Result<bool, Refused> {
+        let started = store::start(&self.db(), id, now())?;
+        if started {
+            self.shared.revision.send_modify(|revision| *revision += 1);
+        }
+        Ok(started)
+    }
+
+    /// Whether job `id` is still being drawn: neither cancelled nor deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when the database failed.
+    pub fn running(&self, id: i64) -> Result<bool, Refused> {
+        Ok(matches!(
+            store::kind(&self.db(), id)?,
+            Some((_, State::Running))
+        ))
+    }
+
+    /// Keeps `picture` as the picture of job `id`, which draws `kind`, and has the job drawn,
+    /// if it is still being drawn: answers whether it was.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when the picture could not be written, or the database failed.
+    pub fn drawn(&self, id: i64, kind: Kind, picture: &[u8]) -> Result<bool, Refused> {
+        let kept = {
+            let db = self.db();
+            if !matches!(store::kind(&db, id)?, Some((_, State::Running))) {
+                return Ok(false);
+            }
+            let path = self.path(id, kind);
+            write(&path, picture)
+                .map_err(|error| Refused::Failed(format!("{}: {error}", path.display())))?;
+            store::finish(&db, id, Ok(()), now())?
+        };
+        self.changed();
+        Ok(kept)
+    }
+
+    /// Has job `id` fail for `why`, if it is still being drawn.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when the database failed.
+    pub fn failed(&self, id: i64, why: String) -> Result<(), Refused> {
+        store::finish(&self.db(), id, Err(why), now())?;
+        self.changed();
+        Ok(())
+    }
+
+    /// The family of the model of the job last given to `ComfyUI`, if any was.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when the database failed.
+    pub fn last_family(&self) -> Result<Option<Family>, Refused> {
+        store::last_family(&self.db())
+    }
+
+    /// Waits until there may be something to do: a job was added or cancelled.
+    pub async fn woken(&self) {
+        self.shared.wake.notified().await;
+    }
+
+    /// Waits `longest`, or less when there may be something to do.
+    pub async fn pause(&self, longest: Duration) {
+        let _ = tokio::time::timeout(longest, self.woken()).await;
+    }
+}
+
+/// Writes `bytes` to the file at `path` whole or not at all: to a file beside it first, which
+/// then takes its place.
+fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let part = path.with_extension("part");
+    std::fs::write(&part, bytes)?;
+    std::fs::rename(&part, path)
+}

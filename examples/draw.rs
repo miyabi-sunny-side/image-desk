@@ -18,7 +18,7 @@ use image_desk::{
     comfyui::{self, ComfyUi},
     graph::{self, Order, PICTURE, Pass},
 };
-use image_desk_catalog::{Gacha, Role};
+use image_desk_catalog::{Gacha, Role, Settings};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const USAGE: &str = "\
@@ -132,12 +132,9 @@ async fn run() -> Result<(), String> {
         &std::env::current_dir().map_err(|e| e.to_string())?,
     );
     let catalog = catalog::load(&sources, &http).await?;
-    let mut model = catalog
+    let model = catalog
         .model(&args.model)
-        .ok_or_else(|| format!("no model {} in the catalogs", args.model))?
-        .clone();
-    model.gacha = args.gacha.unwrap_or(model.gacha);
-    let model = &model;
+        .ok_or_else(|| format!("no model {} in the catalogs", args.model))?;
     let comfyui = ComfyUi::new(&args.comfyui, http);
     let installed = comfyui
         .installed(model.files.iter().map(|file| file.path.as_str()))
@@ -149,6 +146,11 @@ async fn run() -> Result<(), String> {
     let (width, height) = args
         .size
         .unwrap_or((model.recommended.width, model.recommended.height));
+    let settings = Settings {
+        width,
+        height,
+        ..model.recommended.clone()
+    };
     let listed = |path: &str| {
         let tiny = catalog
             .file(path)
@@ -162,9 +164,9 @@ async fn run() -> Result<(), String> {
         let order = Order {
             positive: &args.prompt,
             negative: &args.negative,
-            width,
-            height,
             seed,
+            settings: &settings,
+            gacha: args.gacha.unwrap_or(model.gacha),
         };
         graph::graph(&catalog, model, &order, pass, &listed)
     };
@@ -244,7 +246,11 @@ async fn picture(
         .map(|part| part.as_str())
         .collect::<Vec<_>>()
         .join("/");
-    Ok((comfyui.picture(picture).await?, kept))
+    let bytes = comfyui
+        .picture(picture)
+        .await?
+        .ok_or_else(|| format!("ComfyUI no longer has {kept}"))?;
+    Ok((bytes, kept))
 }
 
 /// Queues `graph`, stops it `after` it was queued, and tells how it ended.

@@ -280,12 +280,95 @@ pub fn queued(queue: &Value, id: &str) -> bool {
         .any(|entry| entry[1] == id)
 }
 
+/// How much memory `ComfyUI` has free, in bytes, from `stats`, the answer to
+/// `GET /system_stats`: that of its graphics cards and that of the machine, where a model that
+/// does not fit on the card lies for the most part. `None` when the answer does not tell.
+#[must_use]
+pub fn free_memory(stats: &Value) -> Option<u64> {
+    let cards: Option<u64> = stats["devices"]
+        .as_array()?
+        .iter()
+        .map(|card| card["vram_free"].as_u64())
+        .sum();
+    Some(cards? + stats["system"]["ram_free"].as_u64()?)
+}
+
+/// What a look at the memory `ComfyUI` has free tells, while it lets go of its models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// Memory is coming back, or has only just stopped to.
+    Wait,
+    /// Nothing has come back yet: `ComfyUI` is to be asked again, in case it did not hear.
+    Ask,
+    /// It has let go.
+    Done,
+}
+
+/// How many looks in a row without growth of the free memory tell that `ComfyUI` has let go.
+const CALM: u32 = 2;
+/// How many looks the models it holds are given to begin to leave.
+const PATIENCE: u32 = 10;
+/// How much the free memory may grow between two looks without a model leaving: what other
+/// programs give back. A model that leaves frees several times as much in that time.
+const RIPPLE: u64 = 512 << 20;
+
+/// Watches the memory `ComfyUI` has free while it lets go of the models it holds: it has let
+/// go once that has grown and no longer does. `ComfyUI` answers a request to let go before it
+/// does, and its worker may sleep through one that comes between two prompts, so while no
+/// memory has come back it is asked again, which wakes it.
+#[derive(Debug)]
+pub struct LettingGo {
+    /// What was free at the last look that told.
+    last: Option<u64>,
+    /// How many looks in a row found no growth.
+    calm: u32,
+    /// Memory has come back since `ComfyUI` was asked.
+    grew: bool,
+}
+
+impl LettingGo {
+    /// `before`: what was free before `ComfyUI` was asked to let go.
+    #[must_use]
+    pub const fn new(before: Option<u64>) -> Self {
+        Self {
+            last: before,
+            calm: 0,
+            grew: false,
+        }
+    }
+
+    /// Takes the next look at the free memory.
+    pub fn look(&mut self, free: Option<u64>) -> Look {
+        let grew = matches!((self.last, free), (Some(last), Some(free)) if free > last + RIPPLE);
+        self.last = free.or(self.last);
+        if grew {
+            self.grew = true;
+            self.calm = 0;
+            return Look::Wait;
+        }
+        self.calm += 1;
+        // nothing came back yet: the models are given longer to begin to leave
+        let enough = if self.grew { CALM } else { PATIENCE };
+        if self.calm >= enough {
+            Look::Done
+        } else if self.grew {
+            Look::Wait
+        } else {
+            Look::Ask
+        }
+    }
+}
+
 /// How long a question that is answered at once is given.
 const QUICK: Duration = Duration::from_secs(30);
 /// How long a picture is given to come.
 const FETCH: Duration = Duration::from_mins(2);
 /// How often the history is read while a prompt is made.
-const LOOK: Duration = Duration::from_millis(100);
+pub const LOOK: Duration = Duration::from_millis(100);
+/// How often the free memory is read while `ComfyUI` lets go of its models.
+const WATCH: Duration = Duration::from_millis(500);
+/// How long `ComfyUI` is given to let go of its models.
+const LETTING_GO: Duration = Duration::from_secs(30);
 
 /// A ComfyUI the desk asks, at its base address.
 #[derive(Debug, Clone)]
@@ -400,12 +483,12 @@ impl ComfyUi {
         }
     }
 
-    /// The bytes of `picture`.
+    /// The bytes of `picture`, or `None` when `ComfyUI` does not have it (any more).
     ///
     /// # Errors
     ///
     /// Tells that `ComfyUI` did not serve it, and why.
-    pub async fn picture(&self, picture: &Picture) -> Result<Vec<u8>, String> {
+    pub async fn picture(&self, picture: &Picture) -> Result<Option<Vec<u8>>, String> {
         let url = format!("{}/view?{}", self.base, view_query(picture));
         let answer = self
             .http
@@ -413,13 +496,17 @@ impl ComfyUi {
             .timeout(FETCH)
             .send()
             .await
-            .and_then(reqwest::Response::error_for_status)
             .map_err(|error| format!("{url}: {}", crate::whole(&error)))?;
+        if answer.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
         let bytes = answer
+            .error_for_status()
+            .map_err(|error| format!("{url}: {}", crate::whole(&error)))?
             .bytes()
             .await
             .map_err(|error| format!("{url}: {}", crate::whole(&error)))?;
-        Ok(bytes.to_vec())
+        Ok(Some(bytes.to_vec()))
     }
 
     /// Takes prompt `id` out of the queue, and interrupts it when it is the one running.
@@ -436,7 +523,7 @@ impl ComfyUi {
     }
 
     /// Asks `ComfyUI` to let go of the models it holds, which it does once it has made the
-    /// prompt it is making, if any.
+    /// prompt it is making, if any, and answers before it does.
     ///
     /// # Errors
     ///
@@ -447,6 +534,36 @@ impl ComfyUi {
             &json!({"unload_models": true, "free_memory": true}),
         )
         .await
+    }
+
+    /// Has `ComfyUI` let go of the models it holds, and waits until it has: a prompt given to
+    /// it before then would be made first, with its model beside those that were to go. So
+    /// the memory it has free is watched until it has come back ([`LettingGo`]), and it is
+    /// asked again while none has. The wait ends after a while whatever the memory does.
+    ///
+    /// # Errors
+    ///
+    /// Tells that `ComfyUI` did not take the request, and why.
+    pub async fn let_go(&self) -> Result<(), String> {
+        let mut watch = LettingGo::new(self.free_memory().await);
+        self.free().await?;
+        let deadline = tokio::time::Instant::now() + LETTING_GO;
+        loop {
+            tokio::time::sleep(WATCH).await;
+            match watch.look(self.free_memory().await) {
+                Look::Done => return Ok(()),
+                Look::Ask => self.free().await?,
+                Look::Wait => {}
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(());
+            }
+        }
+    }
+
+    /// What `ComfyUI` has free, or `None` when it does not tell.
+    async fn free_memory(&self) -> Option<u64> {
+        free_memory(&self.json("/system_stats").await.ok()?)
     }
 
     /// The JSON `ComfyUI` answers to `GET {path}`.
@@ -768,6 +885,90 @@ mod tests {
             view_query(&picture),
             "filename=a%20b%26c.png&subfolder=desk%2Fx&type=temp"
         );
+    }
+
+    #[test]
+    fn the_memory_comfyui_has_free_is_that_of_its_cards_and_of_the_machine() {
+        let stats = json!({"system": {"ram_total": 64_000, "ram_free": 7_000}, "devices": [
+            {"name": "cuda:0", "vram_total": 16_000, "vram_free": 1_000},
+            {"name": "cuda:1", "vram_total": 12_000, "vram_free": 11_500},
+        ]});
+        assert_eq!(free_memory(&stats), Some(19_500));
+        let no_card = json!({"system": {"ram_free": 7_000}, "devices": []});
+        assert_eq!(free_memory(&no_card), Some(7_000));
+        for untold in [
+            json!({}),
+            json!({"system": {"ram_free": 7_000}}),
+            json!({"system": {"ram_free": 7_000}, "devices": [{"name": "cuda:0"}]}),
+            json!({"system": {}, "devices": []}),
+        ] {
+            assert_eq!(free_memory(&untold), None, "{untold}");
+        }
+    }
+
+    const GIB: u64 = 1 << 30;
+
+    /// What the watch says to each of these readings of the free memory, in GiB.
+    fn looks(watch: &mut LettingGo, free: &[u64]) -> Vec<Look> {
+        free.iter()
+            .map(|free| watch.look(Some(free * GIB)))
+            .collect()
+    }
+
+    #[test]
+    fn comfyui_has_let_go_once_its_free_memory_no_longer_grows() {
+        use Look::{Done, Wait};
+        // a model leaves the memory of the machine first, then that of the card
+        let mut watch = LettingGo::new(Some(8 * GIB));
+        assert_eq!(
+            looks(&mut watch, &[16, 23, 30, 30, 30]),
+            [Wait, Wait, Wait, Wait, Done],
+            "no growth twice in a row"
+        );
+    }
+
+    #[test]
+    fn comfyui_is_asked_again_while_nothing_shows_that_it_heard() {
+        use Look::{Ask, Done, Wait};
+        let mut watch = LettingGo::new(Some(8 * GIB));
+        assert_eq!(
+            looks(&mut watch, &[8, 8, 20, 30, 30, 30]),
+            [Ask, Ask, Wait, Wait, Wait, Done],
+            "not asked again once memory came back"
+        );
+    }
+
+    #[test]
+    fn the_models_are_given_a_while_to_begin_to_leave_and_no_longer() {
+        let mut watch = LettingGo::new(Some(8 * GIB));
+        let said = looks(&mut watch, &[8; PATIENCE as usize]);
+        let (last, before) = said.split_last().expect("looks");
+        assert!(before.iter().all(|look| *look == Look::Ask), "{said:?}");
+        assert_eq!(
+            *last,
+            Look::Done,
+            "they are gone already, however that came about"
+        );
+    }
+
+    #[test]
+    fn what_others_give_back_is_not_taken_for_a_model_leaving() {
+        let mut watch = LettingGo::new(Some(8 * GIB));
+        assert_eq!(watch.look(Some(8 * GIB + 300 * (GIB >> 10))), Look::Ask);
+        assert_eq!(watch.look(Some(7 * GIB)), Look::Ask);
+    }
+
+    #[test]
+    fn a_look_that_does_not_tell_is_no_sign_of_memory_coming_back() {
+        use Look::{Ask, Done, Wait};
+        let mut watch = LettingGo::new(None);
+        let said: Vec<Look> = (0..PATIENCE).map(|_| watch.look(None)).collect();
+        assert_eq!(said.last(), Some(&Done), "{said:?}");
+        // the next look that tells is compared with the last that did
+        let mut watch = LettingGo::new(Some(8 * GIB));
+        assert_eq!(watch.look(None), Ask);
+        assert_eq!(watch.look(Some(30 * GIB)), Wait, "it grew in between");
+        assert_eq!(looks(&mut watch, &[30, 30]), [Wait, Done]);
     }
 
     #[test]

@@ -9,6 +9,8 @@ use server::Server;
 
 #[path = "support/comfyui.rs"]
 mod comfyui;
+#[path = "support/listing.rs"]
+mod listing;
 #[path = "support/server.rs"]
 mod server;
 

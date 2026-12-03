@@ -8,12 +8,11 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 use tokio::net::TcpListener;
 
-/// The files of a loader: its node, its input, and the names it lists.
-pub type Listed = (&'static str, &'static str, &'static [&'static str]);
+use crate::listing::{Listed, object_info as listed};
 
 #[derive(Default)]
 struct Given {
@@ -43,19 +42,9 @@ pub async fn start(lists: &[Listed], texts: &[(&str, String)]) -> String {
     format!("http://{address}")
 }
 
-/// What ComfyUI answers of a node: its list inputs, in the form of the newer versions; `{}`
-/// for a node that is not there.
+/// What ComfyUI answers of a node: its list inputs.
 async fn object_info(State(given): State<Arc<Given>>, Path(node): Path<String>) -> Json<Value> {
-    let mut required = serde_json::Map::new();
-    for (of, input, names) in &given.lists {
-        if *of == node {
-            required.insert((*input).to_owned(), json!(["COMBO", {"options": names}]));
-        }
-    }
-    if required.is_empty() {
-        return Json(json!({}));
-    }
-    Json(json!({ node: {"input": {"required": required}} }))
+    Json(listed(&given.lists, &node))
 }
 
 async fn text(State(given): State<Arc<Given>>, uri: Uri) -> Response {

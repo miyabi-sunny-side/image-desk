@@ -1,0 +1,227 @@
+//! The worker of the desk: it draws the jobs one after another, each by giving its graph to
+//! `ComfyUI` and waiting for its picture, as [`queue`] decides. A job it was drawing when the
+//! desk stopped is taken up again first: its picture is taken from `ComfyUI` when it was made
+//! meanwhile, and it is given again when `ComfyUI` has none of it.
+use image_desk_catalog::Catalog;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use crate::comfyui::{self, ComfyUi, Installed};
+use crate::graph::{self, Order, Pass};
+use crate::jobs::Jobs;
+use crate::picture;
+use crate::queue::{self, Kind, Run, State, Step};
+use crate::store::Job;
+
+/// How long what `ComfyUI` said of the files of a model is trusted.
+const KNOWN: Duration = Duration::from_mins(1);
+
+/// What the worker works with.
+#[derive(Debug, Clone)]
+pub struct Worker {
+    pub jobs: Jobs,
+    pub comfyui: ComfyUi,
+    pub catalog: Arc<Catalog>,
+    /// Whether the desk has `ComfyUI` let go of its models when the family changes.
+    pub manage_models: bool,
+}
+
+/// What the worker remembers from one job to the next.
+#[derive(Default)]
+struct Memory {
+    /// The family of the model last given to `ComfyUI`.
+    last: Option<image_desk_catalog::Family>,
+    /// The files `ComfyUI` has of the model last drawn, by its id, and since when.
+    files: Option<(String, Instant, Installed)>,
+}
+
+impl Worker {
+    /// Draws the jobs, as long as the desk runs.
+    pub async fn work(self) {
+        let mut memory = Memory {
+            last: self.jobs.last_family().unwrap_or_else(|error| {
+                tracing::error!(?error, "the family last drawn could not be read");
+                None
+            }),
+            files: None,
+        };
+        loop {
+            match self.jobs.next() {
+                Ok(Some(job)) => self.draw(job, &mut memory).await,
+                Ok(None) => self.jobs.woken().await,
+                Err(error) => {
+                    tracing::error!(?error, "the next job could not be read");
+                    self.jobs.pause(Duration::from_secs(5)).await;
+                }
+            }
+        }
+    }
+
+    /// Draws `job` to its end: drawn, failed, or no longer to be drawn.
+    async fn draw(&self, job: Job, memory: &mut Memory) {
+        let id = job.id;
+        let mut run = if job.state == State::Running {
+            tracing::info!(job = id, "taking up the job drawn before the restart");
+            Run::resumed()
+        } else {
+            Run::fresh()
+        };
+        match self.jobs.start(id) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                tracing::error!(job = id, ?error, "the job could not be started");
+                self.jobs.pause(Duration::from_secs(5)).await;
+                return;
+            }
+        }
+        let prompt = comfyui::prompt_id(queue::prompt_bits(self.jobs.instance(), id));
+        let mut step = run.resume();
+        let mut unreached = 0;
+        loop {
+            // cancelled or deleted meanwhile
+            if !self.jobs.running(id).unwrap_or(true) {
+                if run.stops()
+                    && let Err(error) = self.comfyui.stop(&prompt).await
+                {
+                    tracing::warn!(job = id, %error, "ComfyUI was not told to stop the prompt");
+                }
+                tracing::info!(job = id, "cancelled");
+                return;
+            }
+            // whether this step asks ComfyUI anything
+            let asks = matches!(step, Step::Submit | Step::Look | Step::Fetch(_));
+            let next = match step {
+                Step::Submit => match self.graph(&job, memory).await {
+                    Ok(graph) => self.submit(&job, &graph, &prompt, &mut run, memory).await,
+                    Err(step) => step,
+                },
+                Step::Look => {
+                    self.jobs.pause(comfyui::LOOK).await;
+                    run.looked(self.comfyui.look(&prompt).await)
+                }
+                Step::Fetch(shown) => match self.comfyui.picture(&shown).await {
+                    Ok(None) => run.gone(),
+                    Ok(Some(bytes)) => {
+                        if unreached > 0 {
+                            self.jobs.set_comfyui_error(None);
+                        }
+                        self.keep(&job, &bytes);
+                        return;
+                    }
+                    Err(why) => Step::Unavailable(why),
+                },
+                Step::Fail(why) => {
+                    tracing::warn!(job = id, %why, "failed");
+                    memory.files = None;
+                    if let Err(error) = self.jobs.failed(id, why) {
+                        tracing::error!(job = id, ?error, "the failure was not kept");
+                    }
+                    return;
+                }
+                Step::Unavailable(why) => {
+                    unreached += 1;
+                    tracing::warn!(job = id, %why, "ComfyUI cannot be reached");
+                    self.jobs.set_comfyui_error(Some(why));
+                    self.jobs.pause(queue::backoff(unreached)).await;
+                    run.resume()
+                }
+            };
+            if asks && unreached > 0 && !matches!(next, Step::Unavailable(_)) {
+                unreached = 0;
+                self.jobs.set_comfyui_error(None);
+            }
+            step = next;
+        }
+    }
+
+    /// Gives the graph of `job` to `ComfyUI`, once it has let go of the models of another
+    /// family where the desk manages them.
+    async fn submit(
+        &self,
+        job: &Job,
+        graph: &serde_json::Value,
+        prompt: &str,
+        run: &mut Run,
+        memory: &mut Memory,
+    ) -> Step {
+        let family = job.recipe.family;
+        if queue::free_before(self.manage_models, memory.last, family) {
+            tracing::info!(from = ?memory.last, to = ?family, "ComfyUI lets go of its models");
+            if let Err(why) = self.comfyui.let_go().await {
+                return Step::Unavailable(why);
+            }
+        }
+        memory.last = Some(family);
+        tracing::info!(job = job.id, %prompt, seed = job.seed, "given to ComfyUI");
+        run.sent(self.comfyui.submit(graph, prompt).await)
+    }
+
+    /// The graph that draws `job`, or what to do instead.
+    async fn graph(&self, job: &Job, memory: &mut Memory) -> Result<serde_json::Value, Step> {
+        let recipe = &job.recipe;
+        let model = self.catalog.model(&recipe.model).ok_or_else(|| {
+            Step::Fail(format!(
+                "there is no model `{}` in the catalogs any more",
+                recipe.model
+            ))
+        })?;
+        let known = memory
+            .files
+            .take()
+            .filter(|(of, since, _)| *of == model.id && since.elapsed() < KNOWN);
+        let (since, installed) = if let Some((_, since, installed)) = known {
+            (since, installed)
+        } else {
+            let paths = model.files.iter().map(|file| file.path.as_str());
+            let installed = self
+                .comfyui
+                .installed(paths)
+                .await
+                .map_err(Step::Unavailable)?;
+            (Instant::now(), installed)
+        };
+        let missing = model.missing(|path| installed.has(path));
+        if !missing.is_empty() {
+            return Err(Step::Fail(format!(
+                "ComfyUI does not have {}",
+                missing.join(", ")
+            )));
+        }
+        let order = Order {
+            positive: &recipe.positive,
+            negative: &recipe.negative,
+            seed: job.seed,
+            settings: &recipe.settings,
+            gacha: recipe.gacha,
+        };
+        let pass = match job.kind {
+            Kind::Draft => Pass::Gacha,
+            Kind::Final => Pass::Final,
+        };
+        let listed = |path: &str| installed.name(path).map(str::to_owned);
+        let graph = graph::graph(&self.catalog, model, &order, pass, &listed).map_err(Step::Fail);
+        memory.files = Some((model.id.clone(), since, installed));
+        graph
+    }
+
+    /// Keeps `bytes`, the picture `ComfyUI` showed for `job`: a draft as a WebP, a finished
+    /// picture as the PNG it is.
+    fn keep(&self, job: &Job, bytes: &[u8]) {
+        let kept = match job.kind {
+            Kind::Draft => picture::webp(bytes),
+            Kind::Final => Ok(bytes.to_vec()),
+        };
+        let done = match kept {
+            Ok(kept) => self.jobs.drawn(job.id, job.kind, &kept),
+            Err(why) => self.jobs.failed(job.id, why).map(|()| false),
+        };
+        match done {
+            Ok(true) => tracing::info!(job = job.id, "drawn"),
+            Ok(false) => tracing::info!(job = job.id, "drawn, and no longer wanted"),
+            Err(error) => tracing::error!(job = job.id, ?error, "the picture was not kept"),
+        }
+    }
+}

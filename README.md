@@ -2,12 +2,14 @@
 
 A small web server for drawing still pictures in quick rounds, picking the good ones and
 finishing them. It is one executable for Linux and Windows that serves its own page, keeps its
-work in an SQLite database, and will drive a [ComfyUI](https://github.com/comfyanonymous/ComfyUI)
+work in an SQLite database, and drives a [ComfyUI](https://github.com/comfyanonymous/ComfyUI)
 API for the pictures.
 
-The server currently offers the models of its [catalog](#models), tells which of them the
-ComfyUI it is set to has installed, and lets the page choose one of those. Drawing pictures is
-not part of it yet.
+The server offers the models of its [catalog](#models) and tells which of them the ComfyUI it is
+set to has installed. Through its [HTTP API](#http-api) it draws a gacha (many quick drafts of
+one prompt, each of its own seed), keeps the drafts as small WebP pictures, and draws the
+finished PNG of a chosen draft. The page lets you choose a model; drawing from the page is not
+part of it yet.
 
 On Windows, the [launcher](#launcher) comes with the server: a window that will install and
 start ComfyUI and the server. It currently keeps the folder to install them into and the theme
@@ -72,16 +74,19 @@ places of the user's system, unless the command line names others.
   | --- | --- | --- |
   | `comfyui` | `http://127.0.0.1:8188` | The ComfyUI API the server draws with and asks for its model files. |
   | `catalogs` | none | More model catalogs, offered after the built-in one: file paths (relative to the folder of the settings file) or `http://` and `https://` addresses. |
+  | `manage_models` | `true` | Whether the server asks ComfyUI to unload its models (`POST /free`) before it draws with a model of another family. Set it to `false` when a proxy in front of ComfyUI unloads models itself. |
 
   ```yaml
   comfyui: http://127.0.0.1:8188
   catalogs:
     - my-models.yaml
+  manage_models: true
   ```
 
-- The state directory holds the database `image-desk.sqlite3` (SQLite in WAL mode) and, in later
-  versions, the pictures. It is made on the first start. A database written by a newer version
-  of image-desk is refused instead of being changed.
+- The state directory holds the database `image-desk.sqlite3` (SQLite in WAL mode) and the
+  folder `pictures`, with each draft as `<id>.webp` and each finished picture as `<id>.png`. It
+  is made on the first start. A database written by a newer version of image-desk is refused
+  instead of being changed.
 
 ### Environment
 
@@ -94,6 +99,51 @@ places of the user's system, unless the command line names others.
 
 The two switches take `on`, `true` or `1`, and `off`, `false` or `0`. Any other value, an empty
 one included, stops the start with the variable named.
+
+## HTTP API
+
+All routes are under `/api` and answer JSON, except the pictures. An error is answered as
+`{"error": "..."}` with status 400 (the request cannot be drawn), 404 (no such item) or 409
+(the item is not in a state that allows it).
+
+| Method and path | What it does |
+| --- | --- |
+| `GET /api/models` | The models of the catalogs, with whether each can be drawn with. |
+| `POST /api/gachas` | Draws a gacha: `{"model", "positive", "negative"?, "width"?, "height"?, "count", "seed"?}`. Answers 201 with the gacha and its waiting candidates. |
+| `GET /api/gachas?before=&limit=` | The gachas, newest first, each with its candidates (default 20, at most 100). |
+| `GET /api/gachas/{id}` | One gacha with its candidates. |
+| `POST /api/gachas/{id}/cancel` | Cancels the candidates of the gacha that are still to be drawn. |
+| `DELETE /api/gachas/{id}` | Deletes the gacha, its candidates and their pictures. Finished pictures made from it stay. |
+| `GET /api/candidates/{id}/picture` | The draft of a drawn candidate, as WebP. |
+| `POST /api/finals` | Draws the finished picture of a drawn candidate: `{"candidate": id}`. Answers 201, or 200 with the finished picture asked for before while that is waiting, being drawn or drawn. |
+| `GET /api/finals?before=&limit=` | The finished pictures, newest first. |
+| `GET /api/finals/{id}` | One finished picture. |
+| `POST /api/finals/{id}/cancel` | Cancels the finished picture if it is still to be drawn. |
+| `DELETE /api/finals/{id}` | Deletes the finished picture and its PNG. |
+| `GET /api/finals/{id}/picture` | The finished picture, as PNG. |
+| `GET /api/queue?after=` | Where the queue stands: `revision`, the job being drawn, how many wait, and why ComfyUI cannot be reached while it cannot. |
+
+A gacha takes the settings the catalog recommends for its model when it is asked for (size,
+steps, guidance, sampler, scheduler and the share of the steps a draft runs). Its finished
+pictures are drawn with the same settings even if the catalog changes later. `width` and
+`height` are multiples of 16 from 256 to 2048, `count` is from 1 to 100, and the candidates
+take consecutive seeds from `seed`, or from a random one when it is left out. Seeds are at most
+2<sup>53</sup> − 1.
+
+The server gives ComfyUI one job at a time. Finished pictures go before the drafts that wait,
+and each kind is drawn in the order it was asked for. A cancelled job that ComfyUI is making is
+interrupted there. When the server stops or crashes, the job it was drawing is taken up again at
+the next start: its picture is fetched if ComfyUI finished it meanwhile, and it is given again if
+ComfyUI no longer knows of it. While ComfyUI cannot be reached, jobs wait instead of failing.
+
+To follow progress, call `GET /api/queue?after=<revision>` with the last `revision` you saw. It
+answers at once when something changed, and otherwise waits up to 25 seconds for a change.
+Then read the gachas or finished pictures you show again.
+
+```sh
+curl -s -X POST http://127.0.0.1:5020/api/gachas -H 'content-type: application/json' \
+  -d '{"model": "anima-turbo-v1.2", "positive": "a lighthouse on a cliff at dusk", "count": 25}'
+```
 
 ## Launcher
 
@@ -133,7 +183,9 @@ first part of the very schedule of the finished picture and shows the model's es
 finished picture at that point, decoded by the tiny autoencoder (`taesd`) of the family when
 ComfyUI has it. A distilled model is drafted the same way, from a larger share of its few steps.
 Both pictures are only shown by ComfyUI (`PreviewImage`), so they land among its temporary files
-and not in its `output/` folder; the desk fetches them (`GET /view`).
+and not in its `output/` folder; the desk fetches them (`GET /view`). A draft is shrunk to a long
+side of 384 pixels inside the graph before it is shown, and the desk keeps it as WebP; a
+finished picture is kept as the PNG ComfyUI made, at full size.
 
 A model can be chosen when ComfyUI lists every file it cannot do without. The server asks the
 loader nodes of ComfyUI for the files of their folders (`GET /object_info/{node}`), so it
@@ -216,7 +268,7 @@ a GitHub Release.
 ├── crates/catalog/     # The model catalog: its types, reading and checking
 ├── crates/launcher/    # The launcher: its GPUI window, settings and install folder
 ├── crates/paths/       # Where the server and the launcher keep their files on each system
-├── src/                # The server: HTTP routes, command line, settings, database
+├── src/                # The server: HTTP routes, the queue and its worker, settings, database
 ├── tests/              # Integration tests against the real executable
 ├── Cargo.toml          # The server package and the Cargo workspace
 ├── catalog.yaml        # The built-in model catalog

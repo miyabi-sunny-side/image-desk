@@ -9,7 +9,50 @@ pub const FILE: &str = "image-desk.sqlite3";
 /// The steps from an empty database to the schema of this build, in order. The schema of a
 /// database is the number of steps it has taken (`PRAGMA user_version`). A step that was
 /// released is never changed: a change of the schema is a new step at the end.
-const MIGRATIONS: &[&str] = &[];
+const MIGRATIONS: &[&str] = &[
+    // 1: the gachas and the finished pictures, and the jobs that draw them
+    "
+    -- this database among others: the prompts of its jobs are told apart by it
+    CREATE TABLE desk (instance INTEGER NOT NULL);
+    INSERT INTO desk (instance) VALUES (random());
+    -- what pictures are drawn from: a model, the prompts, and the settings the catalog
+    -- recommended when they were asked for
+    CREATE TABLE orders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        model TEXT NOT NULL,
+        family TEXT NOT NULL,
+        positive TEXT NOT NULL,
+        negative TEXT NOT NULL,
+        width INTEGER NOT NULL,
+        height INTEGER NOT NULL,
+        steps INTEGER NOT NULL,
+        cfg REAL NOT NULL,
+        sampler TEXT NOT NULL,
+        scheduler TEXT NOT NULL,
+        cut REAL NOT NULL,
+        created INTEGER NOT NULL
+    );
+    -- a picture to draw of an order: a draft, a candidate of its gacha, or a finished one,
+    -- asked for from a candidate (source); its file is named by its id and kind
+    CREATE TABLE jobs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id INTEGER NOT NULL REFERENCES orders(id),
+        kind TEXT NOT NULL CHECK (kind IN ('draft', 'final')),
+        seed INTEGER NOT NULL,
+        source INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
+        state TEXT NOT NULL
+            CHECK (state IN ('waiting', 'running', 'done', 'failed', 'cancelled')),
+        error TEXT,
+        created INTEGER NOT NULL,
+        started INTEGER,
+        finished INTEGER
+    );
+    CREATE INDEX jobs_of_order ON jobs(order_id, kind);
+    CREATE INDEX jobs_open ON jobs(state) WHERE state IN ('waiting', 'running');
+    CREATE INDEX jobs_started ON jobs(started) WHERE started IS NOT NULL;
+    CREATE INDEX jobs_source ON jobs(source);
+    ",
+];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the
 /// schema of this build.
@@ -37,6 +80,18 @@ pub fn open(path: &Path) -> Result<Connection, String> {
         .map_err(told)?;
     migrate(&mut conn, MIGRATIONS).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(conn)
+}
+
+/// A database of the schema of this build in memory, for the tests of what keeps its data in
+/// it.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn memory() -> Connection {
+    let mut conn = Connection::open_in_memory().expect("a database in memory");
+    conn.pragma_update(None, "foreign_keys", true)
+        .expect("foreign keys are kept");
+    migrate(&mut conn, MIGRATIONS).expect("the schema of this build");
+    conn
 }
 
 /// Takes the `steps` a database at schema n has not taken yet, from step n on, each with the

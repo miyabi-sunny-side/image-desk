@@ -1,0 +1,812 @@
+//! The gachas, the finished pictures and the jobs that draw them, as the database keeps them.
+//! A gacha is an order with a draft job for each of its seeds; a finished picture is a job of
+//! the order of the candidate it was asked from, so that it is drawn as that was. An order
+//! lasts as long as a job of it does.
+use image_desk_catalog::{Family, Gacha, Settings};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Serialize, de::DeserializeOwned};
+
+use crate::orders::Recipe;
+use crate::queue::{Kind, Open, State};
+
+/// Why the store did not do what it was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// What it was asked about is not there.
+    NotFound(String),
+    /// What it was asked cannot be done in the state things are in.
+    Conflict(String),
+    /// The database failed.
+    Failed(String),
+}
+
+impl From<rusqlite::Error> for Refused {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
+type Result<T> = std::result::Result<T, Refused>;
+
+/// A candidate of a gacha.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Candidate {
+    pub id: i64,
+    pub seed: u64,
+    pub state: State,
+    /// Why it failed, when it did.
+    pub error: Option<String>,
+    /// When it was first given to `ComfyUI`, and when it ended: Unix time in milliseconds.
+    pub started: Option<i64>,
+    pub finished: Option<i64>,
+}
+
+/// A gacha and its candidates, in the order of their seeds.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GachaView {
+    pub id: i64,
+    /// When it was asked for: Unix time in milliseconds.
+    pub created: i64,
+    pub recipe: Recipe,
+    pub candidates: Vec<Candidate>,
+}
+
+/// A finished picture.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FinalView {
+    pub id: i64,
+    /// The gacha and the candidate it was asked from, while they are there.
+    pub gacha: Option<i64>,
+    pub candidate: Option<i64>,
+    pub seed: u64,
+    pub state: State,
+    pub error: Option<String>,
+    pub created: i64,
+    pub started: Option<i64>,
+    pub finished: Option<i64>,
+    pub recipe: Recipe,
+}
+
+/// A job as the worker draws it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Job {
+    pub id: i64,
+    pub kind: Kind,
+    pub state: State,
+    pub seed: u64,
+    pub recipe: Recipe,
+}
+
+/// The word the database keeps `value` by: a kind, a state or a family.
+fn word(value: impl Serialize) -> String {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(word)) => word,
+        _ => unreachable!("kinds, states and families are words"),
+    }
+}
+
+/// The value the word in `column` of `row` names.
+fn named<T: DeserializeOwned>(row: &Row, column: &str) -> rusqlite::Result<T> {
+    let text: String = row.get(column)?;
+    serde_json::from_value(serde_json::Value::String(text)).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
+    })
+}
+
+fn seed(row: &Row, column: &str) -> rusqlite::Result<u64> {
+    row.get::<_, i64>(column).map(i64::cast_unsigned)
+}
+
+/// The number of this database among others.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn instance(conn: &Connection) -> Result<u64> {
+    let instance: i64 = conn.query_row("SELECT instance FROM desk", [], |row| row.get(0))?;
+    Ok(instance.cast_unsigned())
+}
+
+/// The columns of an order, as [`recipe`] reads them.
+const RECIPE: &str = "o.model, o.family, o.positive, o.negative, o.width, o.height, o.steps, \
+                      o.cfg, o.sampler, o.scheduler, o.cut";
+
+fn recipe(row: &Row) -> rusqlite::Result<Recipe> {
+    Ok(Recipe {
+        model: row.get("model")?,
+        family: named(row, "family")?,
+        positive: row.get("positive")?,
+        negative: row.get("negative")?,
+        settings: Settings {
+            width: row.get("width")?,
+            height: row.get("height")?,
+            steps: row.get("steps")?,
+            cfg: row.get("cfg")?,
+            sampler: row.get("sampler")?,
+            scheduler: row.get("scheduler")?,
+        },
+        gacha: Gacha {
+            cut: row.get("cut")?,
+        },
+    })
+}
+
+/// Adds a gacha of `recipe` with a waiting candidate for each of `seeds`, asked for at `now`,
+/// and answers with its id.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn add_gacha(conn: &mut Connection, recipe: &Recipe, seeds: &[u64], now: i64) -> Result<i64> {
+    let tx = conn.transaction()?;
+    let settings = &recipe.settings;
+    tx.execute(
+        "INSERT INTO orders (model, family, positive, negative, width, height, steps, cfg, \
+         sampler, scheduler, cut, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            recipe.model,
+            word(recipe.family),
+            recipe.positive,
+            recipe.negative,
+            settings.width,
+            settings.height,
+            settings.steps,
+            settings.cfg,
+            settings.sampler,
+            settings.scheduler,
+            recipe.gacha.cut,
+            now
+        ],
+    )?;
+    let order = tx.last_insert_rowid();
+    {
+        let mut add = tx.prepare(
+            "INSERT INTO jobs (order_id, kind, seed, state, created) \
+             VALUES (?1, 'draft', ?2, 'waiting', ?3)",
+        )?;
+        for seed in seeds {
+            add.execute(params![order, seed.cast_signed(), now])?;
+        }
+    }
+    tx.commit()?;
+    Ok(order)
+}
+
+/// Asks for the finished picture of candidate `candidate` at `now`, and answers with its id
+/// and whether it was added: one asked for before that is still to be drawn or was drawn is
+/// the one answered.
+///
+/// # Errors
+///
+/// [`Refused::NotFound`] when there is no such candidate, [`Refused::Conflict`] when it is not
+/// drawn, and [`Refused::Failed`] when the database fails.
+pub fn add_final(conn: &mut Connection, candidate: i64, now: i64) -> Result<(i64, bool)> {
+    let tx = conn.transaction()?;
+    let found = tx
+        .query_row(
+            "SELECT order_id, seed, state FROM jobs WHERE id = ?1 AND kind = 'draft'",
+            [candidate],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    named::<State>(row, "state")?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((order, seed, state)) = found else {
+        return Err(Refused::NotFound(format!(
+            "there is no candidate {candidate}"
+        )));
+    };
+    if state != State::Done {
+        return Err(Refused::Conflict(format!(
+            "candidate {candidate} is {}, not drawn",
+            word(state)
+        )));
+    }
+    let asked = tx
+        .query_row(
+            "SELECT id FROM jobs WHERE kind = 'final' AND source = ?1 \
+             AND state IN ('waiting', 'running', 'done') ORDER BY id DESC LIMIT 1",
+            [candidate],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = asked {
+        return Ok((id, false));
+    }
+    tx.execute(
+        "INSERT INTO jobs (order_id, kind, seed, source, state, created) \
+         VALUES (?1, 'final', ?2, ?3, 'waiting', ?4)",
+        params![order, seed, candidate, now],
+    )?;
+    let id = tx.last_insert_rowid();
+    tx.commit()?;
+    Ok((id, true))
+}
+
+/// The jobs still to be drawn.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn open_jobs(conn: &Connection) -> Result<Vec<Open>> {
+    let mut found = conn.prepare(
+        "SELECT id, kind, state FROM jobs WHERE state IN ('waiting', 'running') ORDER BY id",
+    )?;
+    let open = found
+        .query_map([], |row| {
+            Ok(Open {
+                id: row.get("id")?,
+                kind: named(row, "kind")?,
+                state: named(row, "state")?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(open)
+}
+
+/// The job `id`, if it is there.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn job(conn: &Connection, id: i64) -> Result<Option<Job>> {
+    let job = conn
+        .query_row(
+            &format!(
+                "SELECT j.id, j.kind, j.state, j.seed, {RECIPE} \
+                 FROM jobs j JOIN orders o ON o.id = j.order_id WHERE j.id = ?1"
+            ),
+            [id],
+            |row| {
+                Ok(Job {
+                    id: row.get("id")?,
+                    kind: named(row, "kind")?,
+                    state: named(row, "state")?,
+                    seed: seed(row, "seed")?,
+                    recipe: recipe(row)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(job)
+}
+
+/// Has job `id` be drawn from `now`, if it is still to be: answers whether it is.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn start(conn: &Connection, id: i64, now: i64) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE jobs SET state = 'running', started = coalesce(started, ?2) \
+         WHERE id = ?1 AND state IN ('waiting', 'running')",
+        params![id, now],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Ends job `id` at `now`, drawn or failed for the reason told, if it is being drawn: answers
+/// whether it was.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn finish(
+    conn: &Connection,
+    id: i64,
+    outcome: std::result::Result<(), String>,
+    now: i64,
+) -> Result<bool> {
+    let (state, error) = match outcome {
+        Ok(()) => (State::Done, None),
+        Err(why) => (State::Failed, Some(why)),
+    };
+    let changed = conn.execute(
+        "UPDATE jobs SET state = ?2, error = ?3, finished = ?4 WHERE id = ?1 AND state = 'running'",
+        params![id, word(state), error, now],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Cancels those of jobs `ids` still to be drawn, at `now`, and answers with them.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn cancel(conn: &Connection, ids: &[i64], now: i64) -> Result<Vec<i64>> {
+    let mut cancel = conn.prepare(
+        "UPDATE jobs SET state = 'cancelled', finished = ?2 \
+         WHERE id = ?1 AND state IN ('waiting', 'running')",
+    )?;
+    let mut cancelled = Vec::new();
+    for id in ids {
+        if cancel.execute(params![id, now])? == 1 {
+            cancelled.push(*id);
+        }
+    }
+    Ok(cancelled)
+}
+
+/// Takes jobs `ids` out, with the orders left without a job, and answers with those that were
+/// there and what each drew.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn delete(conn: &mut Connection, ids: &[i64]) -> Result<Vec<(i64, Kind)>> {
+    let tx = conn.transaction()?;
+    let mut deleted = Vec::new();
+    {
+        let mut take = tx.prepare("DELETE FROM jobs WHERE id = ?1 RETURNING kind")?;
+        for id in ids {
+            if let Some(kind) = take.query_row([id], |row| named(row, "kind")).optional()? {
+                deleted.push((*id, kind));
+            }
+        }
+    }
+    tx.execute(
+        "DELETE FROM orders WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE order_id = orders.id)",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(deleted)
+}
+
+/// The family of the model of the job last given to `ComfyUI`, if any was.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn last_family(conn: &Connection) -> Result<Option<Family>> {
+    let family = conn
+        .query_row(
+            "SELECT o.family FROM jobs j JOIN orders o ON o.id = j.order_id \
+             WHERE j.started IS NOT NULL ORDER BY j.started DESC, j.id DESC LIMIT 1",
+            [],
+            |row| named(row, "family"),
+        )
+        .optional()?;
+    Ok(family)
+}
+
+/// The ids of the candidates of gacha `id`, which is not there when it has none.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn candidates(conn: &Connection, id: i64) -> Result<Vec<i64>> {
+    let mut found =
+        conn.prepare("SELECT id FROM jobs WHERE order_id = ?1 AND kind = 'draft' ORDER BY id")?;
+    let ids = found
+        .query_map([id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
+}
+
+/// What job `id` draws and where it stands, if it is there.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn kind(conn: &Connection, id: i64) -> Result<Option<(Kind, State)>> {
+    let found = conn
+        .query_row("SELECT kind, state FROM jobs WHERE id = ?1", [id], |row| {
+            Ok((named(row, "kind")?, named(row, "state")?))
+        })
+        .optional()?;
+    Ok(found)
+}
+
+/// Gacha `id` and its candidates, if it is there.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn gacha(conn: &Connection, id: i64) -> Result<Option<GachaView>> {
+    let order = conn
+        .query_row(
+            &format!("SELECT o.id, o.created, {RECIPE} FROM orders o WHERE o.id = ?1"),
+            [id],
+            |row| Ok((row.get::<_, i64>("created")?, recipe(row)?)),
+        )
+        .optional()?;
+    let Some((created, recipe)) = order else {
+        return Ok(None);
+    };
+    let mut found = conn.prepare(
+        "SELECT id, seed, state, error, started, finished FROM jobs \
+         WHERE order_id = ?1 AND kind = 'draft' ORDER BY id",
+    )?;
+    let candidates: Vec<Candidate> = found
+        .query_map([id], |row| {
+            Ok(Candidate {
+                id: row.get("id")?,
+                seed: seed(row, "seed")?,
+                state: named(row, "state")?,
+                error: row.get("error")?,
+                started: row.get("started")?,
+                finished: row.get("finished")?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    // an order whose candidates were deleted is left only to its finished pictures
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(GachaView {
+        id,
+        created,
+        recipe,
+        candidates,
+    }))
+}
+
+/// The gachas asked for before gacha `before` (or all), the last first, at most `limit`.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn gachas(conn: &Connection, before: Option<i64>, limit: u32) -> Result<Vec<GachaView>> {
+    let mut found = conn.prepare(
+        "SELECT DISTINCT order_id FROM jobs WHERE kind = 'draft' AND order_id < ?1 \
+         ORDER BY order_id DESC LIMIT ?2",
+    )?;
+    let ids: Vec<i64> = found
+        .query_map(params![before.unwrap_or(i64::MAX), limit], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut gachas = Vec::with_capacity(ids.len());
+    for id in ids {
+        gachas.extend(gacha(conn, id)?);
+    }
+    Ok(gachas)
+}
+
+/// Finished picture `id`, if it is there.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn final_view(conn: &Connection, id: i64) -> Result<Option<FinalView>> {
+    Ok(finals_where(conn, "j.id = ?1", params![id])?.pop())
+}
+
+/// The finished pictures asked for before `before` (or all), the last first, at most `limit`.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn finals(conn: &Connection, before: Option<i64>, limit: u32) -> Result<Vec<FinalView>> {
+    finals_where(
+        conn,
+        "j.id < ?1 ORDER BY j.id DESC LIMIT ?2",
+        params![before.unwrap_or(i64::MAX), limit],
+    )
+}
+
+/// The finished pictures `condition` (on the job `j`) chooses, with `values` for its
+/// parameters.
+fn finals_where(
+    conn: &Connection,
+    condition: &str,
+    values: impl rusqlite::Params,
+) -> Result<Vec<FinalView>> {
+    let mut found = conn.prepare(&format!(
+        "SELECT j.id, j.source, j.seed, j.state, j.error, j.created, j.started, j.finished, \
+         {RECIPE}, \
+         CASE WHEN EXISTS (SELECT 1 FROM jobs d WHERE d.order_id = o.id AND d.kind = 'draft') \
+         THEN o.id END AS gacha \
+         FROM jobs j JOIN orders o ON o.id = j.order_id \
+         WHERE j.kind = 'final' AND {condition}"
+    ))?;
+    let finals = found
+        .query_map(values, |row| {
+            Ok(FinalView {
+                id: row.get("id")?,
+                gacha: row.get("gacha")?,
+                candidate: row.get("source")?,
+                seed: seed(row, "seed")?,
+                state: named(row, "state")?,
+                error: row.get("error")?,
+                created: row.get("created")?,
+                started: row.get("started")?,
+                finished: row.get("finished")?,
+                recipe: recipe(row)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(finals)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+
+    fn recipe(family: Family) -> Recipe {
+        Recipe {
+            model: "one".into(),
+            family,
+            positive: "a lighthouse on a cliff".into(),
+            negative: "blurry".into(),
+            settings: Settings {
+                width: 832,
+                height: 1216,
+                steps: 10,
+                cfg: 1.0,
+                sampler: "euler".into(),
+                scheduler: "simple".into(),
+            },
+            gacha: Gacha { cut: 0.4 },
+        }
+    }
+
+    /// A database with a gacha of three candidates, seeds 7 to 9, asked for at 100.
+    fn with_gacha() -> (Connection, i64) {
+        let mut conn = db::memory();
+        let gacha = add_gacha(&mut conn, &recipe(Family::Anima), &[7, 8, 9], 100).unwrap();
+        (conn, gacha)
+    }
+
+    fn states(conn: &Connection, gacha_id: i64) -> Vec<State> {
+        let gacha = gacha(conn, gacha_id).unwrap().unwrap();
+        gacha.candidates.iter().map(|c| c.state).collect()
+    }
+
+    /// Draws candidate `id` of the database to its end.
+    fn drawn(conn: &Connection, id: i64) {
+        assert!(start(conn, id, 200).unwrap());
+        assert!(finish(conn, id, Ok(()), 300).unwrap());
+    }
+
+    #[test]
+    fn a_gacha_waits_with_a_candidate_for_each_seed_and_keeps_its_recipe() {
+        let (conn, id) = with_gacha();
+        let gacha = gacha(&conn, id).unwrap().expect("the gacha is there");
+        assert_eq!(gacha.id, id);
+        assert_eq!(gacha.created, 100);
+        assert_eq!(gacha.recipe, recipe(Family::Anima));
+        let seeds: Vec<u64> = gacha.candidates.iter().map(|c| c.seed).collect();
+        assert_eq!(seeds, [7, 8, 9]);
+        assert!(
+            gacha
+                .candidates
+                .iter()
+                .all(|c| c.state == State::Waiting && c.error.is_none() && c.started.is_none())
+        );
+        let open: Vec<i64> = open_jobs(&conn).unwrap().iter().map(|job| job.id).collect();
+        let ids: Vec<i64> = gacha.candidates.iter().map(|c| c.id).collect();
+        assert_eq!(open, ids);
+        assert_eq!(candidates(&conn, id).unwrap(), ids);
+    }
+
+    #[test]
+    fn seeds_beyond_what_a_signed_number_holds_are_kept_as_they_are() {
+        let mut conn = db::memory();
+        let id = add_gacha(&mut conn, &recipe(Family::Sdxl), &[u64::MAX], 1).unwrap();
+        assert_eq!(
+            gacha(&conn, id).unwrap().unwrap().candidates[0].seed,
+            u64::MAX
+        );
+    }
+
+    #[test]
+    fn a_job_is_drawn_from_waiting_to_its_end_once() {
+        let (conn, id) = with_gacha();
+        let first = candidates(&conn, id).unwrap()[0];
+        assert!(start(&conn, first, 200).unwrap());
+        assert!(
+            start(&conn, first, 250).unwrap(),
+            "taken up again after a restart"
+        );
+        let taken = job(&conn, first).unwrap().unwrap();
+        assert_eq!(
+            (taken.kind, taken.state, taken.seed),
+            (Kind::Draft, State::Running, 7)
+        );
+        assert_eq!(taken.recipe, recipe(Family::Anima));
+        assert!(finish(&conn, first, Err("CUDA out of memory".into()), 300).unwrap());
+        assert!(
+            !finish(&conn, first, Ok(()), 400).unwrap(),
+            "it ended already"
+        );
+        assert!(!start(&conn, first, 500).unwrap());
+        let candidate = &gacha(&conn, id).unwrap().unwrap().candidates[0];
+        assert_eq!(candidate.state, State::Failed);
+        assert_eq!(candidate.error.as_deref(), Some("CUDA out of memory"));
+        assert_eq!(
+            (candidate.started, candidate.finished),
+            (Some(200), Some(300))
+        );
+        assert_eq!(job(&conn, 999).unwrap(), None);
+    }
+
+    #[test]
+    fn cancelling_ends_the_jobs_still_to_be_drawn_and_leaves_the_others() {
+        let (conn, id) = with_gacha();
+        let ids = candidates(&conn, id).unwrap();
+        drawn(&conn, ids[0]);
+        assert!(start(&conn, ids[1], 200).unwrap());
+        assert_eq!(cancel(&conn, &ids, 400).unwrap(), &ids[1..]);
+        assert_eq!(
+            states(&conn, id),
+            [State::Done, State::Cancelled, State::Cancelled]
+        );
+        assert!(
+            !finish(&conn, ids[1], Ok(()), 500).unwrap(),
+            "a late picture is not kept"
+        );
+        assert!(cancel(&conn, &ids, 600).unwrap().is_empty());
+        assert!(open_jobs(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_finished_picture_is_asked_from_a_drawn_candidate_once_and_drawn_as_it_was() {
+        let (mut conn, id) = with_gacha();
+        let ids = candidates(&conn, id).unwrap();
+        drawn(&conn, ids[1]);
+        let (finished, added) = add_final(&mut conn, ids[1], 500).unwrap();
+        assert!(added);
+        assert_eq!(
+            add_final(&mut conn, ids[1], 600).unwrap(),
+            (finished, false)
+        );
+        let asked = job(&conn, finished).unwrap().unwrap();
+        assert_eq!(
+            (asked.kind, asked.state, asked.seed),
+            (Kind::Final, State::Waiting, 8)
+        );
+        assert_eq!(asked.recipe, recipe(Family::Anima));
+        let view = final_view(&conn, finished).unwrap().unwrap();
+        assert_eq!(
+            (view.gacha, view.candidate, view.seed, view.created),
+            (Some(id), Some(ids[1]), 8, 500)
+        );
+        // one that failed or was cancelled is asked for anew
+        assert!(start(&conn, finished, 700).unwrap());
+        assert!(finish(&conn, finished, Err("interrupted".into()), 800).unwrap());
+        let (again, added) = add_final(&mut conn, ids[1], 900).unwrap();
+        assert!(added && again != finished);
+    }
+
+    #[test]
+    fn a_finished_picture_is_not_asked_from_what_is_no_drawn_candidate() {
+        let (mut conn, id) = with_gacha();
+        let ids = candidates(&conn, id).unwrap();
+        assert!(matches!(
+            add_final(&mut conn, ids[0], 1),
+            Err(Refused::Conflict(_))
+        ));
+        assert!(matches!(
+            add_final(&mut conn, 999, 1),
+            Err(Refused::NotFound(_))
+        ));
+        drawn(&conn, ids[0]);
+        let (finished, _) = add_final(&mut conn, ids[0], 1).unwrap();
+        assert!(
+            matches!(add_final(&mut conn, finished, 1), Err(Refused::NotFound(_))),
+            "a finished picture is no candidate"
+        );
+    }
+
+    #[test]
+    fn the_finished_pictures_wait_with_the_drafts_and_say_what_they_draw() {
+        let (mut conn, id) = with_gacha();
+        let ids = candidates(&conn, id).unwrap();
+        drawn(&conn, ids[0]);
+        let (finished, _) = add_final(&mut conn, ids[0], 1).unwrap();
+        let open = open_jobs(&conn).unwrap();
+        assert!(open.contains(&Open {
+            id: finished,
+            kind: Kind::Final,
+            state: State::Waiting
+        }));
+        assert_eq!(open.len(), 3);
+        assert_eq!(
+            kind(&conn, finished).unwrap(),
+            Some((Kind::Final, State::Waiting))
+        );
+        assert_eq!(
+            kind(&conn, ids[0]).unwrap(),
+            Some((Kind::Draft, State::Done))
+        );
+        assert_eq!(kind(&conn, 999).unwrap(), None);
+    }
+
+    #[test]
+    fn deleting_a_gacha_leaves_its_finished_pictures_and_their_recipe() {
+        let (mut conn, id) = with_gacha();
+        let ids = candidates(&conn, id).unwrap();
+        drawn(&conn, ids[2]);
+        let (finished, _) = add_final(&mut conn, ids[2], 1).unwrap();
+        let deleted = delete(&mut conn, &ids).unwrap();
+        assert_eq!(
+            deleted,
+            ids.iter().map(|id| (*id, Kind::Draft)).collect::<Vec<_>>()
+        );
+        assert_eq!(gacha(&conn, id).unwrap(), None);
+        assert!(candidates(&conn, id).unwrap().is_empty());
+        let view = final_view(&conn, finished).unwrap().unwrap();
+        assert_eq!((view.gacha, view.candidate), (None, None));
+        assert_eq!(view.recipe, recipe(Family::Anima));
+        assert_eq!(
+            delete(&mut conn, &[finished]).unwrap(),
+            [(finished, Kind::Final)]
+        );
+        let orders: i64 = conn
+            .query_row("SELECT count(*) FROM orders", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(orders, 0, "an order without jobs is gone");
+        assert!(delete(&mut conn, &[finished]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_gachas_and_the_finished_pictures_are_listed_the_last_first() {
+        let mut conn = db::memory();
+        let gachas_made: Vec<i64> = (0..3)
+            .map(|n| add_gacha(&mut conn, &recipe(Family::Anima), &[n], n.cast_signed()).unwrap())
+            .collect();
+        let listed = |before, limit| -> Vec<i64> {
+            gachas(&conn, before, limit)
+                .unwrap()
+                .iter()
+                .map(|g| g.id)
+                .collect()
+        };
+        assert_eq!(
+            listed(None, 10),
+            [gachas_made[2], gachas_made[1], gachas_made[0]]
+        );
+        assert_eq!(listed(None, 2), [gachas_made[2], gachas_made[1]]);
+        assert_eq!(listed(Some(gachas_made[1]), 10), [gachas_made[0]]);
+        let mut finals_made = Vec::new();
+        for gacha in &gachas_made {
+            let candidate = candidates(&conn, *gacha).unwrap()[0];
+            drawn(&conn, candidate);
+            finals_made.push(add_final(&mut conn, candidate, 1).unwrap().0);
+        }
+        let listed: Vec<i64> = finals(&conn, None, 10)
+            .unwrap()
+            .iter()
+            .map(|f| f.id)
+            .collect();
+        assert_eq!(listed, [finals_made[2], finals_made[1], finals_made[0]]);
+        let listed: Vec<i64> = finals(&conn, Some(finals_made[2]), 1)
+            .unwrap()
+            .iter()
+            .map(|f| f.id)
+            .collect();
+        assert_eq!(listed, [finals_made[1]]);
+        assert_eq!(
+            gachas(&conn, None, 10).unwrap().len(),
+            3,
+            "a finished one is no gacha"
+        );
+    }
+
+    #[test]
+    fn the_family_last_given_to_comfyui_is_that_of_the_job_last_started() {
+        let mut conn = db::memory();
+        assert_eq!(last_family(&conn).unwrap(), None);
+        let anima = add_gacha(&mut conn, &recipe(Family::Anima), &[1], 1).unwrap();
+        let moss = add_gacha(&mut conn, &recipe(Family::MossImage), &[1], 2).unwrap();
+        assert_eq!(last_family(&conn).unwrap(), None, "none was started");
+        assert!(start(&conn, candidates(&conn, moss).unwrap()[0], 10).unwrap());
+        assert_eq!(last_family(&conn).unwrap(), Some(Family::MossImage));
+        drawn(&conn, candidates(&conn, anima).unwrap()[0]);
+        assert_eq!(last_family(&conn).unwrap(), Some(Family::Anima));
+    }
+
+    #[test]
+    fn each_database_is_told_apart_and_keeps_its_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.sqlite3");
+        let number = instance(&db::open(&first).unwrap()).unwrap();
+        assert_eq!(instance(&db::open(&first).unwrap()).unwrap(), number);
+        let other = instance(&db::open(&dir.path().join("other.sqlite3")).unwrap()).unwrap();
+        assert_ne!(other, number);
+    }
+}

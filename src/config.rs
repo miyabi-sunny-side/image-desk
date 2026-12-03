@@ -15,6 +15,10 @@ pub struct Config {
     /// from the folder of the settings file) or http(s) addresses.
     #[serde(default)]
     pub catalogs: Vec<String>,
+    /// Whether the desk has ComfyUI let go of the models it holds (`POST /free`) before it
+    /// draws with a model of another family: not where a router in front of ComfyUI does so.
+    #[serde(default = "yes")]
+    pub manage_models: bool,
 }
 
 impl Default for Config {
@@ -22,8 +26,13 @@ impl Default for Config {
         Self {
             comfyui: default_comfyui(),
             catalogs: Vec::new(),
+            manage_models: true,
         }
     }
+}
+
+const fn yes() -> bool {
+    true
 }
 
 /// The ComfyUI of this machine, at the port it takes when nothing else is said.
@@ -111,6 +120,14 @@ mod tests {
             config.catalogs,
             ["extra.yaml", "https://example.com/more.yaml"]
         );
+    }
+
+    #[test]
+    fn the_desk_has_comfyui_let_go_of_its_models_unless_a_router_in_front_of_it_does() {
+        assert!(parse("").unwrap().manage_models, "a ComfyUI of its own");
+        let config = parse("comfyui: http://127.0.0.1:8187\nmanage_models: false\n").unwrap();
+        assert!(!config.manage_models);
+        assert!(parse("manage_models: yes please\n").is_err());
     }
 
     #[test]

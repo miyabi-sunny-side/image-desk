@@ -1,9 +1,50 @@
 //! The model catalog of image-desk: the models it offers, the files each of them needs in the
 //! `models/` folder of ComfyUI, and the settings they are drawn with. A catalog is YAML; this
 //! crate reads one, checks it and joins catalogs, and does nothing else: it fetches and opens
-//! nothing, so that the server and the launcher share it.
+//! nothing, so that the server and the launcher share it, with the catalog built into both
+//! and the way the catalogs added to it are named.
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Path, PathBuf},
+};
+
+/// The catalog built into the server and the launcher of a release (`catalog.yaml`): its form
+/// changes with the release, so each reads the one of its own version.
+pub const BUILT_IN: &str = include_str!("../../../catalog.yaml");
+
+/// Where a catalog added to the built-in one is read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    File(PathBuf),
+    Web(String),
+}
+
+impl Source {
+    /// The source an entry of a list of catalogs names: an http or https address, or else a
+    /// file, a relative path being from `folder` (the folder of the settings that list it).
+    #[must_use]
+    pub fn of(entry: &str, folder: &Path) -> Self {
+        let web = ["http://", "https://"]
+            .iter()
+            .any(|scheme| entry.len() > scheme.len() && entry.starts_with(scheme));
+        if web {
+            Self::Web(entry.to_owned())
+        } else {
+            Self::File(folder.join(entry))
+        }
+    }
+}
+
+impl fmt::Display for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File(path) => write!(f, "{}", path.display()),
+            Self::Web(url) => f.write_str(url),
+        }
+    }
+}
 
 /// The models of one or more catalogs, and the files they need.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -375,6 +416,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     const SUM: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -869,5 +911,53 @@ models:
         let error = catalog.merge(other("extra", &changed_sum)).unwrap_err();
         assert!(error.contains("vae/sample-vae.safetensors"), "{error}");
         assert_eq!(catalog, before);
+    }
+    #[test]
+    fn the_built_in_catalog_is_whole_and_offers_every_family() {
+        let catalog = parse(BUILT_IN).unwrap();
+        for family in [
+            Family::Sdxl,
+            Family::Anima,
+            Family::Krea2,
+            Family::MossImage,
+        ] {
+            assert!(
+                catalog.models.iter().any(|model| model.family == family),
+                "no {family:?} model"
+            );
+        }
+    }
+
+    #[test]
+    fn a_catalog_is_from_the_web_by_its_address_or_else_a_file_beside_the_settings() {
+        let folder = Path::new("/etc/image-desk");
+        for (entry, source) in [
+            ("extra.yaml", Source::File(folder.join("extra.yaml"))),
+            (
+                "more/models.yaml",
+                Source::File(folder.join("more/models.yaml")),
+            ),
+            ("/srv/models.yaml", Source::File("/srv/models.yaml".into())),
+            (
+                "https://example.com/models.yaml",
+                Source::Web("https://example.com/models.yaml".into()),
+            ),
+            (
+                "http://127.0.0.1:8080/models.yaml",
+                Source::Web("http://127.0.0.1:8080/models.yaml".into()),
+            ),
+            // a scheme alone is no address
+            ("https://", Source::File(folder.join("https://"))),
+        ] {
+            assert_eq!(Source::of(entry, folder), source, "{entry}");
+        }
+        assert_eq!(
+            Source::of("https://example.com/models.yaml", folder).to_string(),
+            "https://example.com/models.yaml"
+        );
+        assert_eq!(
+            Source::of("/srv/models.yaml", folder).to_string(),
+            "/srv/models.yaml"
+        );
     }
 }

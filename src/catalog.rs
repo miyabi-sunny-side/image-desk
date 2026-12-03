@@ -1,30 +1,8 @@
 //! The model catalogs of the desk: the one built in, and those the settings add.
 use image_desk_catalog::Catalog;
-use std::{
-    fmt,
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 
-use crate::config;
-
-/// The catalog built into the desk (`catalog.yaml`).
-pub const BUILT_IN: &str = include_str!("../catalog.yaml");
-
-/// Where a catalog the settings add is read from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Source {
-    File(PathBuf),
-    Web(String),
-}
-
-impl fmt::Display for Source {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::File(path) => write!(f, "{}", path.display()),
-            Self::Web(url) => f.write_str(url),
-        }
-    }
-}
+pub use image_desk_catalog::{BUILT_IN, Source};
 
 /// Where each of the `catalogs` of the settings is read from: an http(s) address, or a file,
 /// whose relative path is from `folder`, the folder of the settings file.
@@ -32,13 +10,7 @@ impl fmt::Display for Source {
 pub fn sources(catalogs: &[String], folder: &Path) -> Vec<Source> {
     catalogs
         .iter()
-        .map(|catalog| {
-            if config::is_web(catalog) {
-                Source::Web(catalog.clone())
-            } else {
-                Source::File(folder.join(catalog))
-            }
-        })
+        .map(|catalog| Source::of(catalog, folder))
         .collect()
 }
 
@@ -83,47 +55,6 @@ async fn read(source: &Source, http: &reqwest::Client) -> Result<String, String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image_desk_catalog::Family;
-
-    #[test]
-    fn the_built_in_catalog_is_whole_and_offers_every_family() {
-        let catalog = image_desk_catalog::parse(BUILT_IN).unwrap();
-        for family in [
-            Family::Sdxl,
-            Family::Anima,
-            Family::Krea2,
-            Family::MossImage,
-        ] {
-            assert!(
-                catalog.models.iter().any(|model| model.family == family),
-                "no {family:?} model"
-            );
-        }
-    }
-
-    #[test]
-    fn a_catalog_is_from_the_web_by_its_address_or_else_a_file_beside_the_settings() {
-        let folder = Path::new("/etc/image-desk");
-        assert_eq!(
-            sources(
-                &[
-                    "extra.yaml".into(),
-                    "more/models.yaml".into(),
-                    "/srv/models.yaml".into(),
-                    "https://example.com/models.yaml".into(),
-                    "http://127.0.0.1:8080/models.yaml".into(),
-                ],
-                folder
-            ),
-            [
-                Source::File(folder.join("extra.yaml")),
-                Source::File(folder.join("more/models.yaml")),
-                Source::File("/srv/models.yaml".into()),
-                Source::Web("https://example.com/models.yaml".into()),
-                Source::Web("http://127.0.0.1:8080/models.yaml".into()),
-            ]
-        );
-    }
 
     const SUM: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 

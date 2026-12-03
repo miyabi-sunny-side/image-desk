@@ -64,3 +64,8 @@ opt-level = 3
 lto = false
 strip = true
 codegen-units = 16
+
+# The launcher checks the SHA-256 of gigabytes of models as they come: built unoptimized, it would
+# check at a tenth of the speed of a fast line.
+[profile.dev.package.sha2]
+opt-level = 3

@@ -208,10 +208,42 @@ install writes nothing outside the install folder.
 the install) after telling what goes and what stays, and asking. The models, ComfyUI's own data,
 the logs and the launcher's settings stay. It cannot be pressed while ComfyUI runs.
 
+**モデル** lists the models of the catalogs by family. Each shows 未導入 (not there), 取得中 (being
+fetched, with the file, how much of it has come and how fast), 取得待ち (waiting for the one
+before it) or 導入済み (installed), with the size of all its files and the free space fetching it
+takes, which leaves out the files it shares with models already there. The free space left in the
+install folder is shown above the list. **取得** fetches every file of a model (the model itself,
+its text encoder, VAE, LoRA and tiny autoencoder) from where it is published, into `models/` at
+its path in the catalog. ComfyUI need not be installed or running. One file comes at a time;
+models asked for meanwhile wait their turn. A model that does not fit in the free space, counting
+what those before it still take, is not begun, and the window says how much is missing.
+
+Each file comes into a `.part` file beside its place and takes its place only once its size and
+SHA-256 match the catalog; a file that does not match is not kept. **中止** stops a fetch and keeps
+what came, and **続きから取得** goes on from there, also after a failure, a cut connection or the
+launcher was closed. The rest is asked of the publisher by range, through its redirects (Hugging
+Face hands the file on to its CDN). When the publisher asks for a login, has no such file or cuts
+the connection off, the model says so with the address. A file once checked is marked with its
+size and time of last change, so the window knows it again without reading it whole; a file found
+in its place unmarked is checked before it is fetched over.
+
+**削除** removes a model after telling which of its files go and which stay: a file another model
+needs stays (one that can be drawn with, one asked for and partly fetched, or one being
+fetched), with the names of those models.
+
+**追加カタログ** adds catalogs of the form of [`catalog.yaml`](catalog.yaml) to the built-in one, by
+their address (`http://` or `https://`) or the path of a file, typed or pasted into the field or
+chosen with **ファイルを選ぶ…**. Their models join the list, and **削除** takes a catalog and its
+models out of the list again, except while a model is being fetched; the files fetched stay in
+`models/`. A catalog that cannot be read,
+is not a catalog or clashes with another is shown with why, and the others are listed all the
+same. The added catalogs are kept in the settings file and read again at every start.
+
 **インストール先** is the install folder, where ComfyUI, the models and the server are placed.
 **変更…** opens the folder picker of Windows to choose another folder, for example on a drive
 with more free space, and **既定に戻す** puts the default back. A folder is taken only if the
-launcher can write in it. The folder cannot be changed while ComfyUI is being installed or runs.
+launcher can write in it. The folder cannot be changed while ComfyUI is being installed or runs,
+or while a model is being fetched.
 Changing it moves nothing: the window shows how far ComfyUI is installed in the folder chosen.
 
 The theme of the window follows Windows (自動), or is light or dark as chosen.
@@ -229,6 +261,9 @@ port ComfyUI answers on.
 
 ```yaml
 comfyui_port: 8190   # 8188 when not set
+catalogs:            # the catalogs added in the window, in their order
+  - https://example.com/models.yaml
+  - D:\catalogs\more.yaml
 ```
 
 The install folder holds the following. The program is kept apart from what is the user's, so
@@ -236,6 +271,7 @@ that it can be replaced or removed without touching the models.
 
 ```text
 models/                    # the models, a file of a catalog at its path in it
+  .marks/                  #   a mark for each file checked, and for each model asked for
 comfyui-data/              # ComfyUI's user folder (settings, workflows, database),
                            #   input, output, temp and previews
 logs/                      # install.log and comfyui.log
@@ -255,7 +291,8 @@ shown in a message box as well.
 ## Models
 
 The models the server offers come from catalogs. [`catalog.yaml`](catalog.yaml) is built into the
-executable, and the `catalogs` setting adds more of the same form, read once at start. A catalog
+executable, and the `catalogs` setting adds more of the same form, read once at start. The
+launcher of the same release has the same catalog built in, and fetches the files of its models. A catalog
 that cannot be read or is not valid stops the start with its file or address named.
 
 A catalog lists the files the models need under `files:`, each by its path inside the `models/`
@@ -338,8 +375,9 @@ first use. The browser tests need Linux on x86-64 and Python 3.
 
 The tests of the launcher's window run in GPUI's test platform, with no display. To look at the
 window as GPUI draws it, run the following on Linux. It lays the window out with the real text
-system, draws it in the dark and light themes and at its smallest size with the real renderer
-(Vulkan or OpenGL), and writes the pictures as PNG files into the folder given.
+system, draws it in the dark and light themes, at its smallest size and tall enough for the whole
+page with the real renderer (Vulkan or OpenGL), and writes the pictures as PNG files into the
+folder given.
 
 ```sh
 cargo run -p image-desk-launcher --example screenshot -- /tmp/launcher-pictures
@@ -360,8 +398,9 @@ a GitHub Release.
 ├── .github/workflows/  # Release builds for Linux and Windows
 ├── bin/                # bin/verify, and the download of the browser for the page tests
 ├── client/             # The page: Svelte 5, Vite, jsdom tests and the npm lockfile
-├── crates/catalog/     # The model catalog: its types, reading and checking
-├── crates/launcher/    # The launcher: its GPUI window, settings, and the install of ComfyUI
+├── crates/catalog/     # The model catalog: the built-in one, its types, reading and checking
+├── crates/launcher/    # The launcher: its GPUI window, settings, the install of ComfyUI and
+│                       #   the download of the models
 ├── crates/paths/       # Where the server and the launcher keep their files on each system
 ├── src/                # The server: HTTP routes, the queue and its worker, settings, database
 ├── tests/              # Integration tests against the real executable

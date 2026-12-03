@@ -1,9 +1,11 @@
 name: Release
 
 # A `vX.Y.Z` tag builds image-desk for Linux and Windows and publishes both archives with their
-# checksums on a GitHub Release. A manual run builds them as workflow artifacts only.
+# checksums on a GitHub Release. The Windows archive also holds the launcher
+# (image-desk-launcher.exe); the Linux one holds the server alone. A manual run builds them as
+# workflow artifacts only.
 # Formatting, linting and tests run locally (bin/verify), not here: this workflow checks only
-# that the tag, the package and the executables name the same version, and what the archives
+# that the tag, the workspace and the executables name the same version, and what the archives
 # hold.
 
 on:
@@ -31,7 +33,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
           if [[ "$REF_TYPE" == "tag" ]]; then
             test "$REF_NAME" = "v$version"
           fi
@@ -43,10 +45,12 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            executable: image-desk
+            packages: image-desk
+            suffix: ''
             archive: image-desk-linux-x86_64.tar.gz
           - os: windows-latest
-            executable: image-desk.exe
+            packages: image-desk image-desk-launcher
+            suffix: .exe
             archive: image-desk-windows-x86_64.zip
     runs-on: ${{ matrix.os }}
     steps:
@@ -74,26 +78,47 @@ jobs:
           npm --prefix client run build
           test -s client/dist/index.html
 
-      - name: Build release executable
-        run: cargo build --locked --release
-
-      - name: Check executable version
+      - name: Build release executables
         shell: bash
         env:
-          EXPECTED: image-desk ${{ needs.version.outputs.version }}
-        run: test "$(./target/release/${{ matrix.executable }} --version)" = "$EXPECTED"
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          set -euo pipefail
+          packages=()
+          for package in $PACKAGES; do
+            packages+=(--package "$package")
+          done
+          cargo build --locked --release "${packages[@]}"
+
+      - name: Check executable versions
+        shell: bash
+        env:
+          PACKAGES: ${{ matrix.packages }}
+          SUFFIX: ${{ matrix.suffix }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          for package in $PACKAGES; do
+            test "$("./target/release/$package$SUFFIX" --version)" = "$package $VERSION"
+          done
 
       - name: Package release archive
         shell: bash
         env:
-          EXECUTABLE: ${{ matrix.executable }}
+          PACKAGES: ${{ matrix.packages }}
+          SUFFIX: ${{ matrix.suffix }}
           ARCHIVE: ${{ matrix.archive }}
         run: |
           set -euo pipefail
           mkdir package
-          cp "target/release/$EXECUTABLE" LICENSE package/
+          files=(LICENSE)
+          for package in $PACKAGES; do
+            files+=("$package$SUFFIX")
+            cp "target/release/$package$SUFFIX" package/
+          done
+          cp LICENSE package/
           case "$ARCHIVE" in
-            *.tar.gz) tar -C package -czf "$ARCHIVE" "$EXECUTABLE" LICENSE ;;
+            *.tar.gz) tar -C package -czf "$ARCHIVE" "${files[@]}" ;;
             *.zip) pwsh -NoProfile -Command "Compress-Archive -Path package/* -DestinationPath '$ARCHIVE'" ;;
           esac
 
@@ -120,7 +145,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(tar -tzf image-desk-linux-x86_64.tar.gz | LC_ALL=C sort | tr '\n' ' ')" = "LICENSE image-desk "
-          test "$(unzip -Z1 image-desk-windows-x86_64.zip | LC_ALL=C sort | tr '\n' ' ')" = "LICENSE image-desk.exe "
+          test "$(unzip -Z1 image-desk-windows-x86_64.zip | LC_ALL=C sort | tr '\n' ' ')" = "LICENSE image-desk-launcher.exe image-desk.exe "
           for archive in image-desk-linux-x86_64.tar.gz image-desk-windows-x86_64.zip; do
             sha256sum "$archive" > "$archive.sha256"
             sha256sum -c "$archive.sha256"

@@ -14,10 +14,9 @@ use image_desk::{
     Desk, catalog,
     cli::{self, Cli},
     comfyui::ComfyUi,
-    config, db,
-    paths::{self, System},
-    switches,
+    config, db, switches,
 };
+use image_desk_paths::{self as paths, System};
 use tokio::net::TcpListener;
 use tracing::info;
 

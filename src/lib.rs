@@ -5,7 +5,6 @@ pub mod config;
 pub mod db;
 pub mod graph;
 pub mod models;
-pub mod paths;
 pub mod switches;
 
 use axum::{

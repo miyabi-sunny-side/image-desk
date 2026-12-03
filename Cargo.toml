@@ -1,6 +1,6 @@
 [package]
 name = "image-desk"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -12,6 +12,8 @@ license.workspace = true
 members = ["crates/*"]
 
 [workspace.package]
+# The server and the launcher are released together under one version.
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT"
@@ -29,6 +31,7 @@ missing_assert_message = "warn"
 [dependencies]
 axum = "0.8.9"
 image-desk-catalog = { path = "crates/catalog" }
+image-desk-paths = { path = "crates/paths" }
 include_dir = "0.7.4"
 mime_guess = "2.0.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }

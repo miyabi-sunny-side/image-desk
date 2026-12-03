@@ -1,12 +1,14 @@
-//! Where the desk keeps its settings and its state when the command line does not say: the
-//! places the system has for them, on Linux (the XDG directories) and on Windows (the
-//! application data folders).
+//! Where the programs of the desk keep their files when nobody says otherwise: the places the
+//! system has for them, on Linux (the XDG directories) and on Windows (the application data
+//! folders). The server and the launcher share it, so that each finds the other's files.
 use std::{ffi::OsString, path::PathBuf};
 
 /// The name the desk's folders and files go by in the places of the system.
 const NAME: &str = "image-desk";
-/// The settings file in the settings folder of the desk.
+/// The settings file of the server in the settings folder of the desk.
 const CONFIG_FILE: &str = "config.yaml";
+/// The settings file of the launcher, beside the server's.
+const LAUNCHER_FILE: &str = "launcher.yaml";
 
 /// Whose conventions the places follow.
 #[derive(Clone, Copy, Debug)]
@@ -29,22 +31,44 @@ impl System {
     }
 }
 
-/// The settings file when none is given: `config.yaml` in the settings folder of the desk.
-/// `None` when the environment names no folder to put it in.
+/// The settings file of the server when none is given: `config.yaml` in the settings folder
+/// of the desk. `None` when the environment names no folder to put it in.
 pub fn config(system: System, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let folder = match system {
-        System::Unix => xdg(&var, "XDG_CONFIG_HOME", &[".config"]),
-        System::Windows => set(&var, "APPDATA"),
-    }?;
-    Some(folder.join(NAME).join(CONFIG_FILE))
+    Some(settings_folder(system, &var)?.join(CONFIG_FILE))
 }
 
-/// The state directory when none is given: the folder of the desk among the state of the
-/// user. `None` when the environment names no folder to put it in.
+/// The settings file of the launcher: `launcher.yaml` beside the settings file of the server.
+/// `None` when the environment names no folder to put it in.
+pub fn launcher(system: System, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    Some(settings_folder(system, &var)?.join(LAUNCHER_FILE))
+}
+
+/// The state directory of the server when none is given: the folder of the desk among the
+/// state of the user. `None` when the environment names no folder to put it in.
 pub fn state(system: System, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let folder = match system {
         System::Unix => xdg(&var, "XDG_STATE_HOME", &[".local", "state"]),
         System::Windows => set(&var, "LOCALAPPDATA"),
+    }?;
+    Some(folder.join(NAME))
+}
+
+/// The folder the launcher installs into (ComfyUI, the models and the server) when the user
+/// has chosen none: the folder of the desk among the data of the user, which on Windows stays
+/// on this machine. `None` when the environment names no folder to put it in.
+pub fn install(system: System, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let folder = match system {
+        System::Unix => xdg(&var, "XDG_DATA_HOME", &[".local", "share"]),
+        System::Windows => set(&var, "LOCALAPPDATA"),
+    }?;
+    Some(folder.join(NAME))
+}
+
+/// The settings folder of the desk, which roams with the user on Windows.
+fn settings_folder(system: System, var: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let folder = match system {
+        System::Unix => xdg(var, "XDG_CONFIG_HOME", &[".config"]),
+        System::Windows => set(var, "APPDATA"),
     }?;
     Some(folder.join(NAME))
 }
@@ -85,6 +109,7 @@ mod tests {
         let vars = env(&[
             ("XDG_CONFIG_HOME", "/x/config"),
             ("XDG_STATE_HOME", "/x/state"),
+            ("XDG_DATA_HOME", "/x/data"),
             ("HOME", "/home/one"),
         ]);
         assert_eq!(
@@ -92,8 +117,16 @@ mod tests {
             Some(PathBuf::from("/x/config/image-desk/config.yaml"))
         );
         assert_eq!(
+            launcher(System::Unix, &vars),
+            Some(PathBuf::from("/x/config/image-desk/launcher.yaml"))
+        );
+        assert_eq!(
             state(System::Unix, &vars),
             Some(PathBuf::from("/x/state/image-desk"))
+        );
+        assert_eq!(
+            install(System::Unix, &vars),
+            Some(PathBuf::from("/x/data/image-desk"))
         );
     }
 
@@ -102,7 +135,11 @@ mod tests {
         for xdg in [None, Some(""), Some("relative/dir")] {
             let mut pairs = vec![("HOME", "/home/one")];
             if let Some(xdg) = xdg {
-                pairs.extend([("XDG_CONFIG_HOME", xdg), ("XDG_STATE_HOME", xdg)]);
+                pairs.extend([
+                    ("XDG_CONFIG_HOME", xdg),
+                    ("XDG_STATE_HOME", xdg),
+                    ("XDG_DATA_HOME", xdg),
+                ]);
             }
             let vars = env(&pairs);
             assert_eq!(
@@ -111,15 +148,25 @@ mod tests {
                 "{xdg:?}"
             );
             assert_eq!(
+                launcher(System::Unix, &vars),
+                Some(PathBuf::from("/home/one/.config/image-desk/launcher.yaml")),
+                "{xdg:?}"
+            );
+            assert_eq!(
                 state(System::Unix, &vars),
                 Some(PathBuf::from("/home/one/.local/state/image-desk")),
+                "{xdg:?}"
+            );
+            assert_eq!(
+                install(System::Unix, &vars),
+                Some(PathBuf::from("/home/one/.local/share/image-desk")),
                 "{xdg:?}"
             );
         }
     }
 
     #[test]
-    fn on_windows_the_settings_roam_and_the_state_stays_local() {
+    fn on_windows_the_settings_roam_and_the_state_and_the_install_stay_local() {
         let roaming = r"C:\Users\one\AppData\Roaming";
         let local = r"C:\Users\one\AppData\Local";
         let vars = env(&[
@@ -127,18 +174,24 @@ mod tests {
             ("LOCALAPPDATA", local),
             ("XDG_CONFIG_HOME", "/x/config"),
             ("XDG_STATE_HOME", "/x/state"),
+            ("XDG_DATA_HOME", "/x/data"),
             ("HOME", "/home/one"),
         ]);
+        let settings = PathBuf::from(roaming).join("image-desk");
         assert_eq!(
             config(System::Windows, &vars),
-            Some(
-                PathBuf::from(roaming)
-                    .join("image-desk")
-                    .join("config.yaml")
-            )
+            Some(settings.join("config.yaml"))
+        );
+        assert_eq!(
+            launcher(System::Windows, &vars),
+            Some(settings.join("launcher.yaml"))
         );
         assert_eq!(
             state(System::Windows, &vars),
+            Some(PathBuf::from(local).join("image-desk"))
+        );
+        assert_eq!(
+            install(System::Windows, &vars),
             Some(PathBuf::from(local).join("image-desk"))
         );
     }
@@ -148,7 +201,9 @@ mod tests {
         let unset = env(&[("APPDATA", ""), ("LOCALAPPDATA", ""), ("HOME", "")]);
         for system in [System::Unix, System::Windows] {
             assert_eq!(config(system, &unset), None, "{system:?}");
+            assert_eq!(launcher(system, &unset), None, "{system:?}");
             assert_eq!(state(system, &unset), None, "{system:?}");
+            assert_eq!(install(system, &unset), None, "{system:?}");
         }
     }
 }

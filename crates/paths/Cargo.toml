@@ -1,0 +1,12 @@
+[package]
+name = "image-desk-paths"
+version = "0.1.0"
+description = "Where the programs of image-desk keep their files on Linux and Windows"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# The standard library only: the server and the launcher both find their files with it.
+[lints]
+workspace = true

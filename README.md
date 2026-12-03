@@ -9,6 +9,10 @@ The server currently offers the models of its [catalog](#models), tells which of
 ComfyUI it is set to has installed, and lets the page choose one of those. Drawing pictures is
 not part of it yet.
 
+On Windows, the [launcher](#launcher) comes with the server: a window that will install and
+start ComfyUI and the server. It currently keeps the folder to install them into and the theme
+of its window.
+
 ## Install
 
 Download the archive for your system and its `.sha256` file from the
@@ -17,7 +21,7 @@ Download the archive for your system and its `.sha256` file from the
 | System | Archive | Executable inside |
 | --- | --- | --- |
 | Linux x86-64 | `image-desk-linux-x86_64.tar.gz` | `image-desk` |
-| Windows x86-64 | `image-desk-windows-x86_64.zip` | `image-desk.exe` |
+| Windows x86-64 | `image-desk-windows-x86_64.zip` | `image-desk.exe`, `image-desk-launcher.exe` |
 
 On Linux, check the download and unpack it.
 
@@ -91,6 +95,24 @@ places of the user's system, unless the command line names others.
 The two switches take `on`, `true` or `1`, and `off`, `false` or `0`. Any other value, an empty
 one included, stops the start with the variable named.
 
+## Launcher
+
+`image-desk-launcher.exe` opens a window, with no console window beside it, and needs no
+settings. It shows the install folder, where ComfyUI, the models and the server are to be
+placed. **変更…** opens the folder picker of Windows to choose another folder, for example on a
+drive with more free space, and **既定に戻す** puts the default back. A folder is taken only if
+the launcher can write in it. The theme of the window follows Windows (自動), or is light or dark
+as chosen. The launcher does not install or start anything yet.
+
+| | Windows | Linux |
+| --- | --- | --- |
+| Settings file | `%APPDATA%\image-desk\launcher.yaml` | `$XDG_CONFIG_HOME/image-desk/launcher.yaml` (default `~/.config/image-desk/launcher.yaml`) |
+| Default install folder | `%LOCALAPPDATA%\image-desk` | `$XDG_DATA_HOME/image-desk` (default `~/.local/share/image-desk`) |
+
+The launcher writes its settings file whenever a choice changes. A missing file means the
+defaults. A file it cannot read is reported in the window, which opens with the defaults and
+replaces the file on the next change.
+
 ## Models
 
 The models the server offers come from catalogs. [`catalog.yaml`](catalog.yaml) is built into the
@@ -136,6 +158,12 @@ cargo build --locked --release
 The executable is `target/release/image-desk` (`image-desk.exe` on Windows). It needs no other
 files at run time.
 
+The launcher is drawn with [GPUI](https://www.gpui.rs/) and needs no WebView. Build it with
+`cargo build --locked --release -p image-desk-launcher`; the executable is
+`target/release/image-desk-launcher.exe` on Windows. It also builds and runs on Linux, where it
+needs the development files of libxcb, libxkbcommon and libxkbcommon-x11 to build, and an X11 or
+Wayland session to run.
+
 For development, run the server with `cargo run` and the page with hot reloading with
 `npm --prefix client run dev`, then open <http://127.0.0.1:5173>. Vite passes `/api` on to the
 server on port 5020.
@@ -161,12 +189,22 @@ one test after another. [`bin/browser`](bin/browser) downloads both programs of 
 checked against pinned SHA-256 sums, into `${XDG_CACHE_HOME:-~/.cache}/chrome-for-testing/` on
 first use. The browser tests need Linux on x86-64 and Python 3.
 
+The tests of the launcher's window run in GPUI's test platform, with no display. To look at the
+window as GPUI draws it, run the following on Linux. It lays the window out with the real text
+system, draws it in the dark and light themes and at its smallest size with the real renderer
+(Vulkan or OpenGL), and writes the pictures as PNG files into the folder given.
+
+```sh
+cargo run -p image-desk-launcher --example screenshot -- /tmp/launcher-pictures
+```
+
 ## Releases
 
-Pushing a tag `vX.Y.Z` that matches the version in `Cargo.toml` runs
-[`.github/workflows/release.yml`](.github/workflows/release.yml). It builds the executable on
-Linux and on Windows, checks that each one reports the tag's version, and publishes both
-archives with their `.sha256` files on a GitHub Release.
+Pushing a tag `vX.Y.Z` that matches the version in `Cargo.toml` (`[workspace.package]`, shared by
+the server and the launcher) runs [`.github/workflows/release.yml`](.github/workflows/release.yml).
+It builds the server on Linux and on Windows and the launcher on Windows, checks that each
+executable reports the tag's version, and publishes both archives with their `.sha256` files on
+a GitHub Release.
 
 ## Repository layout
 
@@ -176,11 +214,13 @@ archives with their `.sha256` files on a GitHub Release.
 ├── bin/                # bin/verify, and the download of the browser for the page tests
 ├── client/             # The page: Svelte 5, Vite, jsdom tests and the npm lockfile
 ├── crates/catalog/     # The model catalog: its types, reading and checking
-├── src/                # The server: HTTP routes, command line, places, settings, database
+├── crates/launcher/    # The launcher: its GPUI window, settings and install folder
+├── crates/paths/       # Where the server and the launcher keep their files on each system
+├── src/                # The server: HTTP routes, command line, settings, database
 ├── tests/              # Integration tests against the real executable
 ├── Cargo.toml          # The server package and the Cargo workspace
 ├── catalog.yaml        # The built-in model catalog
-└── DESIGN.md           # The design rules of the page
+└── DESIGN.md           # The design rules of the page and the launcher
 ```
 
 The repository is a Cargo workspace whose root package is the server. Crates shared with other

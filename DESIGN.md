@@ -1,0 +1,236 @@
+---
+version: alpha
+name: Sumi / image-desk
+description: image-desk の画面の意匠。Sumi と Kinari を使う。
+colors:
+  primary: "#9a6a00"
+  accent: "#9a6a00"
+  accent-subtle: "rgba(154, 106, 0, 0.10)"
+  surface: "#faf6ef"
+  surface-raised: "#fffdf8"
+  on-surface: "#3a2f28"
+  muted: "#6f6257"
+  border: "#e3d9c9"
+  scrim: "rgba(58, 47, 40, 0.4)"
+  link: "#14506e"
+  danger: "#9c2b1d"
+  wash-base: "#f6efe0"
+  hover-1: "rgba(154, 106, 0, 0.10)"
+typography:
+  title:
+    fontFamily: system-ui
+    fontSize: 17px
+    fontWeight: 600
+    lineHeight: 1.3
+  body:
+    fontFamily: system-ui
+    fontSize: 16px
+    fontWeight: 400
+    lineHeight: 1.6
+  body-sm:
+    fontFamily: system-ui
+    fontSize: 14px
+    fontWeight: 400
+    lineHeight: 1.5
+  label:
+    fontFamily: system-ui
+    fontSize: 15px
+    fontWeight: 500
+    lineHeight: 1.2
+  caption:
+    fontFamily: system-ui
+    fontSize: 12px
+    fontWeight: 400
+    lineHeight: 1.4
+rounded:
+  sm: 6px
+  md: 8px
+  lg: 12px
+  full: 9999px
+spacing:
+  sp-1: 4px
+  sp-2: 8px
+  sp-3: 12px
+  sp-4: 16px
+  sp-5: 24px
+components:
+  app-header:
+    backgroundColor: "{colors.wash-base}"
+    textColor: "{colors.on-surface}"
+    height: 48px
+  hairline:
+    backgroundColor: "{colors.border}"
+    height: 1px
+  button:
+    backgroundColor: "{colors.surface-raised}"
+    textColor: "{colors.on-surface}"
+    typography: "{typography.label}"
+    rounded: "{rounded.sm}"
+    padding: 8px
+  button-hover:
+    backgroundColor: "{colors.hover-1}"
+  icon-button:
+    backgroundColor: "{colors.surface-raised}"
+    textColor: "{colors.on-surface}"
+    rounded: "{rounded.sm}"
+    size: 36px
+  modal:
+    backgroundColor: "{colors.surface-raised}"
+    textColor: "{colors.on-surface}"
+    rounded: "{rounded.lg}"
+    padding: 16px
+  modal-scrim:
+    backgroundColor: "{colors.scrim}"
+  radio-selected:
+    backgroundColor: "{colors.accent-subtle}"
+    rounded: "{rounded.sm}"
+  state:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.muted}"
+    typography: "{typography.body-sm}"
+  state-error:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.danger}"
+    typography: "{typography.body-sm}"
+  link:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.link}"
+  spinner:
+    textColor: "{colors.accent}"
+    size: 18px
+---
+
+# image-desk
+
+## Overview
+
+静止画の元ネタを短い手順で大量に引き、当たりを選んで仕上げる道具の画面である。
+主役は生成された画像と、その選別の操作とする。設定や説明は必要な操作から開く。
+情報を足す前に、既存の表示で分かるか、操作時だけ示せば足りるかを判断する。
+
+本書は `rust-svelte-template` の共通原本から派生し、以後はこの製品が所有する。
+原本の更新を自動で取り込まない。使わない部品と説明例は残さない。
+アクセントは現在、原本の明暗の組を使っている。製品固有の組へ変えるときは本書と
+`client/src/global.sass` を同時に変える。テーマの保存キーは `image-desk:theme` とする。
+
+## Colors
+
+暗色はSumi、明色はKinariとする。Sumiから設計し、両方で検証する。
+色は `client/src/global.sass` のCSS変数を使う。frontmatterはKinariの値を持つ。
+
+| 役割 | Kinari | Sumi |
+|---|---|---|
+| surface | #faf6ef | #191919 |
+| surface-raised | #fffdf8 | #232323 |
+| on-surface | #3a2f28 | #e6e6e6 |
+| muted | #6f6257 | #9a9a9a |
+| border | #e3d9c9 | #333333 |
+| accent / primary | #9a6a00 | #e0a800 |
+| accent-subtle | rgba(154,106,0,.10) | rgba(224,168,0,.15) |
+| link | #14506e | #7fdbff |
+| danger | #9c2b1d | #ff6b6b |
+| scrim | rgba(58,47,40,.4) | rgba(0,0,0,.6) |
+| wash-base | #f6efe0 | #232323 |
+| hover-1 | rgba(154,106,0,.10) | #333333 |
+
+`primary` はlint用に `accent` と同値を持つ。製品の色名はaccentを使う。
+背景・補助情報・通常操作は無彩色を基本とする。画像の周りに色の付いた面を置かない。
+帯にはwash、ホバーにはhoverの変数を使い、accent-subtleを直接流用しない。
+アクセントは主操作・フォーカス・小さな選択表示・処理中のスピナーに使う。
+塗りつぶす主操作は画面に最大1つとする。
+色の意味は文字・形・アクセシビリティ属性でも示す。
+通常文字は両テーマでWCAG AAの4.5:1以上を保つ。
+
+### テーマの状態
+
+`:root` をSumiの値と `color-scheme: dark` にする。
+`data-theme="light"` でKinari、`data-theme="dark"` でSumiを明示指定する。
+自動では属性と保存キーを削除し、OSの `prefers-color-scheme` に従う。
+Kinariの明示指定とOS委任は同じSass mixinから出力し、`color-scheme: light` を設定する。
+設定はlocalStorageへ保存し、初回描画前に適用する。
+
+## Typography
+
+書体はsystem-uiとし、Webフォントを追加しない。サイズ・太さ・行高はfrontmatterの5役割を使う。
+タイトルは1行で省略し、本文は16px以上とする。補助文は14px、ラベルは15px、注記は12pxを使う。
+階層は色と太さで示し、独自サイズを増やさない。
+
+## Layout
+
+### 内容と補助情報
+
+生成した画像を最初の画面で見せる。現在地・選択・件数が既存の表示で分かるなら、説明帯を追加しない。
+主要操作は対象の近くへまとめ、ヘルプ・確認・詳細説明は必要な操作から開く。
+異常時の通知は必要だが、通常時に空の通知領域を予約しない。
+縦方向はページの通常スクロールを使う。mainに独立した縦スクロール領域を作らない。
+
+### 画面の骨組み
+
+- app headerは全幅・高さ48px・stickyとし、wash-baseと1pxの下境界を使う。
+  左にホームへ戻るアプリ名、右に36pxのメニューボタンを置く。headerの操作対象はこの2つだけとする。
+- 本文の列は中央配置で最大720pxとする。左右の余白は12px、上下は狭幅16px・広幅24pxとする。
+  画像の一覧がこの幅で足りない画面は、その画面の規則を本書へ足してから広げる。
+- サーバーへの問い合わせ中は控えめな14pxの文字とスピナーを示す。
+  失敗時はdanger色の短い説明と再試行を示す。
+- ブレークポイントは768px。幅320px以上でページを横にはみ出させない。
+  余白は4/8/12/16/24pxを使う。通常ボタンの横14pxは部品固有の値とする。
+
+## Elevation & Depth
+
+階層は面の濃淡と1pxの境界で示す。
+影はメニューとモーダルの `0 8px 32px rgba(0,0,0,.25)` だけに使う。
+フォーカスは共通の `:focus-visible` に2pxのaccent色の輪郭と2pxの間隔を設ける。
+
+## Shapes
+
+角丸は小部品6px、モーダルとメニュー12pxとする。同じ操作部品で角丸を混ぜず、円形ボタンを作らない。
+
+## Components
+
+### アイコン
+
+`client/src/lib/Icon.svelte` を辞書の正とする。絵文字や文字記号をアイコンの代わりに使わない。
+SVGは24×24、currentColorの2px線、丸い端と角、通常は塗りなしとする。
+サイズは1.2emで文字の基準線にそろえる。列挙には `ICON_NAMES` を使う。
+未使用だけを理由に辞書項目を削らない。汎用的な追加は共通原本の辞書へも提案する。
+
+### メニューとテーマ設定
+
+メニューは右上のボタンに接するドロップダウンとする。
+上端をheader下端、右端をボタン右端へそろえる。最小幅180px、1pxの枠と12pxの角丸を使う。
+背景はsurface-raised、項目は全幅の行とし、余白は上下8px・左右12pxを使う。
+メニューにscrimは付けない。背面の透明な閉じるボタンで外側クリックを受ける。
+Escでも閉じ、フォーカスをメニューボタンへ戻す。開閉は `aria-expanded` に反映する。
+先頭は「テーマ設定」、以降は製品の画面リンクとする。ホーム項目は置かない。
+
+テーマ設定は中央のモーダルで開く。
+自動・ライト・ダークの3つのラジオにmonitor/sun/moonのアイコンを使う。
+選択は即時反映し、確認できるようモーダルを閉じない。
+閉じるボタン・Esc・scrimで閉じ、メニューボタンへフォーカスを戻す。
+
+### 操作部品
+
+- 通常ボタンはsurface-raised、1px枠、6px角丸、上下8px・左右14pxの余白とする。
+  ホバーはhover-1、無効時は不透明度50%でポインターを付けない。
+- 静かなアイコンボタンは透明背景の36px四方とする。
+- モーダルは中央配置、12px角丸、16px余白とscrimを使う。
+  閉じるボタン・Esc・scrimで閉じ、内容は内部でスクロールできる最大80dvhとする。
+- 動きは150ms以下の高さ・透明度の変化とスピナーに限る。
+  `prefers-reduced-motion: reduce` では両方を止める。
+
+## Verification
+
+実装はSassの字下げ構文を使い、normalize.cssを先に読み込む。
+変数の接頭辞は色が `--c-*`、余白が `--sp-1..5`、文字が `--fs-xs..xl`、角丸が `--radius-*` とする。
+`designmd lint` は形式を検査する。表示の規則は二層の試験で確かめる。
+
+- jsdom (`client/src/**/*.test.ts`) は、文字・状態・役割と名前・キー操作・保存した設定を確かめる。
+- Chromium (`tests/page.rs`) は、エンジンでしか分からない位置・寸法・はみ出し・解決後の色を測る。
+  1440×900・1280×720・375×812・320×640の明暗で、headerが上端に48pxの全幅で並び、
+  アプリ名が左から12px、メニューボタンが右から12pxの36px四方にあり、ページが横にはみ出さないこと。
+  背景はSumiでrgb(25,25,25)、Kinariでrgb(250,246,239)となること。
+  メニューがheader下端とボタン右端へ±1pxでそろい、テーマ設定のモーダルが中央に収まること。
+  OSが暗色でもライトの明示指定が再読込後に残り、自動へ戻すとSumiになること。
+
+画面を足したら、同じデータと画面サイズで変更前後を比べ、主要な画像の面積と見える件数を確認する。
+新機能が動いても、重複情報や強い装飾で画像が隠れたら修正する。

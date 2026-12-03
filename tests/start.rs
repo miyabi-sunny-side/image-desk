@@ -1,0 +1,216 @@
+//! The binary as it is started: where it listens, what it takes from its environment, its
+//! command line and its settings, the database it keeps from one run to the next, and what it
+//! cannot start with.
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::{
+    path::Path,
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
+
+use server::{Server, command, spawn};
+
+#[path = "support/server.rs"]
+mod server;
+
+/// The status and the body of what the server answers at `path`.
+async fn get(server: &Server, path: &str) -> (u16, String) {
+    let answer = reqwest::get(server.url(path))
+        .await
+        .expect("the server answers");
+    let status = answer.status().as_u16();
+    (status, answer.text().await.expect("the answer has a body"))
+}
+
+async fn info(server: &Server) -> Value {
+    let (status, body) = get(server, "/api/info").await;
+    assert_eq!(status, 200, "{body}");
+    serde_json::from_str(&body).expect("the info is JSON")
+}
+
+fn journal_mode(database: &Path) -> String {
+    Connection::open(database)
+        .and_then(|conn| conn.pragma_query_value(None, "journal_mode", |row| row.get(0)))
+        .expect("the database can be read")
+}
+
+#[tokio::test]
+async fn without_settings_it_serves_and_keeps_its_database_across_restarts() {
+    let home = tempfile::tempdir().unwrap();
+    let database = home.path().join("state/image-desk/image-desk.sqlite3");
+    for run in ["first", "second"] {
+        let server = Server::start(home.path(), |_| {});
+        assert_eq!(get(&server, "/healthz").await, (200, "ok\n".to_owned()));
+        let (status, page) = get(&server, "/").await;
+        assert_eq!(status, 200, "{run}");
+        assert!(page.starts_with("<!doctype html>"), "{run}: {page}");
+        assert_eq!(
+            info(&server).await,
+            json!({"version": env!("CARGO_PKG_VERSION"), "video_desk": false, "restricted_categories": false}),
+            "{run}"
+        );
+        // as a crash would end it
+        drop(server);
+
+        assert_eq!(journal_mode(&database), "wal", "{run}");
+        let conn = Connection::open(&database).unwrap();
+        if run == "first" {
+            conn.execute_batch("CREATE TABLE mark(run TEXT); INSERT INTO mark VALUES ('first');")
+                .unwrap();
+        } else {
+            let mark: String = conn
+                .query_row("SELECT run FROM mark", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(
+                mark, "first",
+                "the second run did not open the same database"
+            );
+        }
+    }
+    assert!(
+        !home.path().join("config/image-desk").exists(),
+        "a settings folder was made"
+    );
+}
+
+#[tokio::test]
+async fn the_places_and_the_switches_given_are_the_ones_used() {
+    let home = tempfile::tempdir().unwrap();
+    let settings = home.path().join("elsewhere/settings.yaml");
+    let state = home.path().join("elsewhere/state");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "# every setting at its default\n").unwrap();
+
+    let server = Server::start(home.path(), |command| {
+        command
+            .arg("--config")
+            .arg(&settings)
+            .arg("--state")
+            .arg(&state)
+            .env("IMAGE_DESK_VIDEO_DESK", "on")
+            .env("IMAGE_DESK_RESTRICTED_CATEGORIES", "1");
+    });
+    let told = info(&server).await;
+    assert_eq!(told["video_desk"], true, "{told}");
+    assert_eq!(told["restricted_categories"], true, "{told}");
+    drop(server);
+
+    assert_eq!(journal_mode(&state.join("image-desk.sqlite3")), "wal");
+    assert!(
+        !home.path().join("state/image-desk").exists(),
+        "the default state directory was used as well"
+    );
+}
+
+#[test]
+fn version_names_the_package() {
+    let home = tempfile::tempdir().unwrap();
+    let ran = command(home.path()).arg("--version").output().unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(
+        String::from_utf8(ran.stdout).unwrap(),
+        format!("image-desk {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+/// Runs the binary at home in `home`, as `configure` has it, which is to end at once without
+/// serving. Answers with its exit code and what it said.
+fn refused(home: &Path, configure: impl Fn(&mut Command)) -> (Option<i32>, String) {
+    let log = home.join("refused.log");
+    let mut command = command(home);
+    configure(&mut command);
+    let mut child = spawn(&mut command, &log);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the binary can be waited for") {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "it started: {}",
+                std::fs::read_to_string(&log).unwrap_or_default()
+            );
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let said = std::fs::read_to_string(&log).expect("the log can be read");
+    (status.code(), said)
+}
+
+#[test]
+fn an_invalid_port_or_switch_ends_the_start_naming_the_variable() {
+    let home = tempfile::tempdir().unwrap();
+    let mut cases: Vec<(&str, &str)> = [
+        "",
+        "0",
+        "65536",
+        "abc",
+        "-1",
+        "+5020",
+        " 5020",
+        "5020 ",
+        "127.0.0.1:5020",
+    ]
+    .into_iter()
+    .map(|port| ("PORT", port))
+    .collect();
+    cases.extend([
+        ("IMAGE_DESK_VIDEO_DESK", "yes"),
+        ("IMAGE_DESK_RESTRICTED_CATEGORIES", ""),
+        ("IMAGE_DESK_RESTRICTED_CATEGORIES", "maybe"),
+    ]);
+    for (name, value) in cases {
+        let (code, said) = refused(home.path(), |command| {
+            command.env(name, value);
+        });
+        assert_eq!(code, Some(1), "{name}={value:?}: {said}");
+        assert!(said.contains(name), "{name}={value:?}: {said}");
+    }
+}
+
+#[test]
+fn settings_or_a_database_it_cannot_use_end_the_start_naming_the_file() {
+    let home = tempfile::tempdir().unwrap();
+    let missing = home.path().join("missing.yaml");
+    let (code, said) = refused(home.path(), |command| {
+        command.arg("--config").arg(&missing);
+    });
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains(&missing.display().to_string()), "{said}");
+
+    let settings = home.path().join("config/image-desk/config.yaml");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "no_such_setting: 1\n").unwrap();
+    let (code, said) = refused(home.path(), |_| {});
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains(&settings.display().to_string()), "{said}");
+    assert!(said.contains("no_such_setting"), "{said}");
+    std::fs::remove_file(&settings).unwrap();
+
+    // a database a newer build has brought to a schema this one does not know
+    let database = home.path().join("state/image-desk/image-desk.sqlite3");
+    std::fs::create_dir_all(database.parent().unwrap()).unwrap();
+    Connection::open(&database)
+        .unwrap()
+        .pragma_update(None, "user_version", 1_000_000)
+        .unwrap();
+    let (code, said) = refused(home.path(), |_| {});
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains(&database.display().to_string()), "{said}");
+    assert!(said.contains("schema 1000000"), "{said}");
+}
+
+#[test]
+fn an_argument_it_does_not_know_is_told_with_the_usage() {
+    let home = tempfile::tempdir().unwrap();
+    let (code, said) = refused(home.path(), |command| {
+        command.arg("--port").arg("5020");
+    });
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("--port"), "{said}");
+    assert!(said.contains("usage: image-desk"), "{said}");
+}

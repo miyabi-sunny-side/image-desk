@@ -1,0 +1,142 @@
+name: Release
+
+# A `vX.Y.Z` tag builds image-desk for Linux and Windows and publishes both archives with their
+# checksums on a GitHub Release. A manual run builds them as workflow artifacts only.
+# Formatting, linting and tests run locally (bin/verify), not here: this workflow checks only
+# that the tag, the package and the executables name the same version, and what the archives
+# hold.
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Check package and tag version
+        id: version
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            test "$REF_NAME" = "v$version"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            executable: image-desk
+            archive: image-desk-linux-x86_64.tar.gz
+          - os: windows-latest
+            executable: image-desk.exe
+            archive: image-desk-windows-x86_64.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.96.0
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      # The page is embedded into the executable via include_dir, so build it first.
+      - name: Build client
+        shell: bash
+        run: |
+          npm --prefix client ci --no-audit --no-fund
+          npm --prefix client run build
+          test -s client/dist/index.html
+
+      - name: Build release executable
+        run: cargo build --locked --release
+
+      - name: Check executable version
+        shell: bash
+        env:
+          EXPECTED: image-desk ${{ needs.version.outputs.version }}
+        run: test "$(./target/release/${{ matrix.executable }} --version)" = "$EXPECTED"
+
+      - name: Package release archive
+        shell: bash
+        env:
+          EXECUTABLE: ${{ matrix.executable }}
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          set -euo pipefail
+          mkdir package
+          cp "target/release/$EXECUTABLE" LICENSE package/
+          case "$ARCHIVE" in
+            *.tar.gz) tar -C package -czf "$ARCHIVE" "$EXECUTABLE" LICENSE ;;
+            *.zip) pwsh -NoProfile -Command "Compress-Archive -Path package/* -DestinationPath '$ARCHIVE'" ;;
+          esac
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Check archive contents and write checksums
+        shell: bash
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          test "$(tar -tzf image-desk-linux-x86_64.tar.gz | LC_ALL=C sort | tr '\n' ' ')" = "LICENSE image-desk "
+          test "$(unzip -Z1 image-desk-windows-x86_64.zip | LC_ALL=C sort | tr '\n' ' ')" = "LICENSE image-desk.exe "
+          for archive in image-desk-linux-x86_64.tar.gz image-desk-windows-x86_64.zip; do
+            sha256sum "$archive" > "$archive.sha256"
+            sha256sum -c "$archive.sha256"
+          done
+          ls -l
+
+      - name: Upload workflow artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-desk-release
+          path: dist/*
+
+      - name: Create GitHub Release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

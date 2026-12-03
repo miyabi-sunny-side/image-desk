@@ -3092,6 +3092,7 @@ dependencies = [
  "axum",
  "csv",
  "image-desk-catalog",
+ "image-desk-config",
  "image-desk-paths",
  "image-webp",
  "include_dir",
@@ -3122,6 +3123,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "image-desk-config"
+version = "0.1.0"
+dependencies = [
+ "image-desk-catalog",
+ "serde",
+ "serde_norway",
+ "tempfile",
+]
+
+[[package]]
 name = "image-desk-launcher"
 version = "0.1.0"
 dependencies = [
@@ -3130,6 +3141,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "image-desk-catalog",
+ "image-desk-config",
  "image-desk-paths",
  "libc",
  "process-wrap",

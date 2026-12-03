@@ -92,7 +92,9 @@ places of the user's system, unless the command line names others.
 
 - The settings file is YAML. Every setting has a default, so a missing file at the default place,
   an empty file or one with only comments is valid. A file named with `--config` must exist.
-  Settings the server does not know stop the start with the file and the setting named.
+  Settings the server does not know stop the start with the file and the setting named. The
+  [launcher](#launcher) writes `comfyui` and `catalogs` into the file at the default place and
+  keeps the other settings.
 
   | Setting | Default | Meaning |
   | --- | --- | --- |
@@ -268,7 +270,8 @@ how much of each download has come and how long the stage has taken.
 PyTorch and the packages are installed from locks that pin every package to its version and to
 the SHA-256 of its files ([`crates/launcher/locks/`](crates/launcher/locks)), so an install made
 months later gets the same files. It takes about 7 GB besides the models, and some minutes on a
-fast line. **停止** stops an
+fast line. A download of an archive that is cut off is asked again by itself, as a model's is
+(see below), and the wait is told among the lines of the install. **停止** stops an
 install; it goes on from the stage it stopped at when **続きから導入** is pressed, also after a
 failure or after the launcher was closed. A newer launcher that installs other versions shows
 要更新, and **更新** replaces what changed alone, with what builds on it. **起動** starts ComfyUI on
@@ -314,15 +317,26 @@ fetched), with the names of those models.
 **追加カタログ** adds catalogs of the form of [`catalog.yaml`](catalog.yaml) to the built-in one, by
 their address (`http://` or `https://`) or the path of a file, typed or pasted into the field or
 chosen with **ファイルを選ぶ…**. Their models join the list. A catalog that cannot be read, is not a
-catalog or clashes with another is shown with why, and the others are listed all the same. The
-added catalogs are kept in the settings file and read again at every start. Of a catalog on the
-web, a copy of what was read last is kept in `catalogs/` beside the settings file: while it is
-read again, or when it cannot be, its models are listed from the copy, saying so.
+catalog or clashes with another is shown with a short reason, and **ログを開く** under it opens
+`logs/models.log`, which has the error in full; the others are listed all the same. The added
+catalogs are kept in the settings file and read again at every start. Of a catalog on the web, a
+copy of what was read last is kept in `catalogs/` beside the settings file: while it is read
+again, or when it cannot be, its models are listed from the copy, saying so.
 
 **削除** of a catalog takes it out of the list, except while a model is being fetched. When files
 of its models are in `models/`, it first tells which of them would go and which stay because
 another model needs them, and asks: **ファイルも消して外す**, **カタログだけ外す** (the files stay)
 or **やめる**. Its copy goes with it.
+
+The launcher keeps two settings of the server in the server's [settings file](#files), so that
+the server, started by hand as well, draws with what the launcher set up: `comfyui`, the address
+of the ComfyUI it manages (`http://127.0.0.1:8188`, or the port of `comfyui_port`), and
+`catalogs`, the catalogs it lists. A file is told by its path, and a catalog of the web by the
+copy the launcher keeps of it, so that the server starts with the same models without the web;
+one never read yet is left out. The launcher writes them as it opens and whenever they change,
+keeps the other settings of the file, and leaves the file as it is when it says them already. A
+file it cannot read is not changed: the window says why, with its path, and writes it once it is
+set right and something changes.
 
 **インストール先** is the install folder, where ComfyUI, the models and the server are placed.
 **変更…** opens the folder picker of Windows to choose another folder, for example on a drive
@@ -484,6 +498,7 @@ a GitHub Release.
 ├── bin/                # bin/verify, and the download of the browser for the page tests
 ├── client/             # The page: Svelte 5, Vite, jsdom tests and the npm lockfile
 ├── crates/catalog/     # The model catalog: the built-in one, its types, reading and checking
+├── crates/config/      # The settings file of the server, read by it and written by the launcher
 ├── crates/launcher/    # The launcher: its GPUI window, settings, the install of ComfyUI and
 │                       #   the download of the models
 ├── crates/paths/       # Where the server and the launcher keep their files on each system

@@ -33,6 +33,7 @@ axum = "0.8.9"
 # The sources of the tag dictionary are CSV.
 csv = "1.4.0"
 image-desk-catalog = { path = "crates/catalog" }
+image-desk-config = { path = "crates/config" }
 image-desk-paths = { path = "crates/paths" }
 image-webp = "0.2.5"
 include_dir = "0.7.4"

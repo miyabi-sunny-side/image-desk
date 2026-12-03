@@ -1,0 +1,20 @@
+[package]
+name = "image-desk-config"
+version = "0.1.0"
+description = "The settings file of the image-desk server: its form, reading and writing"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# The server reads the file and the launcher writes into it, with this one type.
+[dependencies]
+image-desk-catalog = { path = "../catalog" }
+serde.workspace = true
+serde_norway.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

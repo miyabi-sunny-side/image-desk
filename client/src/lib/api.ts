@@ -29,8 +29,8 @@ export interface Model {
   /** The files it cannot do without that ComfyUI does not have, by their paths in `models/`. */
   missing: string[];
   recommended: Settings;
-  /** A share of the schedule, or the few steps of a distilled model. */
-  gacha: { cut: number } | { steps: number };
+  /** The share of the schedule of the finished picture a quick draft runs. */
+  gacha: { cut: number };
 }
 
 export interface Models {

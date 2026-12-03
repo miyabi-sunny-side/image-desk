@@ -84,7 +84,7 @@ models:
       - path: loras/style.safetensors
         optional: true
     recommended: {{width: 1024, height: 1024, steps: 10, cfg: 1, sampler: euler, scheduler: simple}}
-    gacha: {{steps: 5}}
+    gacha: {{cut: 0.4}}
   - id: two
     family: moss-image
     name: Two
@@ -129,7 +129,7 @@ models:
                         "available": true,
                         "missing": [],
                         "recommended": {"width": 1024, "height": 1024, "steps": 10, "cfg": 1.0, "sampler": "euler", "scheduler": "simple"},
-                        "gacha": {"steps": 5},
+                        "gacha": {"cut": 0.4},
                     },
                     {
                         "id": "two",

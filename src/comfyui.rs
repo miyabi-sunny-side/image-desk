@@ -1,8 +1,14 @@
-//! What the desk asks of `ComfyUI`, through its standard API: which model files it has. Its
-//! loader nodes list the files of their folders (`GET /object_info/{node}`), which plain
-//! `ComfyUI` and a router in front of it both answer.
-use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+//! What the desk asks of `ComfyUI`, through its standard API, which plain `ComfyUI` and a
+//! router in front of it both answer: which model files it has (its loader nodes list the
+//! files of their folders, `GET /object_info/{node}`), and the pictures it draws. A graph is
+//! queued (`POST /prompt`), its end is waited for in the history (`GET /history/{id}`), and
+//! the picture it showed is fetched (`GET /view`).
+use serde_json::{Value, json};
+use std::fmt::Write as _;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 /// Where `ComfyUI` lists the files of a folder of `models/`: a loader node and its input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,8 +52,8 @@ fn tiny(file: &str) -> String {
     }
 }
 
-/// The names `object_info`, the answer to `GET /object_info/{node}`, lists for `lister`: none
-/// when the node is not there.
+/// The names `object_info`, the answer to `GET /object_info/{node}`, lists for `lister`, as
+/// it lists them: none when the node is not there.
 #[must_use]
 pub fn names(object_info: &Value, lister: Lister) -> Vec<String> {
     let inputs = &object_info[lister.node]["input"];
@@ -67,10 +73,219 @@ pub fn names(object_info: &Value, lister: Lister) -> Vec<String> {
     };
     list.iter()
         .filter_map(Value::as_str)
-        // ComfyUI on Windows lists the files of a subfolder with backslashes
-        .map(|name| name.replace('\\', "/"))
+        .map(str::to_owned)
         .collect()
 }
+
+/// A picture `ComfyUI` made, as `GET /view` fetches it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    pub filename: String,
+    pub subfolder: String,
+    /// Where it lies: `temp` for one only shown, `output` for one saved.
+    pub kind: String,
+}
+
+/// Where a queued prompt stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Progress {
+    /// Queued, or being made.
+    Working,
+    /// Made: the pictures it showed or saved.
+    Done(Vec<Picture>),
+    Failed(String),
+    /// Neither made nor known to be queued.
+    Unknown,
+}
+
+/// Why a graph is not known to be queued.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unsent {
+    /// `ComfyUI` answered, and did not queue it: why, from its answer.
+    Refused(String),
+    /// No answer came, or one that does not tell: it may have queued it or not.
+    Unanswered(String),
+}
+
+/// A prompt id made of `bits`, which the caller makes its own: a UUID of version 8 (the one
+/// made in a way of one's own) in the canonical form, lowercase with hyphens, which is the
+/// only one `ComfyUI` takes from the one who queues.
+#[must_use]
+pub fn prompt_id(bits: u128) -> String {
+    let mut bytes = bits.to_be_bytes();
+    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = bytes.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    });
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+/// Reads the answer to `POST /prompt` for a graph sent under `id`: the id it was queued
+/// under, or why it is not known to be. `ComfyUI` answers 400 for a graph it does not queue;
+/// an error of the server, or of a router in front of it, may come after it was queued.
+///
+/// # Errors
+///
+/// [`Unsent`]: whether the graph was refused, or may have been queued.
+pub fn queued_as(status: u16, body: &str, id: &str) -> Result<String, Unsent> {
+    match status {
+        200..300 => {
+            let answer = serde_json::from_str::<Value>(body).ok();
+            let told = answer.and_then(|answer| answer["prompt_id"].as_str().map(str::to_owned));
+            Ok(told.unwrap_or_else(|| id.to_owned()))
+        }
+        400..500 => Err(Unsent::Refused(rejection(body))),
+        _ => Err(Unsent::Unanswered(format!(
+            "ComfyUI answered HTTP {status}: {}",
+            body.chars().take(300).collect::<String>()
+        ))),
+    }
+}
+
+/// Why `POST /prompt` refused a graph, from its answer: what it said, and what it said of
+/// each node it found wrong.
+fn rejection(body: &str) -> String {
+    let Ok(answer) = serde_json::from_str::<Value>(body) else {
+        return body.chars().take(300).collect();
+    };
+    let mut parts = Vec::new();
+    if let Some(message) = answer["error"]["message"].as_str() {
+        parts.push(message.to_owned());
+    }
+    for node in answer["node_errors"]
+        .as_object()
+        .into_iter()
+        .flat_map(|nodes| nodes.values())
+    {
+        for error in node["errors"].as_array().into_iter().flatten() {
+            parts.push(format!(
+                "{}: {} ({})",
+                node["class_type"].as_str().unwrap_or("a node"),
+                error["message"].as_str().unwrap_or("invalid"),
+                error["details"].as_str().unwrap_or("")
+            ));
+        }
+    }
+    if parts.is_empty() {
+        return body.chars().take(300).collect();
+    }
+    parts.join("; ")
+}
+
+/// Where prompt `id` stands, by `history`, the answer to `GET /history/{id}`.
+#[must_use]
+pub fn progress(history: &Value, id: &str) -> Progress {
+    let Some(entry) = history.get(id) else {
+        return Progress::Unknown;
+    };
+    let status = &entry["status"];
+    if status["completed"] == true {
+        return Progress::Done(pictures(&entry["outputs"]));
+    }
+    if status["status_str"] == "error" {
+        return Progress::Failed(failure(&status["messages"]));
+    }
+    Progress::Working
+}
+
+/// The pictures the output nodes of a prompt showed or saved.
+fn pictures(outputs: &Value) -> Vec<Picture> {
+    let images = outputs
+        .as_object()
+        .into_iter()
+        .flat_map(|outputs| outputs.values())
+        .flat_map(|output| output["images"].as_array().into_iter().flatten());
+    images
+        .filter_map(|image| {
+            Some(Picture {
+                filename: image["filename"].as_str()?.to_owned(),
+                subfolder: image["subfolder"].as_str().unwrap_or_default().to_owned(),
+                kind: image["type"].as_str().unwrap_or("output").to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// Why a prompt failed, from the messages of its status.
+fn failure(messages: &Value) -> String {
+    for message in messages.as_array().into_iter().flatten() {
+        match message[0].as_str() {
+            Some("execution_error") => {
+                let detail = &message[1];
+                return format!(
+                    "{}: {}",
+                    detail["node_type"].as_str().unwrap_or("a node"),
+                    detail["exception_message"]
+                        .as_str()
+                        .unwrap_or("failed")
+                        .trim()
+                );
+            }
+            Some("execution_interrupted") => return "interrupted in ComfyUI".into(),
+            _ => {}
+        }
+    }
+    "ComfyUI reported an error without a message".into()
+}
+
+/// The query of `GET /view` that fetches `picture`.
+#[must_use]
+pub fn view_query(picture: &Picture) -> String {
+    format!(
+        "filename={}&subfolder={}&type={}",
+        encoded(&picture.filename),
+        encoded(&picture.subfolder),
+        encoded(&picture.kind)
+    )
+}
+
+/// `text` as a component of a query: the bytes RFC 3986 does not leave unreserved as `%XX`.
+fn encoded(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+/// Whether `queue`, the answer to `GET /queue`, shows prompt `id` as the one running.
+#[must_use]
+pub fn running(queue: &Value, id: &str) -> bool {
+    queue["queue_running"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|entry| entry[1] == id)
+}
+
+/// Whether `queue`, the answer to `GET /queue`, shows prompt `id`, running or waiting.
+#[must_use]
+pub fn queued(queue: &Value, id: &str) -> bool {
+    ["queue_running", "queue_pending"]
+        .into_iter()
+        .flat_map(|key| queue[key].as_array().into_iter().flatten())
+        .any(|entry| entry[1] == id)
+}
+
+/// How long a question that is answered at once is given.
+const QUICK: Duration = Duration::from_secs(30);
+/// How long a picture is given to come.
+const FETCH: Duration = Duration::from_mins(2);
+/// How often the history is read while a prompt is made.
+const LOOK: Duration = Duration::from_millis(100);
 
 /// A ComfyUI the desk asks, at its base address.
 #[derive(Debug, Clone)]
@@ -124,28 +339,179 @@ impl ComfyUi {
         }
         Ok(installed)
     }
+
+    /// Queues `graph` under prompt `id`, which the caller chose: one whose request was broken
+    /// off is found by it. Answers with the id it was queued under, which is `id` unless
+    /// `ComfyUI` does not take one from the caller.
+    ///
+    /// # Errors
+    ///
+    /// [`Unsent`]: whether the graph was refused, or may have been queued.
+    pub async fn submit(&self, graph: &Value, id: &str) -> Result<String, Unsent> {
+        let answer = self
+            .http
+            .post(format!("{}/prompt", self.base))
+            .json(&json!({"prompt": graph, "client_id": "image-desk", "prompt_id": id}))
+            .timeout(QUICK)
+            .send()
+            .await
+            .map_err(|error| Unsent::Unanswered(crate::whole(&error)))?;
+        let status = answer.status();
+        let body = answer.text().await.unwrap_or_default();
+        queued_as(status.as_u16(), &body, id)
+    }
+
+    /// Where prompt `id` stands: what the history says, and while it holds nothing of the
+    /// prompt, whether the queue does.
+    ///
+    /// # Errors
+    ///
+    /// Tells which question `ComfyUI` did not answer.
+    pub async fn look(&self, id: &str) -> Result<Progress, String> {
+        let history = format!("/history/{id}");
+        let told = progress(&self.json(&history).await?, id);
+        if told != Progress::Unknown {
+            return Ok(told);
+        }
+        if queued(&self.json("/queue").await?, id) {
+            return Ok(Progress::Working);
+        }
+        // a prompt leaves the queue for the history: one that ended between the two
+        // questions is in the history now
+        Ok(progress(&self.json(&history).await?, id))
+    }
+
+    /// Waits until prompt `id` is made, and answers with the pictures it showed.
+    ///
+    /// # Errors
+    ///
+    /// Tells why it failed, that `ComfyUI` neither made it nor has it queued, or which
+    /// question it did not answer.
+    pub async fn made(&self, id: &str) -> Result<Vec<Picture>, String> {
+        loop {
+            match self.look(id).await? {
+                Progress::Working => tokio::time::sleep(LOOK).await,
+                Progress::Done(pictures) => return Ok(pictures),
+                Progress::Failed(why) => return Err(why),
+                Progress::Unknown => {
+                    return Err(format!("ComfyUI neither made nor queues prompt {id}"));
+                }
+            }
+        }
+    }
+
+    /// The bytes of `picture`.
+    ///
+    /// # Errors
+    ///
+    /// Tells that `ComfyUI` did not serve it, and why.
+    pub async fn picture(&self, picture: &Picture) -> Result<Vec<u8>, String> {
+        let url = format!("{}/view?{}", self.base, view_query(picture));
+        let answer = self
+            .http
+            .get(&url)
+            .timeout(FETCH)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|error| format!("{url}: {}", crate::whole(&error)))?;
+        let bytes = answer
+            .bytes()
+            .await
+            .map_err(|error| format!("{url}: {}", crate::whole(&error)))?;
+        Ok(bytes.to_vec())
+    }
+
+    /// Takes prompt `id` out of the queue, and interrupts it when it is the one running.
+    ///
+    /// # Errors
+    ///
+    /// Tells which question `ComfyUI` did not answer.
+    pub async fn stop(&self, id: &str) -> Result<(), String> {
+        self.post("/queue", &json!({"delete": [id]})).await?;
+        if running(&self.json("/queue").await?, id) {
+            self.post("/interrupt", &json!({"prompt_id": id})).await?;
+        }
+        Ok(())
+    }
+
+    /// Asks `ComfyUI` to let go of the models it holds, which it does once it has made the
+    /// prompt it is making, if any.
+    ///
+    /// # Errors
+    ///
+    /// Tells that `ComfyUI` did not take the request, and why.
+    pub async fn free(&self) -> Result<(), String> {
+        self.post(
+            "/free",
+            &json!({"unload_models": true, "free_memory": true}),
+        )
+        .await
+    }
+
+    /// The JSON `ComfyUI` answers to `GET {path}`.
+    async fn json(&self, path: &str) -> Result<Value, String> {
+        let url = format!("{}{path}", self.base);
+        let answer = self
+            .http
+            .get(&url)
+            .timeout(QUICK)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|error| format!("{url}: {}", crate::whole(&error)))?;
+        answer
+            .json()
+            .await
+            .map_err(|error| format!("{url}: {}", crate::whole(&error)))
+    }
+
+    /// Posts `body` to `path`.
+    async fn post(&self, path: &str, body: &Value) -> Result<(), String> {
+        let url = format!("{}{path}", self.base);
+        self.http
+            .post(&url)
+            .json(body)
+            .timeout(QUICK)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|error| format!("{url}: {}", crate::whole(&error)))?;
+        Ok(())
+    }
 }
 
 /// The model files `ComfyUI` has, by the lists of its loaders.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Installed {
-    lists: HashMap<Lister, HashSet<String>>,
+    /// For each lister, the names it lists by their form with `/` between folders, and as it
+    /// lists them: `ComfyUI` on Windows lists the files of a subfolder with backslashes.
+    lists: HashMap<Lister, HashMap<String, String>>,
 }
 
 impl Installed {
     /// Notes the names a lister listed.
     pub fn insert(&mut self, lister: Lister, names: impl IntoIterator<Item = String>) {
-        self.lists.entry(lister).or_default().extend(names);
+        let list = self.lists.entry(lister).or_default();
+        list.extend(
+            names
+                .into_iter()
+                .map(|name| (name.replace('\\', "/"), name)),
+        );
+    }
+
+    /// The name of the file at `path` inside `models/`, as `ComfyUI` lists it, when it has
+    /// it: a loader of the file takes it by that name.
+    #[must_use]
+    pub fn name(&self, path: &str) -> Option<&str> {
+        let (by, name) = lister(path)?;
+        self.lists.get(&by)?.get(&name).map(String::as_str)
     }
 
     /// Whether `ComfyUI` has the file at `path` inside `models/`.
     #[must_use]
     pub fn has(&self, path: &str) -> bool {
-        lister(path).is_some_and(|(by, name)| {
-            self.lists
-                .get(&by)
-                .is_some_and(|names| names.contains(&name))
-        })
+        self.name(path).is_some()
     }
 }
 
@@ -232,7 +598,7 @@ mod tests {
         }}}});
         assert_eq!(
             names(&old, VAE),
-            ["a.safetensors", "Sub/b.safetensors", "pixel_space"]
+            ["a.safetensors", "Sub\\b.safetensors", "pixel_space"]
         );
         let combo = json!({"LoraLoaderModelOnly": {"input": {"required": {
             "model": ["MODEL"],
@@ -257,6 +623,161 @@ mod tests {
         ] {
             assert!(names(&answer, UNET).is_empty(), "{answer}");
         }
+    }
+
+    #[test]
+    fn a_file_is_named_as_comfyui_lists_it() {
+        // ComfyUI on Windows lists the files of a subfolder with backslashes
+        let mut installed = Installed::default();
+        installed.insert(
+            LORAS,
+            ["Sub\\a.safetensors".to_owned(), "b.safetensors".to_owned()],
+        );
+        installed.insert(VAE, ["taesdxl".to_owned()]);
+        assert_eq!(
+            installed.name("loras/Sub/a.safetensors"),
+            Some("Sub\\a.safetensors")
+        );
+        assert!(installed.has("loras/Sub/a.safetensors"));
+        assert_eq!(installed.name("loras/b.safetensors"), Some("b.safetensors"));
+        assert_eq!(
+            installed.name("vae_approx/taesdxl_decoder.pth"),
+            Some("taesdxl")
+        );
+        assert_eq!(installed.name("loras/c.safetensors"), None);
+    }
+
+    #[test]
+    fn a_prompt_id_is_a_uuid_in_the_one_form_comfyui_takes() {
+        let id = prompt_id(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+        assert_eq!(id, "01234567-89ab-8def-8123-456789abcdef");
+        assert_eq!(
+            prompt_id(u128::MAX),
+            "ffffffff-ffff-8fff-bfff-ffffffffffff",
+            "version 8, variant of RFC 9562"
+        );
+        assert_eq!(prompt_id(0), "00000000-0000-8000-8000-000000000000");
+        assert_ne!(prompt_id(1), prompt_id(2));
+    }
+
+    #[test]
+    fn a_graph_is_queued_under_the_id_it_was_sent_with_or_the_one_comfyui_gave_it() {
+        let id = "image-desk-1";
+        let taken = format!(r#"{{"prompt_id": "{id}", "number": 3, "node_errors": {{}}}}"#);
+        assert_eq!(queued_as(200, &taken, id), Ok(id.to_owned()));
+        // a ComfyUI that does not take an id from the caller makes its own
+        let own = r#"{"prompt_id": "0f0e0d0c-0b0a-4909-8807-060504030201", "number": 3}"#;
+        assert_eq!(
+            queued_as(200, own, id),
+            Ok("0f0e0d0c-0b0a-4909-8807-060504030201".to_owned())
+        );
+        assert_eq!(queued_as(200, "{}", id), Ok(id.to_owned()), "no id told");
+    }
+
+    #[test]
+    fn a_graph_comfyui_refused_says_which_node_was_wrong_and_an_error_of_the_server_may_have_been_queued()
+     {
+        let refused = r#"{"error": {"type": "prompt_outputs_failed_validation", "message": "Prompt outputs failed validation"},
+            "node_errors": {"model": {"class_type": "UNETLoader", "errors": [{"message": "Value not in list", "details": "unet_name: 'x.safetensors' not in [...]"}]}}}"#;
+        assert_eq!(
+            queued_as(400, refused, "p"),
+            Err(Unsent::Refused(
+                "Prompt outputs failed validation; UNETLoader: Value not in list (unet_name: 'x.safetensors' not in [...])".into()
+            ))
+        );
+        assert_eq!(
+            queued_as(400, "not JSON", "p"),
+            Err(Unsent::Refused("not JSON".into()))
+        );
+        for status in [500, 502, 503, 504] {
+            assert!(
+                matches!(
+                    queued_as(status, "Bad Gateway", "p"),
+                    Err(Unsent::Unanswered(_))
+                ),
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_prompt_the_history_does_not_hold_is_unknown_to_it() {
+        // queued, running, or forgotten: the queue tells which
+        assert_eq!(progress(&json!({}), "p1"), Progress::Unknown);
+        let other =
+            json!({"p2": {"status": {"status_str": "success", "completed": true}, "outputs": {}}});
+        assert_eq!(progress(&other, "p1"), Progress::Unknown);
+        let started =
+            json!({"p1": {"status": {"status_str": "success", "completed": false}, "outputs": {}}});
+        assert_eq!(progress(&started, "p1"), Progress::Working);
+    }
+
+    #[test]
+    fn a_finished_prompt_names_the_pictures_it_showed() {
+        let history = json!({"p1": {
+            "status": {"status_str": "success", "completed": true, "messages": []},
+            "outputs": {
+                "picture": {"images": [
+                    {"filename": "ComfyUI_temp_abcde_00001_.png", "subfolder": "", "type": "temp"},
+                    {"filename": "b.png", "subfolder": "desk/a b", "type": "output"},
+                ]},
+            },
+        }});
+        assert_eq!(
+            progress(&history, "p1"),
+            Progress::Done(vec![
+                Picture {
+                    filename: "ComfyUI_temp_abcde_00001_.png".into(),
+                    subfolder: String::new(),
+                    kind: "temp".into(),
+                },
+                Picture {
+                    filename: "b.png".into(),
+                    subfolder: "desk/a b".into(),
+                    kind: "output".into(),
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn a_failed_prompt_names_the_node_and_what_it_said() {
+        let history = json!({"p1": {"status": {"status_str": "error", "completed": false, "messages": [
+            ["execution_start", {}],
+            ["execution_error", {"node_type": "SamplerCustomAdvanced", "exception_message": "CUDA out of memory\n"}],
+        ]}}});
+        assert_eq!(
+            progress(&history, "p1"),
+            Progress::Failed("SamplerCustomAdvanced: CUDA out of memory".into())
+        );
+        let stopped = json!({"p1": {"status": {"status_str": "error", "messages": [["execution_interrupted", {}]]}}});
+        assert_eq!(
+            progress(&stopped, "p1"),
+            Progress::Failed("interrupted in ComfyUI".into())
+        );
+    }
+
+    #[test]
+    fn a_picture_is_fetched_by_its_name_folder_and_kind() {
+        let picture = Picture {
+            filename: "a b&c.png".into(),
+            subfolder: "desk/x".into(),
+            kind: "temp".into(),
+        };
+        assert_eq!(
+            view_query(&picture),
+            "filename=a%20b%26c.png&subfolder=desk%2Fx&type=temp"
+        );
+    }
+
+    #[test]
+    fn the_queue_tells_whether_a_prompt_runs_or_waits() {
+        let queue = json!({"queue_running": [[3, "p1", {}, {}, []]], "queue_pending": [[4, "p2", {}, {}, []]]});
+        assert!(running(&queue, "p1"), "p1 runs");
+        assert!(!running(&queue, "p2"), "p2 only waits");
+        assert!(queued(&queue, "p1") && queued(&queue, "p2"));
+        assert!(!queued(&queue, "p3"), "p3 has ended");
+        assert!(!queued(&json!({}), "p1"), "an empty answer");
     }
 
     #[test]

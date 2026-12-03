@@ -136,7 +136,7 @@ async fn the_catalogs_of_the_settings_are_offered_and_only_what_comfyui_has_can_
     assert_eq!(available, ["anima-turbo-v1.2", "extra-file"], "{answer}");
     let turbo = model(&answer, "anima-turbo-v1.2");
     assert_eq!(turbo["missing"], serde_json::json!([]));
-    assert_eq!(turbo["gacha"], serde_json::json!({"steps": 5}));
+    assert_eq!(turbo["gacha"], serde_json::json!({"cut": 0.4}));
     assert_eq!(
         model(&answer, "anima-aesthetic-v1.1")["missing"],
         serde_json::json!(["diffusion_models/anima-aesthetic-v1.1.safetensors"])

@@ -25,7 +25,7 @@ function model(id: string, family: string, available: boolean): Model {
       sampler: "euler",
       scheduler: "simple",
     },
-    gacha: { steps: 4 },
+    gacha: { cut: 0.375 },
   };
 }
 

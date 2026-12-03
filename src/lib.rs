@@ -3,6 +3,7 @@ pub mod cli;
 pub mod comfyui;
 pub mod config;
 pub mod db;
+pub mod graph;
 pub mod models;
 pub mod paths;
 pub mod switches;

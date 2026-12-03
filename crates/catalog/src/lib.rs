@@ -134,35 +134,14 @@ pub struct Settings {
     pub scheduler: String,
 }
 
-/// How a quick draft is drawn: in YAML `{cut: 0.3}` or `{steps: 4}`, and so in JSON.
+/// How a quick draft is drawn: the first part of the very schedule of the finished picture,
+/// whose estimate of the finished picture is the draft. So a draft and its finished picture
+/// are one picture, of a distilled model as well (fewer steps of its own would draw another).
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case", try_from = "GachaFields")]
-pub enum Gacha {
-    /// The first part of the recommended schedule, as a share of it (between 0 and 1), whose
-    /// denoised estimate is the draft.
-    Cut(f64),
-    /// A distilled model: a whole schedule of this few steps.
-    Steps(u32),
-}
-
-/// [`Gacha`] as it is written: one of the two.
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GachaFields {
-    cut: Option<f64>,
-    steps: Option<u32>,
-}
-
-impl TryFrom<GachaFields> for Gacha {
-    type Error = &'static str;
-
-    fn try_from(fields: GachaFields) -> Result<Self, Self::Error> {
-        match (fields.cut, fields.steps) {
-            (Some(cut), None) => Ok(Self::Cut(cut)),
-            (None, Some(steps)) => Ok(Self::Steps(steps)),
-            _ => Err("the gacha is either a `cut` of the schedule or a few `steps`, one of them"),
-        }
-    }
+pub struct Gacha {
+    /// The share of the recommended schedule a draft runs, between 0 and 1.
+    pub cut: f64,
 }
 
 /// The folders of `models/` a file of `role` lies in.
@@ -302,16 +281,11 @@ impl Catalog {
             return Err(format!("it loads {models} model files, not one"));
         }
         check_settings(&model.recommended)?;
-        match model.gacha {
-            Gacha::Cut(cut) if !(cut > 0.0 && cut < 1.0) => {
-                Err("the gacha `cut` is a share of the schedule, between 0 and 1".into())
-            }
-            Gacha::Steps(steps) if steps == 0 || steps > model.recommended.steps => Err(format!(
-                "the gacha `steps` are from 1 to the {} recommended",
-                model.recommended.steps
-            )),
-            _ => Ok(()),
+        let cut = model.gacha.cut;
+        if !(cut > 0.0 && cut < 1.0) {
+            return Err("the gacha `cut` is a share of the schedule, between 0 and 1".into());
         }
+        Ok(())
     }
 }
 
@@ -456,7 +430,7 @@ models:
       sampler: euler
       scheduler: simple
     gacha:
-      steps: 4
+      cut: 0.375
 "
         )
     }
@@ -483,8 +457,8 @@ models:
         assert_eq!(ids, ["sample-xl", "sample-turbo-v1.2"]);
         let turbo = &catalog.models[1];
         assert_eq!(turbo.family, Family::MossImage);
-        assert_eq!(turbo.gacha, Gacha::Steps(4));
-        assert_eq!(catalog.models[0].gacha, Gacha::Cut(0.3));
+        assert_eq!(turbo.gacha, Gacha { cut: 0.375 });
+        assert_eq!(catalog.models[0].gacha, Gacha { cut: 0.3 });
         assert_eq!(
             turbo.recommended,
             Settings {
@@ -786,24 +760,26 @@ models:
     }
 
     #[test]
-    fn a_draft_is_either_a_share_of_the_schedule_or_fewer_steps() {
-        for (from, to) in [
-            ("      cut: 0.3\n", "      cut: 0\n"),
-            ("      cut: 0.3\n", "      cut: 1\n"),
-            ("      cut: 0.3\n", "      cut: 1.5\n"),
-            ("      cut: 0.3\n", "      cut: .nan\n"),
-            ("      cut: 0.3\n", "      cut: 0.3\n      steps: 4\n"),
-            ("    gacha:\n      cut: 0.3\n", "    gacha: {}\n"),
+    fn a_draft_is_a_share_of_the_schedule_of_the_finished_picture_and_nothing_else() {
+        for (to, told) in [
+            ("      cut: 0\n", "gacha"),
+            ("      cut: 1\n", "gacha"),
+            ("      cut: 1.5\n", "gacha"),
+            ("      cut: .nan\n", "gacha"),
+            // a distilled model is cut as well: fewer steps would draw another picture
+            ("      steps: 4\n", "steps"),
+            ("      cut: 0.3\n      steps: 4\n", "steps"),
         ] {
-            refused(&changed(from, to), &["gacha"]);
+            refused(&changed("      cut: 0.3\n", to), &[told]);
         }
-        for steps in ["0", "9"] {
-            refused(
-                &changed("      steps: 4\n", &format!("      steps: {steps}\n")),
-                &["sample-turbo-v1.2", "gacha"],
-            );
-        }
-        assert!(parse(&changed("      steps: 4\n", "      steps: 8\n")).is_ok());
+        refused(
+            &changed("    gacha:\n      cut: 0.3\n", "    gacha: {}\n"),
+            &["cut"],
+        );
+        refused(
+            &changed("      cut: 0.375\n", "      cut: 1.0\n"),
+            &["sample-turbo-v1.2", "gacha"],
+        );
     }
 
     #[test]

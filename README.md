@@ -101,10 +101,17 @@ A catalog lists the files the models need under `files:`, each by its path insid
 folder of ComfyUI, with the address it is downloaded from, its SHA-256, its size and its role
 (`model`, `text_encoder`, `vae`, `lora` or `taesd`). Each entry of `models:` names a family
 (`sdxl`, `anima`, `krea2` or `moss-image`), the files it loads (`optional: true` for one it can do
-without, `strength` for a LoRA), the recommended settings of a finished picture, and how a quick
-draft is drawn: `cut`, the share of the recommended steps a draft runs, or `steps` for a
-distilled model. The comments at the top of `catalog.yaml` describe the form in full. Two
-catalogs that list the same model id, or different files at the same path, stop the start.
+without, `strength` for a LoRA), the recommended settings of a finished picture, and the share
+of their steps a quick draft runs (gacha `cut`). The comments at the top of `catalog.yaml`
+describe the form in full. Two catalogs that list the same model id, or different files at the
+same path, stop the start.
+
+A quick draft and the finished picture of the same seed are one picture: the draft runs the
+first part of the very schedule of the finished picture and shows the model's estimate of the
+finished picture at that point, decoded by the tiny autoencoder (`taesd`) of the family when
+ComfyUI has it. A distilled model is drafted the same way, from a larger share of its few steps.
+Both pictures are only shown by ComfyUI (`PreviewImage`), so they land among its temporary files
+and not in its `output/` folder; the desk fetches them (`GET /view`).
 
 A model can be chosen when ComfyUI lists every file it cannot do without. The server asks the
 loader nodes of ComfyUI for the files of their folders (`GET /object_info/{node}`), so it

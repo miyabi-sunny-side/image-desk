@@ -32,7 +32,7 @@ const MODELS = {
         sampler: "euler",
         scheduler: "simple",
       },
-      gacha: { steps: 5 },
+      gacha: { cut: 0.4 },
     },
   ],
 };

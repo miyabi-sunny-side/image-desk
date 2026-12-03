@@ -7,8 +7,9 @@
 #   text_encoder: text_encoders or clip; vae: vae; lora: loras; taesd: vae_approx).
 # models: in the order they are offered. Each loads files of the list above (one of role
 #   model; `optional: true` for one it can do without; `strength` for a LoRA), and has the
-#   settings of a finished picture (recommended) and of a quick draft (gacha): either `cut`, the
-#   share of the recommended schedule a draft runs, or `steps` for a distilled model.
+#   settings of a finished picture (recommended) and the share of their schedule a quick draft
+#   runs (gacha `cut`): the draft is the estimate of the finished picture at that point, so
+#   the two are one picture. A distilled model takes a larger share of its few steps.
 
 files:
   # SDXL / Illustrious
@@ -84,6 +85,35 @@ files:
     size: 1189176800
     role: lora
 
+  # Tiny autoencoders that decode a quick draft at once: of SDXL; of the latents of Wan 2.1,
+  # which Anima and Krea 2 draw in; and of FLUX.2, which MOSS-Image draws in. ComfyUI loads
+  # the encoder and the decoder of a pair together.
+  vae_approx/taesdxl_encoder.pth:
+    url: https://github.com/madebyollin/taesd/raw/fdbae2df989db95761f482efb8977e1182fb68d2/taesdxl_encoder.pth
+    sha256: a5648de089aba6b641e505c0f132b2dc7ff70ab6070c31be5e624e807e711c5e
+    size: 4912964
+    role: taesd
+  vae_approx/taesdxl_decoder.pth:
+    url: https://github.com/madebyollin/taesd/raw/fdbae2df989db95761f482efb8977e1182fb68d2/taesdxl_decoder.pth
+    sha256: a3956b8a7a763f251c7357aad6375dacdb6d971121c73e97a3069fc33a94fe1e
+    size: 4913541
+    role: taesd
+  vae_approx/lighttaew2_1.safetensors:
+    url: https://huggingface.co/lightx2v/Autoencoders/resolve/043793f3b3a2ea8db7d0ed8b5a0e8134436d529b/lighttaew2_1.safetensors
+    sha256: 8666e769f449f2d955651564bcadb0c5e12461b50480e67b7241f32c15f11a19
+    size: 45274004
+    role: taesd
+  vae_approx/taef2_encoder.pth:
+    url: https://github.com/madebyollin/taesd/raw/fdbae2df989db95761f482efb8977e1182fb68d2/taef2_encoder.pth
+    sha256: 10a4e1021e89d7551eaf161352da8dbd0b1aa83872ae28b150c1df1ce2f147b6
+    size: 2704692
+    role: taesd
+  vae_approx/taef2_decoder.pth:
+    url: https://github.com/madebyollin/taesd/raw/fdbae2df989db95761f482efb8977e1182fb68d2/taef2_decoder.pth
+    sha256: 0a44a31e1ae59eb9dbf9359d24942fd3ef5928162c1800d97a28c61d51be0ab5
+    size: 2704756
+    role: taesd
+
 models:
   # Illustrious publishes no sampler settings; these are the ones its derivatives recommend.
   - id: illustrious-xl-v2.0
@@ -91,6 +121,8 @@ models:
     name: Illustrious XL v2.0
     files:
       - path: checkpoints/Illustrious-XL-v2.0.safetensors
+      - {path: vae_approx/taesdxl_encoder.pth, optional: true}
+      - {path: vae_approx/taesdxl_decoder.pth, optional: true}
     recommended:
       width: 1024
       height: 1344
@@ -99,7 +131,7 @@ models:
       sampler: euler_ancestral
       scheduler: normal
     gacha:
-      cut: 0.3
+      cut: 0.25
 
   - id: anima-turbo-v1.2
     family: anima
@@ -108,6 +140,7 @@ models:
       - path: diffusion_models/anima-turbo-v1.2.safetensors
       - path: text_encoders/qwen_3_06b_base.safetensors
       - path: vae/qwen_image_vae.safetensors
+      - {path: vae_approx/lighttaew2_1.safetensors, optional: true}
     recommended:
       width: 1024
       height: 1024
@@ -116,7 +149,7 @@ models:
       sampler: euler
       scheduler: simple
     gacha:
-      steps: 5
+      cut: 0.4
 
   - id: anima-aesthetic-v1.1
     family: anima
@@ -125,6 +158,7 @@ models:
       - path: diffusion_models/anima-aesthetic-v1.1.safetensors
       - path: text_encoders/qwen_3_06b_base.safetensors
       - path: vae/qwen_image_vae.safetensors
+      - {path: vae_approx/lighttaew2_1.safetensors, optional: true}
     recommended:
       width: 1024
       height: 1024
@@ -133,7 +167,7 @@ models:
       sampler: er_sde
       scheduler: simple
     gacha:
-      cut: 0.3
+      cut: 0.25
 
   # The settings of the Krea 2 Turbo int8 template of ComfyUI.
   - id: krea2-turbo
@@ -143,6 +177,7 @@ models:
       - path: diffusion_models/krea2_turbo_int8_convrot.safetensors
       - path: text_encoders/qwen3vl_4b_fp8_scaled.safetensors
       - path: vae/qwen_image_vae.safetensors
+      - {path: vae_approx/lighttaew2_1.safetensors, optional: true}
     recommended:
       width: 1024
       height: 1024
@@ -151,7 +186,7 @@ models:
       sampler: euler
       scheduler: simple
     gacha:
-      steps: 4
+      cut: 0.375
 
   # The settings of the MOSS-Image template of ComfyUI.
   - id: moss-image-sft
@@ -161,6 +196,8 @@ models:
       - path: diffusion_models/moss_image_sft_int8_convrot.safetensors
       - path: text_encoders/qwen3.5_9b_w4a8_gptq.safetensors
       - path: vae/flux2-vae_small.safetensors
+      - {path: vae_approx/taef2_encoder.pth, optional: true}
+      - {path: vae_approx/taef2_decoder.pth, optional: true}
     recommended:
       width: 1024
       height: 1024
@@ -169,7 +206,7 @@ models:
       sampler: er_sde
       scheduler: simple
     gacha:
-      cut: 0.3
+      cut: 0.25
 
   # Distilled to 8 steps without CFG; the LoRA at the strength its author recommends.
   - id: moss-image-sft-dmd8
@@ -181,6 +218,8 @@ models:
         strength: 0.7
       - path: text_encoders/qwen3.5_9b_w4a8_gptq.safetensors
       - path: vae/flux2-vae_small.safetensors
+      - {path: vae_approx/taef2_encoder.pth, optional: true}
+      - {path: vae_approx/taef2_decoder.pth, optional: true}
     recommended:
       width: 1024
       height: 1024
@@ -189,7 +228,7 @@ models:
       sampler: euler
       scheduler: simple
     gacha:
-      steps: 4
+      cut: 0.375
 
   - id: mossyume-v0.1
     family: moss-image
@@ -198,6 +237,8 @@ models:
       - path: diffusion_models/MossYume_v01_int8_convrot.safetensors
       - path: text_encoders/qwen3.5_9b_w4a8_gptq.safetensors
       - path: vae/flux2-vae.safetensors
+      - {path: vae_approx/taef2_encoder.pth, optional: true}
+      - {path: vae_approx/taef2_decoder.pth, optional: true}
     recommended:
       width: 1024
       height: 1024
@@ -206,4 +247,4 @@ models:
       sampler: er_sde
       scheduler: simple
     gacha:
-      cut: 0.3
+      cut: 0.25

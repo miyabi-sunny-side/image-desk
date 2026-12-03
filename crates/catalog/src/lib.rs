@@ -79,6 +79,17 @@ pub enum Role {
     Taesd,
 }
 
+impl Role {
+    /// Every role, in the order a model's files are listed.
+    pub const ALL: [Self; 5] = [
+        Self::Model,
+        Self::TextEncoder,
+        Self::Vae,
+        Self::Lora,
+        Self::Taesd,
+    ];
+}
+
 /// The kind of model, which decides how a picture is drawn with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]

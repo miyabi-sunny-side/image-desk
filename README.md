@@ -175,9 +175,10 @@ settings. It needs neither Git nor Python nor a compiler on the machine: it fetc
 installs from where it is published, each file pinned to its version and checked against its
 SHA-256.
 
-**ComfyUI** shows where ComfyUI stands: 未導入 (not installed), 導入中 (being installed), 停止中
-(stopped), 起動中 (started; it says when ComfyUI answers), or 異常終了 (it ended on its own, with
-its exit code). **導入** installs ComfyUI into the install folder in seven stages, showing the stage,
+**ComfyUI** shows where ComfyUI stands: 未導入 (not installed), 要更新 (installed by an earlier
+launcher with other versions), 導入中 (being installed), 停止中 (stopped), 起動中 (started; it says
+when ComfyUI answers), 異常終了 (it ended on its own, with its exit code) or 削除中 (being
+removed). **導入** installs ComfyUI into the install folder in seven stages, showing the stage,
 how much of each download has come and how long the stage has taken.
 
 1. [uv](https://github.com/astral-sh/uv) 0.12.10, a single executable that installs the rest
@@ -190,12 +191,22 @@ how much of each download has come and how long the stage has taken.
    needed to run it)
 7. The packages ComfyUI and its custom node need
 
-It takes about 7 GB besides the models, and some minutes on a fast line. **停止** stops an
+PyTorch and the packages are installed from locks that pin every package to its version and to
+the SHA-256 of its files ([`crates/launcher/locks/`](crates/launcher/locks)), so an install made
+months later gets the same files. It takes about 7 GB besides the models, and some minutes on a
+fast line. **停止** stops an
 install; it goes on from the stage it stopped at when **続きから導入** is pressed, also after a
-failure or after the launcher was closed. **起動** starts ComfyUI on this machine alone, at
+failure or after the launcher was closed. A newer launcher that installs other versions shows
+要更新, and **更新** replaces what changed alone, with what builds on it. **起動** starts ComfyUI on
+this machine alone, at
 `http://127.0.0.1:8188`, and **停止** stops it with every process it started. The window shows
-the last lines the install or ComfyUI wrote out, and **ログを開く** opens the whole log. ComfyUI
-stops when the launcher is closed. The install writes nothing outside the install folder.
+the last lines the install or ComfyUI wrote out, and **ログを開く** opens the whole log, also the
+one written before the launcher was opened. ComfyUI stops when the launcher is closed. The
+install writes nothing outside the install folder.
+
+**アンインストール** removes the program (ComfyUI, Python, its environment, uv and the record of
+the install) after telling what goes and what stays, and asking. The models, ComfyUI's own data,
+the logs and the launcher's settings stay. It cannot be pressed while ComfyUI runs.
 
 **インストール先** is the install folder, where ComfyUI, the models and the server are placed.
 **変更…** opens the folder picker of Windows to choose another folder, for example on a drive
@@ -220,16 +231,21 @@ port ComfyUI answers on.
 comfyui_port: 8190   # 8188 when not set
 ```
 
-The install folder holds the following.
+The install folder holds the following. The program is kept apart from what is the user's, so
+that it can be replaced or removed without touching the models.
 
 ```text
-comfyui/            # ComfyUI; its models/ folder is where the models go
+models/                    # the models, a file of a catalog at its path in it
+comfyui-data/              # ComfyUI's user folder (settings, workflows, database),
+                           #   input, output, temp and previews
+logs/                      # install.log and comfyui.log
+comfyui/                   # the program: ComfyUI, replaced whole when it changes
   custom_nodes/ComfyUI-GGUF/
-python/             # the Python uv fetched
-venv/               # the environment ComfyUI runs in, with PyTorch and the packages
-tools/              # uv
-logs/               # install.log and comfyui.log
-setup/              # a mark for each stage of the install that is done
+python/                    #   the Python uv fetched
+venv/                      #   the environment ComfyUI runs in
+tools/                     #   uv
+setup/                     #   a mark for each stage done, naming what it was done with
+extra_model_paths.yaml     #   written as ComfyUI starts: it reads the models from models/
 ```
 
 `cache/` and `downloads/` hold what is fetched while an install goes on, and are removed once it
@@ -288,6 +304,12 @@ The launcher is drawn with [GPUI](https://www.gpui.rs/) and needs no WebView. Bu
 `target/release/image-desk-launcher.exe` on Windows. It also builds and runs on Linux, where it
 needs the development files of libxcb, libxkbcommon and libxkbcommon-x11 to build, and an X11 or
 Wayland session to run.
+
+The versions the launcher installs are pinned in
+[`crates/launcher/src/comfyui/pins.rs`](crates/launcher/src/comfyui/pins.rs). When ComfyUI, a
+custom node or PyTorch is pinned anew, make the locks again with
+`cargo run -p image-desk-launcher --example lock`, which needs [uv](https://github.com/astral-sh/uv)
+on the PATH. The tests check that each lock names the pins it was made from.
 
 For development, run the server with `cargo run` and the page with hot reloading with
 `npm --prefix client run dev`, then open <http://127.0.0.1:5173>. Vite passes `/api` on to the

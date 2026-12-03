@@ -3054,6 +3054,7 @@ dependencies = [
  "flate2",
  "gpui-pre",
  "gpui-pre-platform",
+ "image-desk-catalog",
  "image-desk-paths",
  "libc",
  "process-wrap",

@@ -11,9 +11,9 @@ one prompt, each of its own seed), keeps the drafts as small WebP pictures, and 
 finished PNG of a chosen draft. The page lets you choose a model; drawing from the page is not
 part of it yet.
 
-On Windows, the [launcher](#launcher) comes with the server: a window that will install and
-start ComfyUI and the server. It currently keeps the folder to install them into and the theme
-of its window.
+On Windows, the [launcher](#launcher) comes with the server: a window that installs ComfyUI
+with everything it runs in, and starts and stops it. Installing the models and starting the
+server from it are yet to come.
 
 ## Install
 
@@ -148,20 +148,70 @@ curl -s -X POST http://127.0.0.1:5020/api/gachas -H 'content-type: application/j
 ## Launcher
 
 `image-desk-launcher.exe` opens a window, with no console window beside it, and needs no
-settings. It shows the install folder, where ComfyUI, the models and the server are to be
-placed. **変更…** opens the folder picker of Windows to choose another folder, for example on a
-drive with more free space, and **既定に戻す** puts the default back. A folder is taken only if
-the launcher can write in it. The theme of the window follows Windows (自動), or is light or dark
-as chosen. The launcher does not install or start anything yet.
+settings. It needs neither Git nor Python nor a compiler on the machine: it fetches what it
+installs from where it is published, each file pinned to its version and checked against its
+SHA-256.
+
+**ComfyUI** shows where ComfyUI stands: 未導入 (not installed), 導入中 (being installed), 停止中
+(stopped), 起動中 (started; it says when ComfyUI answers), or 異常終了 (it ended on its own, with
+its exit code). **導入** installs ComfyUI into the install folder in seven stages, showing the stage,
+how much of each download has come and how long the stage has taken.
+
+1. [uv](https://github.com/astral-sh/uv) 0.12.10, a single executable that installs the rest
+2. ComfyUI v0.47.1, from the source archive of its release
+3. The custom node [ComfyUI-GGUF](https://github.com/molbal/ComfyUI-GGUF), which loads models kept
+   as GGUF; it is pure Python
+4. Python 3.12.14, a standalone build fetched by uv
+5. A Python environment for ComfyUI
+6. PyTorch 2.14.1 for CUDA 13.0, from the PyTorch index (an NVIDIA driver for CUDA 13.0 is
+   needed to run it)
+7. The packages ComfyUI and its custom node need
+
+It takes about 7 GB besides the models, and some minutes on a fast line. **停止** stops an
+install; it goes on from the stage it stopped at when **続きから導入** is pressed, also after a
+failure or after the launcher was closed. **起動** starts ComfyUI on this machine alone, at
+`http://127.0.0.1:8188`, and **停止** stops it with every process it started. The window shows
+the last lines the install or ComfyUI wrote out, and **ログを開く** opens the whole log. ComfyUI
+stops when the launcher is closed. The install writes nothing outside the install folder.
+
+**インストール先** is the install folder, where ComfyUI, the models and the server are placed.
+**変更…** opens the folder picker of Windows to choose another folder, for example on a drive
+with more free space, and **既定に戻す** puts the default back. A folder is taken only if the
+launcher can write in it. The folder cannot be changed while ComfyUI is being installed or runs.
+Changing it moves nothing: the window shows how far ComfyUI is installed in the folder chosen.
+
+The theme of the window follows Windows (自動), or is light or dark as chosen.
 
 | | Windows | Linux |
 | --- | --- | --- |
 | Settings file | `%APPDATA%\image-desk\launcher.yaml` | `$XDG_CONFIG_HOME/image-desk/launcher.yaml` (default `~/.config/image-desk/launcher.yaml`) |
 | Default install folder | `%LOCALAPPDATA%\image-desk` | `$XDG_DATA_HOME/image-desk` (default `~/.local/share/image-desk`) |
+| Log of the launcher | `%LOCALAPPDATA%\image-desk\launcher.log` | `$XDG_STATE_HOME/image-desk/launcher.log` (default `~/.local/state/image-desk/launcher.log`) |
 
 The launcher writes its settings file whenever a choice changes. A missing file means the
 defaults. A file it cannot read is reported in the window, which opens with the defaults and
-replaces the file on the next change.
+replaces the file on the next change. Besides the choices of the window, the file can set the
+port ComfyUI answers on.
+
+```yaml
+comfyui_port: 8190   # 8188 when not set
+```
+
+The install folder holds the following.
+
+```text
+comfyui/            # ComfyUI; its models/ folder is where the models go
+  custom_nodes/ComfyUI-GGUF/
+python/             # the Python uv fetched
+venv/               # the environment ComfyUI runs in, with PyTorch and the packages
+tools/              # uv
+logs/               # install.log and comfyui.log
+setup/              # a mark for each stage of the install that is done
+```
+
+`cache/` and `downloads/` hold what is fetched while an install goes on, and are removed once it
+is done. The launcher's own log also records any crash of the launcher; on Windows a crash is
+shown in a message box as well.
 
 ## Models
 
@@ -266,7 +316,7 @@ a GitHub Release.
 ├── bin/                # bin/verify, and the download of the browser for the page tests
 ├── client/             # The page: Svelte 5, Vite, jsdom tests and the npm lockfile
 ├── crates/catalog/     # The model catalog: its types, reading and checking
-├── crates/launcher/    # The launcher: its GPUI window, settings and install folder
+├── crates/launcher/    # The launcher: its GPUI window, settings, and the install of ComfyUI
 ├── crates/paths/       # Where the server and the launcher keep their files on each system
 ├── src/                # The server: HTTP routes, the queue and its worker, settings, database
 ├── tests/              # Integration tests against the real executable

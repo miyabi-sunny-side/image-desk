@@ -9,9 +9,11 @@ const NAME: &str = "image-desk";
 const CONFIG_FILE: &str = "config.yaml";
 /// The settings file of the launcher, beside the server's.
 const LAUNCHER_FILE: &str = "launcher.yaml";
+/// The log of the launcher, in the state directory of the desk.
+const LAUNCHER_LOG: &str = "launcher.log";
 
 /// Whose conventions the places follow.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum System {
     /// Linux and other Unix systems: the XDG base directories.
     Unix,
@@ -51,6 +53,12 @@ pub fn state(system: System, var: impl Fn(&str) -> Option<OsString>) -> Option<P
         System::Windows => set(&var, "LOCALAPPDATA"),
     }?;
     Some(folder.join(NAME))
+}
+
+/// The log of the launcher: `launcher.log` in the state directory of the desk. `None` when the
+/// environment names no folder to put it in.
+pub fn launcher_log(system: System, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    Some(state(system, var)?.join(LAUNCHER_LOG))
 }
 
 /// The folder the launcher installs into (ComfyUI, the models and the server) when the user
@@ -125,6 +133,10 @@ mod tests {
             Some(PathBuf::from("/x/state/image-desk"))
         );
         assert_eq!(
+            launcher_log(System::Unix, &vars),
+            Some(PathBuf::from("/x/state/image-desk/launcher.log"))
+        );
+        assert_eq!(
             install(System::Unix, &vars),
             Some(PathBuf::from("/x/data/image-desk"))
         );
@@ -191,6 +203,10 @@ mod tests {
             Some(PathBuf::from(local).join("image-desk"))
         );
         assert_eq!(
+            launcher_log(System::Windows, &vars),
+            Some(PathBuf::from(local).join("image-desk").join("launcher.log"))
+        );
+        assert_eq!(
             install(System::Windows, &vars),
             Some(PathBuf::from(local).join("image-desk"))
         );
@@ -203,6 +219,7 @@ mod tests {
             assert_eq!(config(system, &unset), None, "{system:?}");
             assert_eq!(launcher(system, &unset), None, "{system:?}");
             assert_eq!(state(system, &unset), None, "{system:?}");
+            assert_eq!(launcher_log(system, &unset), None, "{system:?}");
             assert_eq!(install(system, &unset), None, "{system:?}");
         }
     }

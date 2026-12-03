@@ -21,15 +21,21 @@ pub enum Source {
     Web(String),
 }
 
+/// Whether `text` is an http or https address: the desk's settings name a place on the web so
+/// (a catalog, ComfyUI), and anything else a file.
+#[must_use]
+pub fn is_web(text: &str) -> bool {
+    ["http://", "https://"]
+        .iter()
+        .any(|scheme| text.len() > scheme.len() && text.starts_with(scheme))
+}
+
 impl Source {
     /// The source an entry of a list of catalogs names: an http or https address, or else a
     /// file, a relative path being from `folder` (the folder of the settings that list it).
     #[must_use]
     pub fn of(entry: &str, folder: &Path) -> Self {
-        let web = ["http://", "https://"]
-            .iter()
-            .any(|scheme| entry.len() > scheme.len() && entry.starts_with(scheme));
-        if web {
+        if is_web(entry) {
             Self::Web(entry.to_owned())
         } else {
             Self::File(folder.join(entry))
@@ -925,6 +931,23 @@ models:
                 catalog.models.iter().any(|model| model.family == family),
                 "no {family:?} model"
             );
+        }
+    }
+
+    #[test]
+    fn an_address_on_the_web_is_http_or_https_with_more_after_it() {
+        for text in ["http://127.0.0.1:8188", "https://example.com/models.yaml"] {
+            assert!(is_web(text), "{text}");
+        }
+        for text in [
+            "https://",
+            "http://",
+            "ftp://example.com/a",
+            "models.yaml",
+            "/srv/a.yaml",
+            "",
+        ] {
+            assert!(!is_web(text), "{text}");
         }
     }
 

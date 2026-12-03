@@ -43,9 +43,7 @@ fn default_comfyui() -> String {
 /// Whether `text` is an http or https address.
 #[must_use]
 pub fn is_web(text: &str) -> bool {
-    ["http://", "https://"]
-        .iter()
-        .any(|scheme| text.len() > scheme.len() && text.starts_with(scheme))
+    image_desk_catalog::is_web(text)
 }
 
 /// The settings `text` holds.

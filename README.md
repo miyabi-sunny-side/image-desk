@@ -220,10 +220,16 @@ what those before it still take, is not begun, and the window says how much is m
 
 Each file comes into a `.part` file beside its place and takes its place only once its size and
 SHA-256 match the catalog; a file that does not match is not kept. **中止** stops a fetch and keeps
-what came, and **続きから取得** goes on from there, also after a failure, a cut connection or the
-launcher was closed. The rest is asked of the publisher by range, through its redirects (Hugging
-Face hands the file on to its CDN). When the publisher asks for a login, has no such file or cuts
-the connection off, the model says so with the address. A file once checked is marked with its
+what came, and **続きから取得** goes on from there, also after a failure or after the launcher was
+closed; the window shows how much of the `.part` file has been read to check it. The rest is asked
+of the publisher by range, through its redirects (Hugging Face hands the file on to its CDN). When
+the connection fails, is cut off or stalls, or the publisher fails for a moment (HTTP 5xx), the
+launcher asks again by itself after 2, 4, 8, 16 and 30 seconds, going on from what came, and says
+when; it gives up after five tries in a row that bring nothing more, keeping what came. A
+refusal of the publisher (such as a login it asks for, or no such file), a file that does not
+match, or one that cannot be written stops the fetch at once. The model then says in a few words
+which file failed and why, and **ログを開く** under it opens `logs/models.log`, which has every
+fetch with the addresses, the checksums and the bytes. A file once checked is marked with its
 size and time of last change, so the window knows it again without reading it whole; a file found
 in its place unmarked is checked before it is fetched over.
 
@@ -233,11 +239,16 @@ fetched), with the names of those models.
 
 **追加カタログ** adds catalogs of the form of [`catalog.yaml`](catalog.yaml) to the built-in one, by
 their address (`http://` or `https://`) or the path of a file, typed or pasted into the field or
-chosen with **ファイルを選ぶ…**. Their models join the list, and **削除** takes a catalog and its
-models out of the list again, except while a model is being fetched; the files fetched stay in
-`models/`. A catalog that cannot be read,
-is not a catalog or clashes with another is shown with why, and the others are listed all the
-same. The added catalogs are kept in the settings file and read again at every start.
+chosen with **ファイルを選ぶ…**. Their models join the list. A catalog that cannot be read, is not a
+catalog or clashes with another is shown with why, and the others are listed all the same. The
+added catalogs are kept in the settings file and read again at every start. Of a catalog on the
+web, a copy of what was read last is kept in `catalogs/` beside the settings file: while it is
+read again, or when it cannot be, its models are listed from the copy, saying so.
+
+**削除** of a catalog takes it out of the list, except while a model is being fetched. When files
+of its models are in `models/`, it first tells which of them would go and which stay because
+another model needs them, and asks: **ファイルも消して外す**, **カタログだけ外す** (the files stay)
+or **やめる**. Its copy goes with it.
 
 **インストール先** is the install folder, where ComfyUI, the models and the server are placed.
 **変更…** opens the folder picker of Windows to choose another folder, for example on a drive
@@ -274,7 +285,7 @@ models/                    # the models, a file of a catalog at its path in it
   .marks/                  #   a mark for each file checked, and for each model asked for
 comfyui-data/              # ComfyUI's user folder (settings, workflows, database),
                            #   input, output, temp and previews
-logs/                      # install.log and comfyui.log
+logs/                      # install.log, comfyui.log and models.log
 comfyui/                   # the program: ComfyUI, replaced whole when it changes
   custom_nodes/ComfyUI-GGUF/
 python/                    #   the Python uv fetched

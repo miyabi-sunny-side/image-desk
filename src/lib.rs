@@ -12,6 +12,7 @@ pub mod picture;
 pub mod queue;
 pub mod store;
 pub mod switches;
+pub mod tags;
 pub mod worker;
 
 use axum::{
@@ -29,6 +30,7 @@ use tower_http::trace::TraceLayer;
 use comfyui::ComfyUi;
 use jobs::Jobs;
 use switches::Switches;
+use tags::Tags;
 
 static UI: include_dir::Dir<'_> = include_dir::include_dir!("$CARGO_MANIFEST_DIR/client/dist");
 
@@ -42,6 +44,8 @@ pub struct Desk {
     pub comfyui: ComfyUi,
     /// The gachas, the finished pictures and the jobs that draw them.
     pub jobs: Jobs,
+    /// The tag dictionary and the user's overrides of it.
+    pub tags: Tags,
 }
 
 /// What the page is told of the desk that answers.
@@ -57,6 +61,7 @@ pub fn app(desk: Desk) -> Router {
         .route("/info", get(info))
         .route("/models", get(models))
         .merge(api::routes())
+        .merge(tags::routes::routes())
         .fallback(api_not_found);
 
     Router::new()
@@ -136,7 +141,7 @@ mod tests {
     };
     use tower::ServiceExt;
 
-    use super::{ComfyUi, Desk, Jobs, Switches, app};
+    use super::{ComfyUi, Desk, Jobs, Switches, Tags, app};
 
     /// The desk of `switches`, offering no models and keeping no pictures.
     fn desk(switches: Switches) -> Desk {
@@ -145,6 +150,13 @@ mod tests {
             catalog: std::sync::Arc::default(),
             comfyui: ComfyUi::new("http://127.0.0.1:8188", reqwest::Client::new()),
             jobs: Jobs::new(crate::db::memory(), std::path::Path::new("pictures")).unwrap(),
+            tags: Tags::new(
+                crate::db::memory(),
+                std::path::Path::new("state"),
+                crate::tags::pins::parse(crate::tags::pins::BUILT_IN).unwrap(),
+                switches.restricted_categories,
+            )
+            .unwrap(),
         }
     }
 

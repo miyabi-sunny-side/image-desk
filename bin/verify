@@ -23,8 +23,9 @@ KEEP = 32
 LOCK = ["client/package.json", "client/package-lock.json"]
 # What the page is built from, and what the formatter and the type check read.
 CLIENT = ["client"]
-# The server, its example (examples/) and the crates beside it in the workspace (crates/).
-RUST = ["src", "tests", "examples", "crates", "build.rs", "Cargo.toml", "Cargo.lock", "clippy.toml", "rust-toolchain.toml"]
+# The server, its example (examples/), the crates beside it in the workspace (crates/), and the
+# files built into them: the model catalog and the pins of the tag dictionary.
+RUST = ["src", "tests", "examples", "crates", "build.rs", "Cargo.toml", "Cargo.lock", "clippy.toml", "rust-toolchain.toml", "catalog.yaml", "tags.yaml"]
 # What fetches the browser the page tests (tests/page.rs) drive, and pins its version.
 BROWSER = ["bin/browser"]
 

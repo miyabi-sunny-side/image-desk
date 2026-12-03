@@ -52,6 +52,28 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX jobs_started ON jobs(started) WHERE started IS NOT NULL;
     CREATE INDEX jobs_source ON jobs(source);
     ",
+    // 2: the user's own words for the tags of the dictionary, which win over it and outlast its
+    // fetches: a Japanese name, its reading and a slot, each where it is given. A tag the
+    // dictionary does not have is the user's own. What each is looked up by is kept beside it.
+    "
+    CREATE TABLE tag_overrides (
+        name TEXT PRIMARY KEY,
+        ja TEXT,
+        reading TEXT,
+        slot TEXT,
+        -- the reading of ja when it is written in kana alone
+        ja_reading TEXT,
+        updated INTEGER NOT NULL
+    );
+    CREATE TABLE tag_override_terms (
+        term TEXT NOT NULL,
+        name TEXT NOT NULL REFERENCES tag_overrides(name) ON DELETE CASCADE,
+        field INTEGER NOT NULL,
+        place INTEGER NOT NULL,
+        PRIMARY KEY (term, name, field, place)
+    ) WITHOUT ROWID;
+    CREATE INDEX tag_override_terms_of ON tag_override_terms(name);
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the

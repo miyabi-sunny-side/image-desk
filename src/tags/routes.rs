@@ -1,0 +1,173 @@
+//! The routes of the tag dictionary, under `/api/tags`. Errors are told as `{"error": "..."}`,
+//! as the other routes do.
+use axum::{
+    Json, Router,
+    extract::{State, rejection::JsonRejection},
+    http::StatusCode,
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::Status;
+use super::lookup::{Detail, Of, Refused, Values};
+use crate::Desk;
+use crate::api::{Asking, Failure, bad, unreadable};
+
+/// How many candidates a search answers when it is not told, and at most.
+const SUGGESTED: usize = 20;
+const SUGGESTED_MAX: usize = 100;
+/// How many tags a list holds when it is not told, and at most.
+const LISTED: u32 = 50;
+const LISTED_MAX: u32 = 500;
+
+pub fn routes() -> Router<Desk> {
+    Router::new()
+        .route("/tags", get(list))
+        .route("/tags/dictionary", get(status).delete(remove))
+        .route("/tags/dictionary/fetch", post(fetch))
+        .route("/tags/dictionary/cancel", post(cancel))
+        .route("/tags/suggest", get(suggest))
+        .route("/tags/categories", get(categories))
+        .route("/tags/entry", get(entry))
+        .route(
+            "/tags/overrides",
+            get(overrides).put(set_override).delete(delete_override),
+        )
+}
+
+impl From<Refused> for Failure {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::Bad(why) => Self(StatusCode::BAD_REQUEST, why),
+            Refused::NotFound(why) => Self(StatusCode::NOT_FOUND, why),
+            Refused::Conflict(why) => Self(StatusCode::CONFLICT, why),
+            Refused::Failed(why) => {
+                tracing::error!(%why, "the tag dictionary failed");
+                Self(StatusCode::INTERNAL_SERVER_ERROR, why)
+            }
+        }
+    }
+}
+
+/// `GET /api/tags/dictionary`: the dictionary in use, the one pinned, the sources and the fetch
+/// running or the last one.
+async fn status(State(desk): State<Desk>) -> Result<Json<Status>, Failure> {
+    Ok(Json(desk.tags.status()?))
+}
+
+/// `DELETE /api/tags/dictionary`: removes the dictionary; the user's overrides stay.
+async fn remove(State(desk): State<Desk>) -> Result<StatusCode, Failure> {
+    desk.tags.remove()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/tags/dictionary/fetch`: starts making the dictionary anew from its sources.
+async fn fetch(State(desk): State<Desk>) -> Result<(StatusCode, Json<Status>), Failure> {
+    Ok((StatusCode::ACCEPTED, Json(desk.tags.fetch()?)))
+}
+
+/// `POST /api/tags/dictionary/cancel`: stops the fetch running; the dictionary in use stays.
+async fn cancel(State(desk): State<Desk>) -> Result<Json<Status>, Failure> {
+    Ok(Json(desk.tags.cancel()?))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Typed {
+    q: String,
+    limit: Option<usize>,
+}
+
+/// `GET /api/tags/suggest?q=&limit=`: the candidates of what is typed, each with its `kind`.
+async fn suggest(
+    State(desk): State<Desk>,
+    Asking(typed): Asking<Typed>,
+) -> Result<Json<Value>, Failure> {
+    let limit = typed.limit.unwrap_or(SUGGESTED).clamp(1, SUGGESTED_MAX);
+    let found = desk.tags.suggest(&typed.q, limit)?;
+    Ok(Json(json!({ "suggestions": found })))
+}
+
+/// `GET /api/tags/categories`: the categories and their slots, with how many tags each holds.
+async fn categories(State(desk): State<Desk>) -> Result<Json<Value>, Failure> {
+    Ok(Json(json!({ "categories": desk.tags.categories()? })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Listing {
+    slot: Option<String>,
+    category: Option<String>,
+    offset: Option<u32>,
+    limit: Option<u32>,
+}
+
+/// `GET /api/tags?slot=|category=&offset=&limit=`: the tags of a slot or a category, the most
+/// used first, and how many it holds.
+async fn list(
+    State(desk): State<Desk>,
+    Asking(listing): Asking<Listing>,
+) -> Result<Json<Value>, Failure> {
+    let of = match (listing.slot, listing.category) {
+        (Some(slot), None) => Of::Slot(slot),
+        (None, Some(category)) => Of::Category(category),
+        _ => return Err(bad("give a slot or a category")),
+    };
+    let limit = listing.limit.unwrap_or(LISTED).clamp(1, LISTED_MAX);
+    let (tags, total) = desk.tags.list(&of, listing.offset.unwrap_or(0), limit)?;
+    Ok(Json(json!({ "tags": tags, "total": total })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Named {
+    name: String,
+}
+
+/// `GET /api/tags/entry?name=`: one tag with all that is known of it.
+async fn entry(
+    State(desk): State<Desk>,
+    Asking(named): Asking<Named>,
+) -> Result<Json<Detail>, Failure> {
+    Ok(Json(desk.tags.entry(&named.name)?))
+}
+
+/// `GET /api/tags/overrides`: the tags the user has overrides of, the last changed first.
+async fn overrides(State(desk): State<Desk>) -> Result<Json<Value>, Failure> {
+    Ok(Json(json!({ "overrides": desk.tags.overrides()? })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Own {
+    name: String,
+    ja: Option<String>,
+    reading: Option<String>,
+    slot: Option<String>,
+}
+
+/// `PUT /api/tags/overrides`: keeps the user's Japanese name, reading and slot of a tag, each
+/// where it is given, over what was kept before. A tag the dictionary does not have becomes the
+/// user's own.
+async fn set_override(
+    State(desk): State<Desk>,
+    own: Result<Json<Own>, JsonRejection>,
+) -> Result<Json<Detail>, Failure> {
+    let Json(own) = own.map_err(|rejection| unreadable(&rejection))?;
+    let values = Values {
+        ja: own.ja,
+        reading: own.reading,
+        slot: own.slot,
+    };
+    Ok(Json(desk.tags.set_override(&own.name, &values)?))
+}
+
+/// `DELETE /api/tags/overrides?name=`: lets go of the user's own for a tag.
+async fn delete_override(
+    State(desk): State<Desk>,
+    Asking(named): Asking<Named>,
+) -> Result<StatusCode, Failure> {
+    desk.tags.delete_override(&named.name)?;
+    Ok(StatusCode::NO_CONTENT)
+}

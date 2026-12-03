@@ -19,6 +19,11 @@ pub struct Config {
     /// draws with a model of another family: not where a router in front of ComfyUI does so.
     #[serde(default = "yes")]
     pub manage_models: bool,
+    /// The pins of the tag dictionary's sources, a file of the form of the built-in `tags.yaml`
+    /// to fetch from instead of it (a relative path is read from the folder of the settings
+    /// file).
+    #[serde(default)]
+    pub tag_sources: Option<String>,
 }
 
 impl Default for Config {
@@ -27,6 +32,7 @@ impl Default for Config {
             comfyui: default_comfyui(),
             catalogs: Vec::new(),
             manage_models: true,
+            tag_sources: None,
         }
     }
 }
@@ -68,6 +74,13 @@ pub fn parse(text: &str) -> Result<Config, String> {
         .any(|catalog| catalog.trim().is_empty())
     {
         return Err("catalogs: an entry is empty".to_owned());
+    }
+    if config
+        .tag_sources
+        .as_ref()
+        .is_some_and(|file| file.trim().is_empty() || is_web(file))
+    {
+        return Err("tag_sources: give the path of a file".to_owned());
     }
     Ok(config)
 }
@@ -139,6 +152,20 @@ mod tests {
         ] {
             let error = parse(text).expect_err(text);
             assert!(error.contains(name), "{text:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_tag_dictionary_is_fetched_as_another_file_pins_it_when_one_is_named() {
+        assert_eq!(parse("").unwrap().tag_sources, None);
+        let config = parse("tag_sources: mirror/tags.yaml\n").unwrap();
+        assert_eq!(config.tag_sources.as_deref(), Some("mirror/tags.yaml"));
+        for text in [
+            "tag_sources: ''\n",
+            "tag_sources: https://example.com/tags.yaml\n",
+        ] {
+            let error = parse(text).expect_err(text);
+            assert!(error.contains("tag_sources"), "{text:?}: {error}");
         }
     }
 

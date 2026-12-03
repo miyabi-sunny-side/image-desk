@@ -17,6 +17,7 @@ use image_desk::{
     config, db,
     jobs::{self, Jobs},
     switches,
+    tags::{Tags, pins},
     worker::Worker,
 };
 use image_desk_paths::{self as paths, System};
@@ -77,7 +78,18 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
         None => paths::state(system, |key| std::env::var_os(key))
             .ok_or("no state directory is known here: give --state DIR")?,
     };
+    let pins = match &config.tag_sources {
+        Some(file) => pins::load(&folder.join(file))?,
+        None => pins::parse(pins::BUILT_IN)
+            .map_err(|error| format!("the built-in tag sources: {error}"))?,
+    };
     let jobs = open_state(&state)?;
+    let tags = Tags::new(
+        db::open(&state.join(db::FILE))?,
+        &state,
+        pins,
+        switches.restricted_categories,
+    )?;
     info!(
         config = %config_path.display(),
         state = %state.display(),
@@ -94,6 +106,7 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
         catalog: Arc::new(catalog),
         comfyui: ComfyUi::new(&config.comfyui, http),
         jobs,
+        tags,
     };
     let worker = tokio::spawn(
         Worker {

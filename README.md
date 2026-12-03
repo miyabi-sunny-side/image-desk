@@ -8,7 +8,9 @@ API for the pictures.
 The server offers the models of its [catalog](#models) and tells which of them the ComfyUI it is
 set to has installed. From its [page](#the-page) or its [HTTP API](#http-api) it draws a gacha
 (many quick drafts of one prompt, each of its own seed), keeps the drafts as small WebP
-pictures, and draws the finished PNG of a chosen draft.
+pictures, and draws the finished PNG of a chosen draft. For writing prompts it keeps a
+[tag dictionary](#tag-dictionary) of Danbooru's tags, fetched when asked, which finds tags by
+romaji, kana, kanji or English.
 
 On Windows, the [launcher](#launcher) comes with the server: a window that installs ComfyUI
 with everything it runs in, and starts and stops it. Installing the models and starting the
@@ -97,6 +99,7 @@ places of the user's system, unless the command line names others.
   | `comfyui` | `http://127.0.0.1:8188` | The ComfyUI API the server draws with and asks for its model files. |
   | `catalogs` | none | More model catalogs, offered after the built-in one: file paths (relative to the folder of the settings file) or `http://` and `https://` addresses. |
   | `manage_models` | `true` | Whether the server asks ComfyUI to unload its models (`POST /free`) before it draws with a model of another family. Set it to `false` when a proxy in front of ComfyUI unloads models itself. |
+  | `tag_sources` | none | A file of the form of [`tags.yaml`](tags.yaml) (a path relative to the folder of the settings file) that pins the sources of the [tag dictionary](#tag-dictionary) instead of the built-in one, for example to fetch them from a mirror. |
 
   ```yaml
   comfyui: http://127.0.0.1:8188
@@ -108,7 +111,8 @@ places of the user's system, unless the command line names others.
 - The state directory holds the database `image-desk.sqlite3` (SQLite in WAL mode) and the
   folder `pictures`, with each draft as `<id>.webp` and each finished picture as `<id>.png`. It
   is made on the first start. A database written by a newer version of image-desk is refused
-  instead of being changed.
+  instead of being changed. Once it is fetched, the [tag dictionary](#tag-dictionary) is kept
+  there as `tags.sqlite3`.
 
 ### Environment
 
@@ -117,7 +121,7 @@ places of the user's system, unless the command line names others.
 | `PORT` | `5020` | HTTP port, a decimal number from 1 to 65535. Any other value stops the start. |
 | `LOG_LEVEL` | `info` | `off`, `error`, `warn`, `info`, `debug` or `trace`. Other values mean `info`. |
 | `IMAGE_DESK_VIDEO_DESK` | off | Whether finished pictures can be handed on to video-desk. |
-| `IMAGE_DESK_RESTRICTED_CATEGORIES` | off | Whether the restricted category dictionary is offered. Set it explicitly where the server runs. |
+| `IMAGE_DESK_RESTRICTED_CATEGORIES` | off | Whether the tags of the [restricted categories](#restricted-categories) of the tag dictionary are shown. Set it explicitly where the server runs. |
 
 The two switches take `on`, `true` or `1`, and `off`, `false` or `0`. Any other value, an empty
 one included, stops the start with the variable named.
@@ -145,6 +149,17 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `GET /api/finals/{id}/picture` | The finished picture, as PNG. |
 | `GET /api/finals/{id}/small` | The finished picture shrunk to a WebP whose longest side is 384px, as a draft is. |
 | `GET /api/queue?after=` | Where the queue stands: `revision`, the job being drawn, how many wait, and why ComfyUI cannot be reached while it cannot. |
+| `GET /api/tags/dictionary` | The [tag dictionary](#tag-dictionary) in use (`installed`: its `version`, when it was `built` and how many `tags` are shown, or `null`), the version pinned (`latest`) and whether the one in use is it (`current`), the sources with their licenses, and the fetch running or the last one (`fetch`: `state` is `idle`, `running`, `done`, `failed` or `stopped`, with `stage`, `source`, `done` and `total` while it runs, and `error`). |
+| `POST /api/tags/dictionary/fetch` | Fetches the tag dictionary anew in the background. Answers 202, or 409 while a fetch runs. |
+| `POST /api/tags/dictionary/cancel` | Stops the fetch running. The dictionary in use stays. |
+| `DELETE /api/tags/dictionary` | Removes the tag dictionary. The user's overrides stay. Answers 409 while a fetch runs. |
+| `GET /api/tags/suggest?q=&limit=` | The candidates for what is typed (default 20, at most 100), each with `kind` (`tag`), `name`, `type`, `category`, `slot`, `posts`, `ja`, `reading`, whether it is `overridden`, and what of it `matched` (`name`, `alias`, `ja` or `reading`). |
+| `GET /api/tags/categories` | The categories of the tags and their slots, with how many tags each holds. |
+| `GET /api/tags?slot=&offset=&limit=` | The tags of a slot (or of a category, with `category=` instead), the most used first (default 50, at most 500), and how many there are (`total`). |
+| `GET /api/tags/entry?name=` | One tag, with its aliases, its other Japanese names (`ja_more`), what the dictionary says of it (`dictionary`) and the user's override (`override`). |
+| `GET /api/tags/overrides` | The tags the user has overrides of, the last changed first. |
+| `PUT /api/tags/overrides` | Keeps the user's own Japanese name, reading and slot of a tag: `{"name", "ja"?, "reading"?, "slot"?}`. |
+| `DELETE /api/tags/overrides?name=` | Removes the user's override of a tag. |
 
 A gacha takes the settings the catalog recommends for its model when it is asked for (size,
 steps, guidance, sampler, scheduler and the share of the steps a draft runs). Its finished
@@ -167,6 +182,65 @@ Then read the gachas or finished pictures you show again.
 curl -s -X POST http://127.0.0.1:5020/api/gachas -H 'content-type: application/json' \
   -d '{"model": "anima-turbo-v1.2", "positive": "a lighthouse on a cliff at dusk", "count": 25}'
 ```
+
+## Tag dictionary
+
+The server keeps a dictionary of Danbooru's tags for writing prompts: each tag with its type
+(`general`, `character`, `copyright`, `artist` or `meta`), its category and slot (such as
+`appearance:hair`), its post count, its aliases, its Japanese names and their readings in
+hiragana. It is not built into the executable. `POST /api/tags/dictionary/fetch` fetches it in
+the background from the sources pinned in [`tags.yaml`](tags.yaml), each to its revision,
+checked against its SHA-256 and size. A new release can pin new sources: the dictionary in use
+is then not the one pinned (`current` is `false`) until it is fetched again. The server works
+without a dictionary; a search then finds only the user's own tags.
+
+| Source | What it gives | License |
+| --- | --- | --- |
+| [Mexes/danbooru-tag-taxonomy](https://huggingface.co/datasets/Mexes/danbooru-tag-taxonomy) | 112,570 tags with their type, category, slot, post count and aliases | CC BY 4.0 (the classification, by Mexes); tag names, aliases and post counts from [Danbooru](https://danbooru.donmai.us) |
+| [himamon/ComfyUIJapaneseTagAutoCompleteCSV](https://github.com/himamon/ComfyUIJapaneseTagAutoCompleteCSV) | Japanese names, and the artists the taxonomy leaves out | MIT |
+| [PBandDev/danbooru-tag-groups-scraper](https://github.com/PBandDev/danbooru-tag-groups-scraper) | Danbooru's tag groups, which tell the restricted tags | MIT; the groups are Danbooru's wiki pages |
+| [Lindera](https://github.com/lindera/lindera)'s IPADIC | The dictionary the readings are made with, used during a fetch and not kept | MIT; IPADIC under the notice in the archive |
+
+A fetch downloads about 55 MB and takes some seconds on a fast line; the dictionary takes about
+70 MB in the state directory. The sources come into `tags-fetch/` in the state directory, and the
+new dictionary is written beside the one in use and takes its place only once it is whole. A
+fetch that is stopped (`POST /api/tags/dictionary/cancel`), fails, or is cut off when the server
+ends leaves the dictionary in use as it was, and the next fetch goes on from the sources already
+fetched whole.
+
+### Looking tags up
+
+`GET /api/tags/suggest?q=` finds tags as they are typed:
+
+- Romaji is read as the kana it stands for, in Hepburn or kunrei spelling (`shi` or `si`, `tsu` or
+  `tu`, `fu` or `hu`, `ji` or `zi`, `sha` or `sya`, `n'` or `nn`), and a letter left at the end as
+  each kana it can begin: `akag` finds 赤髪 (あかがみ).
+- Kana of either kind finds the reading and the Japanese name, and kanji finds the Japanese name
+  from its beginning or from inside.
+- English finds the name and the aliases from their beginning or from one of their words (`hair`
+  finds `long_hair`), with spaces, underscores and hyphens alike (`red hair`, `redhair`).
+
+The candidates are ordered by post count, a tag found whole counting ten times its posts and one
+found inside a Japanese name a tenth of them. Each is told as `kind: "tag"`. The readings are made
+by a morphological analyser, so it often misreads the names of people and works; a word in
+kanji that follows another is also found with its first kana voiced (rendaku), as in 赤髪.
+
+### Restricted categories
+
+While `IMAGE_DESK_RESTRICTED_CATEGORIES` is off, searches, lists, the category tree and entries
+show a tag only when Danbooru's tag groups place it outside the restricted groups `tags.yaml`
+names, or when its type tells what it is: a character, a work, an artist or a tag about the
+picture file. A general tag that no group holds is not shown either, since nothing tells what it
+is. With the sources pinned now, 144,826 of the 171,768 tags are shown. While it is on, every tag
+is shown.
+
+### Overrides
+
+`PUT /api/tags/overrides` keeps the user's own Japanese name, reading (in kana) and slot of a tag;
+what is left out is the dictionary's. A Japanese name written in kana alone is its own reading.
+The overrides are kept in the database of the desk, win over the dictionary in every search and
+list, and stay when the dictionary is fetched again. A name the dictionary does not have adds a
+tag of the user's own (`type` is `custom`), which a search ranks as a well-used tag.
 
 ## Launcher
 
@@ -413,10 +487,12 @@ a GitHub Release.
 ├── crates/launcher/    # The launcher: its GPUI window, settings, the install of ComfyUI and
 │                       #   the download of the models
 ├── crates/paths/       # Where the server and the launcher keep their files on each system
-├── src/                # The server: HTTP routes, the queue and its worker, settings, database
+├── src/                # The server: HTTP routes, the queue and its worker, settings, database,
+│                       #   the tag dictionary (src/tags/)
 ├── tests/              # Integration tests against the real executable
 ├── Cargo.toml          # The server package and the Cargo workspace
 ├── catalog.yaml        # The built-in model catalog
+├── tags.yaml           # The pinned sources of the tag dictionary and its restricted groups
 └── DESIGN.md           # The design rules of the page and the launcher
 ```
 

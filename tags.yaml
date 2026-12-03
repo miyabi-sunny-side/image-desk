@@ -1,0 +1,75 @@
+# The tag dictionary of image-desk: the sources the server fetches it from when it is asked to
+# (取得・更新), each pinned to its revision, its SHA-256 and its size, and the groups of tags that
+# are restricted. This file is built into the server. A new pin comes with a new release; the
+# server tells that the dictionary it has is not the one pinned, and fetches the new one when
+# asked to. The `tag_sources` setting names a file of this form to fetch from instead.
+#
+# sources:
+#   taxonomy      Danbooru tags (CSV): Danbooru's type, a category and a slot, post counts and
+#                 aliases. Columns read: tag, danbooru_category, slot, post_count, aliases.
+#   translations  Japanese names of Danbooru tags (CSV without a header: tag, type, post count,
+#                 aliases followed by the Japanese names). Its artists are added to the
+#                 taxonomy, which leaves them out.
+#   groups        Danbooru's tag groups (JSON: pages of sections of tags), which tell whether a
+#                 tag is restricted.
+#   readings      The dictionary the readings of the Japanese names are made with (Lindera's
+#                 build of IPADIC, as a zip archive). It is used while the dictionary is made,
+#                 and not kept.
+# Each source has its `url`, `sha256`, `size` in bytes, `license`, and the `home` page it is
+# described on.
+#
+# restricted: the groups whose tags are hidden while IMAGE_DESK_RESTRICTED_CATEGORIES is off,
+# each the slug of a page of `groups`, or the slug and a section path (`slug > Section > Sub`)
+# for that section and those under it.
+#
+# categories: the order the categories of the taxonomy are listed in. Others follow by name.
+
+sources:
+  taxonomy:
+    url: https://huggingface.co/datasets/Mexes/danbooru-tag-taxonomy/resolve/60652e06f1b50af7ab3ab0f13c63e7082fdfd9e3/tags.csv
+    sha256: 48400396ff964ae13f427d2ba290601f619986960ed2504966de37b8d5f128f1
+    size: 9135840
+    license: CC BY 4.0 (the classification, by Mexes); tag names, aliases and post counts from Danbooru
+    home: https://huggingface.co/datasets/Mexes/danbooru-tag-taxonomy
+  translations:
+    url: https://raw.githubusercontent.com/himamon/ComfyUIJapaneseTagAutoCompleteCSV/759c526fedd159164834b4564a3306e7a34043da/autocomplete.txt
+    sha256: a6a01aecfd8af3ae0d14fc4b654ae5e1bbe21a891fde2c3d23a1b250f9184cfc
+    size: 6302399
+    license: MIT (himamon; merged from boorutan/booru-japanese-tag, MIT, and Danbooru's wiki)
+    home: https://github.com/himamon/ComfyUIJapaneseTagAutoCompleteCSV
+  groups:
+    url: https://github.com/PBandDev/danbooru-tag-groups-scraper/releases/download/data-2026-11/tag_groups_hierarchical.json
+    sha256: 33eb9b3e2d81e4cd723c3058f3296f4b1b40c754a6e5b464bfca4b230e1c74d7
+    size: 29448625
+    license: MIT (the export, by PBandDev); the groups are Danbooru's tag group wiki pages
+    home: https://github.com/PBandDev/danbooru-tag-groups-scraper
+  readings:
+    url: https://github.com/lindera/lindera/releases/download/v7.3.0/lindera-ipadic-7.3.0.zip
+    sha256: fdf5e04c40be2d49d98610d875ac575fac21ffc67463a8bf808ec717d72d6451
+    size: 10519912
+    license: MIT (Lindera); IPADIC under its own notice, NOTICE.txt in the archive
+    home: https://github.com/lindera/lindera
+
+restricted:
+  - tag_group:sex_acts
+  - tag_group:sex_objects
+  - tag_group:sexual_positions
+  - tag_group:simulated_sex_acts
+  - tag_group:sexual_attire
+  - tag_group:nudity
+  - tag_group:pussy
+  - tag_group:bdsm_and_torture
+  - tag_group:breasts_tags
+  - tag_group:ass
+  - tag_group:covering
+  - tag_group:censorship
+  - tag_group:face_tags > Sexual
+  - tag_group:jobs > Jobs > Sexual
+  - tag_group:holding_tags > Sexual Intercourse
+  - tag_group:food_tags > Sexual Content
+  - tag_group:gender_nonconformity > Fetishes
+  - tag_group:feet > Actions & Fetish
+  - tag_group:hands > Hands on breasts
+  - tag_group:transgender > Anatomy
+
+categories: [appearance, clothing, equipment, pose, scenery, creature, other]

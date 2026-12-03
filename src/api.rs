@@ -39,7 +39,7 @@ pub fn routes() -> Router<Desk> {
 
 /// An error, told with its status.
 #[derive(Debug)]
-struct Failure(StatusCode, String);
+pub(crate) struct Failure(pub(crate) StatusCode, pub(crate) String);
 
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
@@ -60,12 +60,12 @@ impl From<Refused> for Failure {
     }
 }
 
-fn bad(why: impl Into<String>) -> Failure {
+pub(crate) fn bad(why: impl Into<String>) -> Failure {
     Failure(StatusCode::BAD_REQUEST, why.into())
 }
 
 /// A body that is no JSON of the form asked for.
-fn unreadable(rejection: &JsonRejection) -> Failure {
+pub(crate) fn unreadable(rejection: &JsonRejection) -> Failure {
     bad(rejection.body_text())
 }
 
@@ -84,7 +84,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Id {
 }
 
 /// The query of a request, refused as other errors are when it is not of the form asked for.
-struct Asking<T>(T);
+pub(crate) struct Asking<T>(pub(crate) T);
 
 impl<S: Send + Sync, T: DeserializeOwned> FromRequestParts<S> for Asking<T> {
     type Rejection = Failure;

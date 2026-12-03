@@ -21,6 +21,10 @@ pub enum Source {
     Web(String),
 }
 
+/// The browser's name the desk fetches what is published with (models, catalogs, the sources
+/// of the tag dictionary): a CDN may refuse a name it does not know.
+pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+
 /// Whether `text` is an http or https address: the desk's settings name a place on the web so
 /// (a catalog, ComfyUI), and anything else a file.
 #[must_use]

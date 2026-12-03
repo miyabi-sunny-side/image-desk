@@ -1,16 +1,30 @@
 <script lang="ts">
+  import { tick } from "svelte";
+
   import { Refused, fetchFinal, finalPicture, type Final } from "./api";
   import { feed } from "./feed.svelte";
   import Icon from "./Icon.svelte";
+  import { action, editable } from "./keys";
   import Modal from "./Modal.svelte";
   import Recipe from "./RecipeList.svelte";
+  import { finalLayout } from "./viewer";
   import { stateName } from "./words";
 
-  let { id, onclose }: { id: number; onclose: () => void } = $props();
+  let {
+    id,
+    onmove,
+    onclose,
+  }: {
+    id: number;
+    /** Shows another finished picture of the list. */
+    onmove: (id: number) => void;
+    onclose: () => void;
+  } = $props();
 
   // one older than the finished pictures listed is read by itself, again on each change
   let alone = $state<Final | null>(null);
-  const listed = $derived(feed.finals.find((final) => final.id === id) ?? null);
+  const index = $derived(feed.finals.findIndex((final) => final.id === id));
+  const listed = $derived(index >= 0 ? feed.finals[index] : null);
   const final = $derived(listed ?? alone);
 
   $effect(() => {
@@ -28,17 +42,69 @@
       });
   });
 
+  let innerWidth = $state(window.innerWidth);
+  let innerHeight = $state(window.innerHeight);
+  const layout = $derived(
+    final === null
+      ? null
+      : finalLayout(
+          innerWidth,
+          innerHeight,
+          final.recipe.settings.width,
+          final.recipe.settings.height,
+        ),
+  );
+
   /** Whether the picture is shown at its own size, to be looked over part by part. */
   let whole = $state(false);
   let confirming = $state(false);
   let failed = $state<string | null>(null);
-  let keep = $state<HTMLButtonElement | undefined>();
+  let holder = $state<HTMLElement | undefined>();
 
+  // another picture is shown fitted, and asks anew
   $effect(() => {
-    if (confirming) {
-      keep?.focus();
-    }
+    void id;
+    whole = false;
+    confirming = false;
+    failed = null;
   });
+
+  /** Puts the keys on the first of the controls `selectors` name that can be pressed. */
+  async function focusOn(...selectors: string[]) {
+    await tick();
+    // unless the keys went out of the viewer meanwhile, to a dialog over it
+    const active = document.activeElement;
+    if (
+      active !== null &&
+      active !== document.body &&
+      holder?.closest("[role=dialog]")?.contains(active) !== true
+    ) {
+      return;
+    }
+    for (const selector of selectors) {
+      const control = holder?.querySelector<HTMLButtonElement>(selector);
+      if (control !== null && control !== undefined && !control.disabled) {
+        control.focus();
+        return;
+      }
+    }
+  }
+
+  const PREVIOUS = 'button[aria-label="前の本番"]';
+  const NEXT = 'button[aria-label="次の本番"]';
+  const DELETE = "button[data-delete]";
+
+  function neighbour(step: -1 | 1): number | null {
+    return index < 0 ? null : (feed.finals[index + step]?.id ?? null);
+  }
+
+  function move(step: -1 | 1) {
+    const next = neighbour(step);
+    if (next !== null) {
+      onmove(next);
+      void (step < 0 ? focusOn(PREVIOUS, NEXT) : focusOn(NEXT, PREVIOUS));
+    }
+  }
 
   async function act(what: () => Promise<void>) {
     failed = null;
@@ -49,91 +115,135 @@
     }
   }
 
+  async function ask() {
+    confirming = true;
+    await tick();
+    holder?.querySelector<HTMLButtonElement>("[data-keep]")?.focus();
+  }
+
+  /** Calls the deleting off; the keys go back to where it was asked for. */
+  function keep() {
+    confirming = false;
+    void focusOn(DELETE);
+  }
+
+  async function cancel(final: Final) {
+    await act(() => feed.cancelFinal(final.id));
+    await focusOn(DELETE);
+  }
+
   async function remove() {
     await act(async () => {
       await feed.removeFinal(id);
       onclose();
     });
   }
+
+  function onkeydown(event: KeyboardEvent) {
+    const open = document.querySelectorAll('[aria-modal="true"]');
+    const top = open[open.length - 1];
+    if (
+      event.defaultPrevented ||
+      holder === undefined ||
+      top === undefined ||
+      !top.contains(holder) ||
+      editable(event.target as Element | null)
+    ) {
+      return;
+    }
+    const act = action(event, "viewer");
+    if (act === "previous" || act === "next") {
+      event.preventDefault();
+      move(act === "previous" ? -1 : 1);
+    }
+  }
 </script>
 
-{#if final !== null}
-  <Modal title="本番 seed {final.seed}" size="full" {onclose}>
-    <div class="final-viewer" data-viewer="final" data-state={final.state}>
-      {#if final.state === "done"}
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div
-          class="frame"
-          class:whole
-          style:width={whole
-            ? undefined
-            : `calc((80dvh - 100px) * ${final.recipe.settings.width} / ${final.recipe.settings.height})`}
-          tabindex={whole ? 0 : -1}
-          aria-label={whole ? "原寸の本番" : undefined}
-          role={whole ? "region" : undefined}
-        >
-          <img
-            src={finalPicture(final.id)}
-            alt="本番 seed {final.seed}"
-            width={final.recipe.settings.width}
-            height={final.recipe.settings.height}
-          />
-        </div>
-      {:else}
-        <p class="state-line" class:error={final.state === "failed"}>
-          {#if final.state === "running"}
-            <span class="spinner" aria-hidden="true"></span>
-          {/if}
-          {stateName(final.state)}{#if final.error !== null}: {final.error}{/if}
-        </p>
-      {/if}
-      <div class="side">
+<svelte:window {onkeydown} bind:innerWidth bind:innerHeight />
+
+{#if final !== null && layout !== null}
+  <Modal
+    title={index >= 0 ? `本番 ${index + 1}/${feed.finals.length}` : "本番"}
+    size={layout.beside ? "fit" : "full"}
+    {onclose}
+  >
+    <div
+      class="final-viewer"
+      class:beside={layout.beside}
+      data-viewer="final"
+      data-state={final.state}
+      style:--high="{layout.high}px"
+      bind:this={holder}
+    >
+      <div class="controls">
         <div class="actions">
-          {#if final.state === "done"}
+          <div class="group">
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label="前の本番"
+              disabled={neighbour(-1) === null}
+              onclick={() => move(-1)}
+            >
+              <Icon name="chevron-left" />
+            </button>
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label="次の本番"
+              disabled={neighbour(1) === null}
+              onclick={() => move(1)}
+            >
+              <Icon name="chevron-right" />
+            </button>
+          </div>
+          <div class="group">
+            {#if final.state === "done"}
+              <button
+                class="btn"
+                type="button"
+                aria-pressed={whole}
+                data-autofocus
+                onclick={() => (whole = !whole)}
+              >
+                原寸
+              </button>
+              <a
+                class="btn"
+                href={finalPicture(final.id)}
+                download="image-desk-{final.id}.png"
+              >
+                <Icon name="download" />保存
+              </a>
+            {/if}
+            {#if final.state === "waiting" || final.state === "running"}
+              <button
+                class="btn"
+                type="button"
+                onclick={() => void cancel(final)}
+              >
+                取り消し
+              </button>
+            {/if}
             <button
               class="btn"
               type="button"
-              aria-pressed={whole}
-              data-autofocus
-              onclick={() => (whole = !whole)}
+              data-delete
+              disabled={confirming}
+              onclick={() => void ask()}
             >
-              原寸
+              <Icon name="trash" />削除
             </button>
-            <a
-              class="btn"
-              href={finalPicture(final.id)}
-              download="image-desk-{final.id}.png"
-            >
-              <Icon name="download" />保存
-            </a>
-          {/if}
-          {#if final.state === "waiting" || final.state === "running"}
-            <button
-              class="btn"
-              type="button"
-              onclick={() => void act(() => feed.cancelFinal(final.id))}
-            >
-              取り消し
-            </button>
-          {/if}
-          <button
-            class="btn"
-            type="button"
-            disabled={confirming}
-            onclick={() => (confirming = true)}
-          >
-            <Icon name="trash" />削除
-          </button>
+          </div>
         </div>
         {#if confirming}
           <div class="confirm" role="group" aria-label="削除の確認">
-            <p>この本番の PNG を削除します。</p>
-            <button
-              class="btn"
-              type="button"
-              bind:this={keep}
-              onclick={() => (confirming = false)}
-            >
+            <p>
+              {final.state === "done"
+                ? "この本番の PNG を削除します。"
+                : "この本番を一覧から削除します。"}
+            </p>
+            <button class="btn" type="button" data-keep onclick={keep}>
               キャンセル
             </button>
             <button
@@ -150,6 +260,33 @@
             できませんでした: {failed}
           </p>
         {/if}
+      </div>
+      {#if final.state === "done"}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div
+          class="frame"
+          class:whole
+          style:width={whole ? undefined : `${layout.width + 2}px`}
+          tabindex={whole ? 0 : -1}
+          aria-label={whole ? "原寸の本番" : undefined}
+          role={whole ? "region" : undefined}
+        >
+          <img
+            src={finalPicture(final.id)}
+            alt="本番 seed {final.seed}"
+            width={final.recipe.settings.width}
+            height={final.recipe.settings.height}
+          />
+        </div>
+      {:else}
+        <p class="frame state-line" class:error={final.state === "failed"}>
+          {#if final.state === "running"}
+            <span class="spinner" aria-hidden="true"></span>
+          {/if}
+          本番 {stateName(final.state)}{#if final.error !== null}: {final.error}{/if}
+        </p>
+      {/if}
+      <div class="recipe">
         <Recipe recipe={final.recipe} seed={final.seed} />
       </div>
     </div>
@@ -157,26 +294,38 @@
 {/if}
 
 <style lang="sass">
-  // the picture beside what it was drawn from, as high as the window lets it be; one above
-  // the other in a narrow window
+  // the controls above the picture, then what it was drawn from; or, where that shows it
+  // larger, the picture beside them (viewer.ts)
   .final-viewer
     display: grid
-    grid-template-columns: minmax(0, auto) 300px
-    align-items: start
-    gap: var(--sp-4)
+    grid-template-columns: minmax(0, 1fr)
+    grid-template-areas: "controls" "frame" "recipe"
+    justify-items: start
+    gap: var(--sp-3)
 
-  @media (max-width: 760px)
-    .final-viewer
-      grid-template-columns: minmax(0, 1fr)
+    &:not(.beside) .frame:not(.whole)
+      justify-self: center
 
-  .side
+    &.beside
+      grid-template-columns: minmax(0, auto) 300px
+      grid-template-rows: auto 1fr
+      grid-template-areas: "frame controls" "frame recipe"
+      align-items: start
+      column-gap: var(--sp-4)
+
+  .controls
+    grid-area: controls
     display: flex
     flex-direction: column
-    gap: var(--sp-3)
+    gap: var(--sp-2)
     min-width: 0
 
-  // fitted, the frame is as wide as the picture is at the height the window lets it have
+  .recipe
+    grid-area: recipe
+    min-width: 0
+
   .frame
+    grid-area: frame
     max-width: 100%
     border: 1px solid var(--c-border)
     border-radius: var(--radius-sm)
@@ -188,19 +337,25 @@
       width: 100%
       height: auto
 
+    // at its own size, looked over within a frame as high as the window lets it be
     &.whole
-      max-height: calc(80dvh - 100px)
+      justify-self: stretch
+      max-height: var(--high)
       overflow: auto
 
       img
         width: auto
         max-width: none
 
-  .actions, .confirm
+  // the ways before and after, then what is done with the picture: each kept together
+  .actions, .group, .confirm
     display: flex
     flex-wrap: wrap
     align-items: center
     gap: var(--sp-2)
+
+  .actions
+    column-gap: var(--sp-4)
 
   .confirm p
     flex-basis: 100%
@@ -211,7 +366,7 @@
     border-color: var(--c-accent)
     background: var(--c-accent-subtle)
 
-  .btn:disabled
+  .btn:disabled, .icon-btn:disabled
     opacity: 0.5
     cursor: default
 
@@ -227,6 +382,7 @@
 
   .state-line
     margin: 0
+    padding: var(--sp-3)
     color: var(--c-muted)
     font-size: var(--fs-sm)
     overflow-wrap: anywhere

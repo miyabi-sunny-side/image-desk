@@ -58,6 +58,9 @@
         step="16"
         bind:value={form.draft.width}
         aria-invalid={form.errors.width === undefined ? undefined : "true"}
+        aria-describedby={form.errors.width === undefined
+          ? undefined
+          : "width-error"}
       />
     </div>
     <button
@@ -80,14 +83,17 @@
         step="16"
         bind:value={form.draft.height}
         aria-invalid={form.errors.height === undefined ? undefined : "true"}
+        aria-describedby={form.errors.height === undefined
+          ? undefined
+          : "height-error"}
       />
     </div>
   </div>
   {#if form.errors.width !== undefined}
-    <p class="error">{form.errors.width}</p>
+    <p class="error" id="width-error">{form.errors.width}</p>
   {/if}
   {#if form.errors.height !== undefined}
-    <p class="error">{form.errors.height}</p>
+    <p class="error" id="height-error">{form.errors.height}</p>
   {/if}
   <div class="more">
     <div class="field">
@@ -101,6 +107,9 @@
         step="1"
         bind:value={form.draft.count}
         aria-invalid={form.errors.count === undefined ? undefined : "true"}
+        aria-describedby={form.errors.count === undefined
+          ? undefined
+          : "count-error"}
       />
     </div>
     <div class="field">
@@ -114,14 +123,17 @@
         placeholder="自動"
         bind:value={form.draft.seed}
         aria-invalid={form.errors.seed === undefined ? undefined : "true"}
+        aria-describedby={form.errors.seed === undefined
+          ? undefined
+          : "seed-error"}
       />
     </div>
   </div>
   {#if form.errors.count !== undefined}
-    <p class="error">{form.errors.count}</p>
+    <p class="error" id="count-error">{form.errors.count}</p>
   {/if}
   {#if form.errors.seed !== undefined}
-    <p class="error">{form.errors.seed}</p>
+    <p class="error" id="seed-error">{form.errors.seed}</p>
   {/if}
   <button class="btn primary" type="submit" aria-busy={form.sending}>
     {#if form.sending}<span class="spinner" aria-hidden="true"></span>{/if}回す

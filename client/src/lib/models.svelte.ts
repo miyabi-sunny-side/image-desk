@@ -85,11 +85,13 @@ function kept(): string | null {
 let controller: AbortController | undefined;
 
 /** Asks the server for its models; a request still under way is given up for this one. */
-export async function loadModels(): Promise<void> {
+export async function loadModels(quietly = false): Promise<void> {
   controller?.abort();
   const mine = new AbortController();
   controller = mine;
-  current.state = "loading";
+  if (!quietly) {
+    current.state = "loading";
+  }
   try {
     const answer = await fetchModels(mine.signal);
     current.list = answer.models;
@@ -97,13 +99,28 @@ export async function loadModels(): Promise<void> {
     current.chosen = pick(answer.models, current.chosen ?? kept());
     current.state = "ready";
   } catch {
-    if (mine.signal.aborted) {
+    // asked quietly, what was told stands until an answer comes
+    if (mine.signal.aborted || quietly) {
       return;
     }
     current.list = [];
     current.comfyuiError = null;
     current.state = "error";
   }
+}
+
+/** How often the models are asked for again while ComfyUI cannot tell its files. */
+export const RECHECK = 5000;
+
+/** Asks for the models again, quietly, every while ComfyUI cannot tell its files, until it
+ * can; answers with what stops it. */
+export function watchComfyui(): () => void {
+  const timer = setInterval(() => {
+    if (current.comfyuiError !== null) {
+      void loadModels(true);
+    }
+  }, RECHECK);
+  return () => clearInterval(timer);
 }
 
 /** Chooses the model of `id` to draw with, if it can be, and keeps the choice. */

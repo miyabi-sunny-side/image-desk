@@ -1,0 +1,48 @@
+import { describe, expect, it } from "vitest";
+
+import { finalLayout } from "./viewer";
+
+describe("the viewer of a finished picture", () => {
+  it("puts the picture beside what it was drawn from where that leaves it larger", () => {
+    // a wide window: a landscape picture is as high as the window lets it be, beside
+    expect(finalLayout(1280, 720, 1344, 768)).toEqual({
+      beside: true,
+      width: 861,
+      height: 492,
+      high: 492,
+    });
+    // a portrait one too
+    expect(finalLayout(1280, 720, 1024, 1344).beside).toBe(true);
+  });
+
+  it("puts the picture above what it was drawn from where beside would leave it small", () => {
+    // 768 wide: beside, a landscape picture would be 0.29 of its size
+    const layout = finalLayout(768, 1024, 1344, 768);
+    expect(layout.beside).toBe(false);
+    expect(layout.width).toBe(700);
+    expect(layout.width / 1344).toBeGreaterThan(0.5);
+    expect(finalLayout(768, 1024, 1024, 1344).beside).toBe(false);
+  });
+
+  it("never puts it beside in a narrow window, and never draws it larger than it is", () => {
+    // a short window: a landscape picture is larger above, a portrait one beside
+    expect(finalLayout(1000, 700, 1344, 768).beside).toBe(false);
+    expect(finalLayout(1000, 700, 1024, 1344).beside).toBe(true);
+    for (const [width, height] of [
+      [375, 812],
+      [760, 1024],
+    ]) {
+      expect(finalLayout(width, height, 1024, 1024).beside).toBe(false);
+    }
+    expect(finalLayout(375, 812, 1024, 1024).width).toBe(307);
+    const small = finalLayout(2560, 1600, 512, 512);
+    expect([small.width, small.height]).toEqual([512, 512]);
+  });
+
+  it("leaves room for its controls above it when it is above", () => {
+    const layout = finalLayout(375, 812, 1024, 1344);
+    // the height of the window the dialog takes, less its head, its controls and its edges
+    expect(layout.high).toBe(Math.floor(812 * 0.8 - 176));
+    expect(layout.height).toBeLessThanOrEqual(layout.high);
+  });
+});

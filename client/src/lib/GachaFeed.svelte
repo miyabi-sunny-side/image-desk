@@ -38,6 +38,24 @@
     );
   }
 
+  /** Cancels what is still to be drawn of `gacha`; the keys go on from its first cell. */
+  async function cancel(gacha: Gacha) {
+    const from = document.activeElement;
+    await feed.attempt(() => feed.cancel(gacha.id));
+    await tick();
+    // unless the keys went elsewhere meanwhile
+    const now = document.activeElement;
+    if (now !== from && now !== document.body && now !== null) {
+      return;
+    }
+    const first = gacha.candidates[0]?.id;
+    document
+      .querySelector<HTMLElement>(
+        `[data-gacha="${gacha.id}"] [data-cell][data-id="${first}"]`,
+      )
+      ?.focus();
+  }
+
   function keep(gacha: Gacha) {
     deleting = null;
     void tick().then(() => deleteButton(gacha.id)?.focus());
@@ -80,7 +98,7 @@
       </button>
     </div>
   {:else if feed.gachas.length === 0}
-    <p class="state">まだありません</p>
+    <p class="empty">まだありません</p>
   {:else}
     {#each feed.gachas as gacha (gacha.id)}
       <GachaBlock
@@ -90,7 +108,7 @@
         {onopen}
         onfocus={(id) => (feed.current = id)}
         {onreuse}
-        oncancel={(gacha) => void feed.attempt(() => feed.cancel(gacha.id))}
+        oncancel={(gacha) => void cancel(gacha)}
         ondelete={(gacha) => (deleting = gacha)}
       />
     {/each}
@@ -144,6 +162,11 @@
 
   .state
     margin: 0
+
+  .empty
+    margin: 0
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
 
   .more
     align-self: center

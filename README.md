@@ -59,20 +59,20 @@ usage: image-desk [--config FILE] [--state DIR]
 
 ## The page
 
-On the left are the form and the finished pictures, on the right the gachas, newest first (on a
-narrow screen they follow one another). Choose a model, which sets the size it recommends,
-write the prompt and press 回す. The candidates appear as 128px squares that fill in as each
-is drawn. Open one to see its draft at full size with the settings and seed it was drawn with,
-and ask for its finished picture (本番出力). A candidate whose finished picture was asked for
-shows where it stands. A finished picture opens fitted to the window or at its own size, and
-保存 downloads the PNG.
+On the left is the form; on the right, a strip of the finished pictures and below it the
+gachas, newest first (on a narrow screen they follow one another). Choose a model, which sets
+the size it recommends, write the prompt and press 回す. The candidates appear 128px wide, in
+the shape of the size drawn, and fill in as each is drawn. Open one to see its draft at full
+size with the settings and seed it was drawn with, and ask for its finished picture (本番出力).
+A candidate whose finished picture was asked for shows where it stands. A finished picture
+opens fitted to the window or at its own size, and 保存 downloads the PNG.
 
 Each gacha can be cancelled, deleted (its finished pictures stay), or put back into the form to
 draw again. The page follows the server, so what it shows stays as it is after a reload.
 
 | Key | What it does |
 | --- | --- |
-| <kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd>, arrows | Move among the candidates; in an open candidate, go to the one before or after |
+| <kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd>, arrows | Move among the candidates and the finished pictures; in an open one, go to the one before or after |
 | <kbd>Enter</kbd> | Open the candidate |
 | <kbd>f</kbd> | Ask for the finished picture, or open it once it is drawn |
 | <kbd>i</kbd> | Go to the prompt |

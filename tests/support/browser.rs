@@ -270,6 +270,50 @@ impl Page {
         .await;
     }
 
+    /// Presses `keys` down together, in turn, and lets them go the other way round: a key with
+    /// those that change it (Shift, Control) before it.
+    pub async fn chord(&self, keys: &[&str]) {
+        let mut actions: Vec<Value> = keys
+            .iter()
+            .map(|key| json!({"type": "keyDown", "value": key}))
+            .collect();
+        actions.extend(
+            keys.iter()
+                .rev()
+                .map(|key| json!({"type": "keyUp", "value": key})),
+        );
+        let url = format!("{}/actions", self.session);
+        self.send(
+            reqwest::Method::POST,
+            &url,
+            &json!({"actions": [{"type": "key", "id": "keyboard", "actions": actions}]}),
+        )
+        .await;
+    }
+
+    /// Holds the key `key` (of `code`, and of `key_code` on Windows, typing `text`) down on
+    /// what holds the focus, as a keyboard does: pressed, repeated `repeats` times 40ms apart,
+    /// then let go. Through the Chrome `DevTools` Protocol, which tells a repeat as one: the
+    /// actions of `WebDriver` do not.
+    pub async fn hold(&self, (key, code, key_code, text): (&str, &str, u32, &str), repeats: usize) {
+        let down = |repeat: bool| {
+            json!({"type": "keyDown", "key": key, "code": code, "windowsVirtualKeyCode": key_code,
+                "nativeVirtualKeyCode": key_code, "text": text, "unmodifiedText": text,
+                "autoRepeat": repeat})
+        };
+        self.cdp("Input.dispatchKeyEvent", down(false)).await;
+        for _ in 0..repeats {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            self.cdp("Input.dispatchKeyEvent", down(true)).await;
+        }
+        self.cdp(
+            "Input.dispatchKeyEvent",
+            json!({"type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": key_code,
+                "nativeVirtualKeyCode": key_code}),
+        )
+        .await;
+    }
+
     /// Has the page shown in `theme` ("dark" or "light", as the system would prefer it) in a
     /// window `width` by `height`, and waits until the page has taken the size.
     pub async fn look(&self, theme: &str, width: u32, height: u32) {

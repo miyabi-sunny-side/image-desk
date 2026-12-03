@@ -64,8 +64,24 @@ describe("Header menu and theme flow", () => {
     ]);
 
     await fireEvent.click(items[1]);
-    expect(onkeys).toHaveBeenCalledOnce();
+    expect(onkeys).toHaveBeenCalledWith(
+      screen.getByRole("button", { name: "メニュー" }),
+    );
     expect(screen.queryByRole("navigation")).toBeNull();
+  });
+
+  it("closes the menu when the keys leave it", async () => {
+    render(Header, { props: { onkeys: vi.fn() } });
+    const hamburger = screen.getByRole("button", { name: "メニュー" });
+    await fireEvent.click(hamburger);
+    const item = screen.getByRole("button", { name: "キー操作" });
+    await fireEvent.focusOut(item, { relatedTarget: hamburger });
+    expect(screen.getByRole("navigation"), "still within it").toBeTruthy();
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    await fireEvent.focusOut(item, { relatedTarget: outside });
+    expect(screen.queryByRole("navigation")).toBeNull();
+    outside.remove();
   });
 
   it("テーマ設定 opens the modal and choices apply without closing", async () => {

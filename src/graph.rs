@@ -5,6 +5,8 @@
 use image_desk_catalog::{Catalog, Family, Gacha, Model, Role, Settings};
 use serde_json::{Map, Value, json};
 
+use crate::picture;
+
 /// What a picture is drawn from. Its settings are its own: those the catalog recommended when
 /// it was asked for, which the catalog may since have changed.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,10 +31,6 @@ pub enum Pass {
 
 /// The node of the graph whose images are the picture.
 pub const PICTURE: &str = "picture";
-
-/// The long side of a draft, in pixels: it is shrunk to it in the graph, so that what
-/// `ComfyUI` keeps of it and sends is small.
-pub const DRAFT_SIDE: u32 = 384;
 
 /// The graph that draws `order` with `model` of `catalog`. `listed` names a file of the
 /// catalog, by its path inside `models/`, as `ComfyUI` lists it, or tells that it is not there.
@@ -119,7 +117,9 @@ pub fn graph(
         json!({"samples": link("sample", sampled), "vae": decoder}),
     );
     let mut picture = link("decode", 0);
-    let (width, height) = draft_size(settings.width, settings.height);
+    // a draft is shrunk in the graph to the small picture it is kept as, so that what ComfyUI
+    // keeps of it and sends is small
+    let (width, height) = picture::within(settings.width, settings.height);
     if pass == Pass::Gacha && (width, height) != (settings.width, settings.height) {
         nodes.add(
             "shrink",
@@ -131,22 +131,6 @@ pub fn graph(
     // shown, not saved: ComfyUI keeps it among its temporary files, not in its output
     nodes.add(PICTURE, "PreviewImage", json!({"images": picture}));
     Ok(Value::Object(nodes.0))
-}
-
-/// The size a draft of a picture of `width` by `height` is shown at: its long side
-/// [`DRAFT_SIDE`], its shape kept. A picture that is no larger keeps its size.
-#[must_use]
-pub fn draft_size(width: u32, height: u32) -> (u32, u32) {
-    let long = width.max(height);
-    if long <= DRAFT_SIDE {
-        return (width, height);
-    }
-    let scaled = |side: u32| {
-        let side =
-            (u64::from(side) * u64::from(DRAFT_SIDE) + u64::from(long) / 2) / u64::from(long);
-        u32::try_from(side).unwrap_or(DRAFT_SIDE).max(1)
-    };
-    (scaled(width), scaled(height))
 }
 
 /// What sets a family apart in drawing, besides the files of its model.
@@ -875,7 +859,7 @@ models:
         let (shrink, _) = source(&draft, PICTURE, "images");
         assert_eq!(class(&draft, shrink), "ImageScale");
         let inputs = &node(&draft, shrink)["inputs"];
-        // 832x1216 to a long side of 384, the shape kept
+        // 832x1216 to a small picture: a long side of 384, the shape kept
         assert_eq!(
             (&inputs["width"], &inputs["height"]),
             (&json!(263), &json!(384))
@@ -887,16 +871,6 @@ models:
         let finished = draw("sample-anima", Pass::Final, &everything);
         let (shown, _) = source(&finished, PICTURE, "images");
         assert_eq!(class(&finished, shown), "VAEDecode", "at its own size");
-    }
-
-    #[test]
-    fn a_draft_has_a_long_side_of_384_and_one_that_is_no_larger_keeps_its_size() {
-        assert_eq!(draft_size(1024, 1024), (384, 384));
-        assert_eq!(draft_size(1344, 768), (384, 219));
-        assert_eq!(draft_size(832, 1216), (263, 384));
-        assert_eq!(draft_size(384, 256), (384, 256));
-        assert_eq!(draft_size(256, 320), (256, 320));
-        assert_eq!(draft_size(8000, 16), (384, 1), "never nothing");
     }
 
     #[test]

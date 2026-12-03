@@ -65,6 +65,41 @@ fn shrink(data: &[u8], channels: usize, from: (u32, u32), to: (u32, u32)) -> Vec
     out
 }
 
+/// The side of the blocks the WebP encoder works in, in pixels.
+const BLOCK: u32 = 16;
+
+/// The pixels `data` of `channels` bytes each, `size` (width, height), grown to whole blocks by
+/// repeating the last column and the last row, as libwebp does; and the size grown to. The
+/// WebP encoder leaves what lies beyond the picture in its last blocks unset (dark green,
+/// which bleeds into the edge), and the colour of a last odd column or row as well.
+fn padded(data: &[u8], channels: usize, size: (u32, u32)) -> (Vec<u8>, (u32, u32)) {
+    let grown = (
+        size.0.next_multiple_of(BLOCK),
+        size.1.next_multiple_of(BLOCK),
+    );
+    if grown == size {
+        return (data.to_vec(), size);
+    }
+    let length = |side: u32| usize::try_from(side).unwrap_or(usize::MAX);
+    let (width, height) = (length(size.0), length(size.1));
+    let (wide, high) = (length(grown.0), length(grown.1));
+    let mut out = Vec::with_capacity(wide * high * channels);
+    for y in 0..high {
+        let row = &data[y.min(height - 1) * width * channels..][..width * channels];
+        out.extend_from_slice(row);
+        let last = &row[(width - 1) * channels..];
+        for _ in width..wide {
+            out.extend_from_slice(last);
+        }
+    }
+    (out, grown)
+}
+
+/// Where the frame header of a lossy WebP in the simple container tells the size of the
+/// picture: after `RIFF`, its length, `WEBP`, `VP8 `, the length of the frame, the frame tag
+/// and the start code.
+const SIZE_AT: usize = 26;
+
 /// The PNG `png` as a lossy WebP whose longest side is at most [`LONGEST`].
 ///
 /// # Errors
@@ -102,6 +137,9 @@ pub fn small(png: &[u8]) -> Result<Vec<u8>, String> {
     } else {
         shrink(&data, channels, (frame.width, frame.height), size)
     };
+    // drawn in whole blocks, and told to be of its own size: the blocks are as many, and a
+    // decoder shows what the frame header says of them
+    let (data, grown) = padded(&data, channels, size);
     let mut out = Vec::new();
     let mut encoder = image_webp::WebPEncoder::new(&mut out);
     let mut params = image_webp::EncoderParams::default();
@@ -109,8 +147,16 @@ pub fn small(png: &[u8]) -> Result<Vec<u8>, String> {
     params.lossy_quality = QUALITY;
     encoder.set_params(params);
     encoder
-        .encode(&data, size.0, size.1, color)
+        .encode(&data, grown.0, grown.1, color)
         .map_err(|error| format!("the picture could not be made a WebP: {error}"))?;
+    if out.get(12..16) != Some(b"VP8 ") || out.get(SIZE_AT - 3..SIZE_AT) != Some(&[0x9d, 1, 0x2a]) {
+        return Err("the WebP encoder wrote a frame of another form".into());
+    }
+    for (at, length) in [(SIZE_AT, size.0), (SIZE_AT + 2, size.1)] {
+        // 14 bits of length, and no scaling
+        let length = u16::try_from(length).map_err(|_| "the picture is too large".to_owned())?;
+        out[at..at + 2].copy_from_slice(&(length & 0x3fff).to_le_bytes());
+    }
     Ok(out)
 }
 
@@ -176,13 +222,67 @@ mod tests {
         for ((width, height), small) in [
             ((1024, 1344), (293, 384)),
             ((1344, 1024), (384, 293)),
+            ((1344, 768), (384, 219)),
+            ((832, 1216), (263, 384)),
             ((1024, 1024), (384, 384)),
             ((2048, 256), (384, 48)),
             ((384, 263), (384, 263)),
             ((100, 50), (100, 50)),
-            ((4000, 1), (384, 1)),
+            ((8000, 16), (384, 1)),
         ] {
             assert_eq!(within(width, height), small, "{width}x{height}");
+        }
+    }
+
+    #[test]
+    fn a_picture_is_grown_to_whole_blocks_by_repeating_its_last_column_and_row() {
+        // three by two of one channel
+        let (grown, size) = padded(&[1, 2, 3, 4, 5, 6], 1, (3, 2));
+        assert_eq!(size, (16, 16));
+        let row = |at: usize| &grown[at * 16..][..16];
+        let mut first = vec![1, 2];
+        first.extend([3; 14]);
+        let mut last = vec![4, 5];
+        last.extend([6; 14]);
+        assert_eq!(row(0), first);
+        for at in 1..16 {
+            assert_eq!(row(at), last, "row {at}");
+        }
+        // two channels, and a size of whole blocks kept as it is
+        let pixels: Vec<u8> = (0..16 * 32 * 2)
+            .map(|n| u8::try_from(n % 251).unwrap())
+            .collect();
+        assert_eq!(padded(&pixels, 2, (16, 32)), (pixels.clone(), (16, 32)));
+        let (grown, size) = padded(&[9, 8], 2, (1, 1));
+        assert_eq!(size, (16, 16));
+        assert!(grown.chunks(2).all(|pixel| pixel == [9, 8]));
+    }
+
+    #[test]
+    fn the_edges_of_a_small_picture_keep_their_colour_whatever_its_size() {
+        // the WebP encoder leaves what is beyond a whole block, and a last odd column or row,
+        // unset (dark green)
+        for (width, height) in [
+            (1344, 768),
+            (1024, 1344),
+            (293, 384),
+            (262, 382),
+            (263, 383),
+        ] {
+            let grey = drawn(width, height, 3, |_, _| [128, 128, 128]);
+            let ((w, h), rgb) = decoded(&small(&grey).unwrap());
+            let w = usize::try_from(w).unwrap();
+            let h = usize::try_from(h).unwrap();
+            let at = |x: usize, y: usize| &rgb[(y * w + x) * 3..][..3];
+            for (x, y) in [(w - 1, 0), (w - 1, h / 2), (0, h - 1), (w - 1, h - 1)] {
+                for value in at(x, y) {
+                    assert!(
+                        value.abs_diff(128) < 12,
+                        "{width}x{height}: the pixel at {x},{y} is {:?}",
+                        at(x, y)
+                    );
+                }
+            }
         }
     }
 

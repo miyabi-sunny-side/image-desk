@@ -5,9 +5,11 @@ import {
   MODEL_STORAGE_KEY,
   chooseModel,
   groups,
+  RECHECK,
   loadModels,
   models,
   pick,
+  watchComfyui,
 } from "./models.svelte";
 
 function model(id: string, family: string, available: boolean): Model {
@@ -130,6 +132,38 @@ describe("models", () => {
     expect(models.comfyuiError).toBe("refused");
     expect(models.list).toHaveLength(4);
     expect(models.chosen).toBeNull();
+  });
+
+  it("asks again by itself while ComfyUI cannot tell its files, without showing it asks", async () => {
+    const none = LIST.map((m) => ({ ...m, available: false }));
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(answer({ comfyui_error: "refused", models: none }))
+      .mockResolvedValueOnce(answer({ comfyui_error: "refused", models: none }))
+      .mockResolvedValueOnce(answer({ comfyui_error: null, models: LIST }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.useFakeTimers();
+    try {
+      await loadModels();
+      const states: string[] = [];
+      const following = watchComfyui();
+      await vi.advanceTimersByTimeAsync(RECHECK - 1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      states.push(models.state);
+      expect(models.comfyuiError).toBe("refused");
+      await vi.advanceTimersByTimeAsync(RECHECK);
+      states.push(models.state);
+      expect(models.comfyuiError).toBeNull();
+      expect(models.chosen).toBe("two");
+      expect(states).toEqual(["ready", "ready"]);
+      // once it answers, it is not asked again
+      await vi.advanceTimersByTimeAsync(RECHECK * 3);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      following();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("tells a failed answer until a retry succeeds", async () => {

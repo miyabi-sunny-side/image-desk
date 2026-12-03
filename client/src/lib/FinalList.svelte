@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { finalSmall } from "./api";
+  import { finalSmall, type Final } from "./api";
   import { feed } from "./feed.svelte";
   import Icon from "./Icon.svelte";
   import { stateName } from "./words";
 
   let { onopen }: { onopen: (id: number) => void } = $props();
+
+  /** How high the strip is: the pictures in it are as wide as their shape makes them. */
+  const HIGH = 128;
 
   // the cell the keys act on: the one last in focus while it is shown, else the first
   const current = $derived(
@@ -12,6 +15,11 @@
       ? feed.currentFinal
       : (feed.finals[0]?.id ?? null),
   );
+
+  function wide(final: Final): number {
+    const { width, height } = final.recipe.settings;
+    return Math.round((HIGH * width) / height);
+  }
 
   let failed = $state<string | null>(null);
 
@@ -33,9 +41,10 @@
 >
   <h2 id="finals-title">本番</h2>
   {#if feed.state === "ready" && feed.finals.length === 0}
-    <p class="state">まだありません</p>
+    <p class="empty">まだありません</p>
   {:else if feed.finals.length > 0}
-    <ul class="cells strip">
+    <!-- the cells scroll it as the keys move among them: it is no stop of Tab itself -->
+    <ul class="cells strip" tabindex="-1">
       {#each feed.finals as final (final.id)}
         <li>
           <button
@@ -44,6 +53,7 @@
             data-cell
             data-id={final.id}
             data-state={final.state}
+            style:width="{wide(final)}px"
             tabindex={final.id === current ? 0 : -1}
             aria-label="本番 seed {final.seed} {stateName(final.state)}"
             onclick={() => onopen(final.id)}
@@ -53,8 +63,8 @@
               <img
                 src={finalSmall(final.id)}
                 alt=""
-                width="128"
-                height="128"
+                width={wide(final)}
+                height={HIGH}
                 loading="lazy"
                 decoding="async"
               />
@@ -73,12 +83,14 @@
           </button>
         </li>
       {/each}
+      {#if feed.moreFinals}
+        <li class="more">
+          <button class="btn" type="button" onclick={() => void more()}>
+            もっと見る
+          </button>
+        </li>
+      {/if}
     </ul>
-    {#if feed.moreFinals}
-      <button class="btn more" type="button" onclick={() => void more()}>
-        もっと見る
-      </button>
-    {/if}
     {#if failed !== null}
       <p class="error" role="alert">読み込めませんでした: {failed}</p>
     {/if}
@@ -98,12 +110,17 @@
     font-weight: 600
     line-height: 1.3
 
-  .state
+  .empty
     margin: 0
-    text-align: left
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
 
   .more
-    align-self: flex-start
+    display: flex
+    align-items: center
+
+    .btn
+      white-space: nowrap
 
   .error
     margin: 0

@@ -5,7 +5,8 @@
 //! One browser and one server: the tests run one after another, in the order they are
 //! written, each on a page of no state in a window of 1280 by 720 in the light. The server
 //! draws with a stand-in for ComfyUI, and holds what the tests look at, made once before them:
-//! a gacha of seven candidates, four drawn, one failed, one being drawn and one waiting, and the
+//! a gacha of three landscape candidates, all drawn, and the finished picture of the first; then
+//! one of seven squares, four drawn, one failed, one being drawn and one waiting, and the
 //! finished pictures of the four drawn. `cargo test --test page -- <words>` runs the tests whose titles
 //! hold any of the words; `--skip <words>` leaves those out.
 #![allow(clippy::unwrap_used)] // helpers outside #[test] fns
@@ -46,28 +47,44 @@ const TESTS: &[Test] = &[
         menu_and_theme
     ),
     test!(
-        "the candidates are squares of 128px 8px apart, drawn or not, beside the form on a wide window and below it on a narrow one",
+        "the candidates lie 8px apart in columns of 128px, of the shape of their gacha whether drawn or not, beside the form on a wide window and below it on a narrow one",
         candidates_in_the_windows
     ),
     test!(
-        "the finished pictures run on in rows beside the form, and sideways in one row on a narrow window",
+        "the finished pictures run on in one row 128px high at the head of the pictures, each of its shape, and never widen the page",
         finals_in_the_windows
     ),
     test!(
-        "the keys move a row down and up as the grid is laid out, and open a candidate within the window",
+        "the keys move a row down and up as the grids are laid out, into the strip of the finished pictures, and open a draft at its own size within the window",
         keys_in_the_grid
     ),
     test!(
-        "a finished picture fits the window until it is asked whole",
-        final_whole
+        "the keys are never left under the header as Tab and Shift+Tab go through the page",
+        focus_clear_of_the_header
+    ),
+    test!(
+        "a held Enter opens a candidate and asks for nothing",
+        held_enter
+    ),
+    test!(
+        "a finished picture is as large as the window lets it be, above its conditions where beside would leave it small, and its controls stay in view at its own size",
+        final_in_the_windows
+    ),
+    test!(
+        "a gacha drawn from a narrow window is brought into view",
+        drawn_in_a_narrow_window
     ),
 ];
 
-/// The gacha the tests look at: how many candidates it has, how many of them are drawn (the
-/// next fails), and how many have their finished pictures drawn.
+/// The gachas the tests look at. The last asked for, of squares: how many candidates it has,
+/// how many of them are drawn (the next fails), and how many have their finished pictures
+/// drawn. Before it, one of the shape of `WIDE`, all drawn, with the finished picture of its
+/// first.
 const CANDIDATES: usize = 7;
 const DRAWN: usize = 4;
-const FINALS: usize = 4;
+const WIDE: (u32, u32) = (1344, 768);
+const WIDE_DRAWN: usize = 3;
+const FINALS: usize = DRAWN + 1;
 /// Why the stand-in fails the candidate after those drawn.
 const FAILURE: &str = "CUDA out of memory";
 
@@ -91,7 +108,7 @@ async fn open(page: &Page, server: &Server) {
             && document.querySelector('section.finals')?.dataset.state === 'ready' \
             && loaded('[data-region=candidates] [data-cell] img') === candidates \
             && loaded('[data-region=finals] [data-cell] img') === finals;",
-        json!([DRAWN, FINALS]),
+        json!([DRAWN + WIDE_DRAWN, FINALS]),
     )
     .await;
 }
@@ -310,30 +327,39 @@ async fn menu_and_theme(page: Arc<Page>, server: Arc<Server>) {
     );
 }
 
-/// Where the column of the form, the candidates and their cells lie, and what overflows.
+/// Where the column of the form and the pictures lie, and each gacha: its head, and its cells
+/// with where they stand; where the reason a candidate failed lies in its cell.
 const GRID_JS: &str = "
 const box = (element) => element.getBoundingClientRect();
 const side = box(document.querySelector('aside.side'));
-const feed = box(document.querySelector('[data-region=candidates]'));
-const grid = document.querySelector('[data-region=candidates] .cells');
-const cells = [...grid.querySelectorAll('[data-cell]')].map((cell) => {
-  const at = box(cell);
-  return [at.left, at.top, at.width, at.height, cell.dataset.state];
+const pictures = box(document.querySelector('.pictures'));
+const gachas = [...document.querySelectorAll('[data-gacha]')].map((gacha) => {
+  const head = box(gacha.querySelector('.head'));
+  const cells = [...gacha.querySelectorAll('[data-cell]')].map((cell) => {
+    const at = box(cell);
+    return [at.left, at.top, at.width, at.height, cell.dataset.state];
+  });
+  return {head: [head.left, head.right], width: box(gacha).width, cells};
 });
-const failed = grid.querySelector('[data-cell][data-state=failed]');
+const failed = document.querySelector('[data-cell][data-state=failed]');
 const reason = box(failed.querySelector('.why'));
 const cell = box(failed);
 return {
   why: [reason.left - cell.left, cell.right - reason.right, cell.bottom - reason.bottom],
   pageWidth: document.documentElement.scrollWidth,
   side: [side.left, side.top, side.width, side.bottom],
-  feed: [feed.left, feed.top, feed.width],
-  grid: box(grid).width,
-  cells,
+  pictures: [pictures.left, pictures.top],
+  gachas,
 };";
 
 async fn candidates_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
-    for (width, height) in [(1440, 900), (1280, 720), (375, 812), (320, 640)] {
+    for (width, height) in [
+        (1440, 900),
+        (1280, 720),
+        (768, 1024),
+        (375, 812),
+        (320, 640),
+    ] {
         for theme in ["dark", "light"] {
             let look = format!("{width}x{height} {theme}");
             page.look(theme, width, height).await;
@@ -343,78 +369,102 @@ async fn candidates_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
                 at["pageWidth"], width,
                 "{look}: the page is wider than the window: {at}"
             );
-            let cells: Vec<&Value> = at["cells"].as_array().unwrap().iter().collect();
-            assert_eq!(cells.len(), CANDIDATES, "{look}: {at}");
-            let states: Vec<&str> = cells.iter().map(|c| c[4].as_str().unwrap()).collect();
-            assert_eq!(
-                states,
-                [
-                    "done", "done", "done", "done", "failed", "running", "waiting"
-                ],
-                "{look}"
-            );
             let why = numbers(&at["why"]);
             assert!(
                 why[0] >= -0.5 && why[1] >= -0.5 && why[2] >= -0.5,
                 "{look}: the reason a candidate failed leaves its cell: {at}"
             );
-            let grid = at["grid"].as_f64().unwrap();
-            // three to a row where three squares of 128px do not fit
-            let side = if grid >= 3.0 * 128.0 + 16.0 {
-                128.0
-            } else {
-                (grid - 16.0) / 3.0
-            };
-            for cell in &cells {
-                let (w, h) = (cell[2].as_f64().unwrap(), cell[3].as_f64().unwrap());
+            // the squares, the last asked for, first; then the landscape pictures
+            for (gacha, (shape, states)) in at["gachas"].as_array().unwrap().iter().zip([
+                (
+                    (1.0, 1.0),
+                    &[
+                        "done", "done", "done", "done", "failed", "running", "waiting",
+                    ][..],
+                ),
+                (
+                    (f64::from(WIDE.0), f64::from(WIDE.1)),
+                    &["done", "done", "done"][..],
+                ),
+            ]) {
+                let cells: Vec<&Value> = gacha["cells"].as_array().unwrap().iter().collect();
+                let seen: Vec<&str> = cells.iter().map(|c| c[4].as_str().unwrap()).collect();
+                assert_eq!(seen, states, "{look}");
+                let grid = gacha["width"].as_f64().unwrap();
+                // three to a row where three columns of 128px do not fit
+                let wide = if grid >= 3.0 * 128.0 + 16.0 {
+                    128.0
+                } else {
+                    (grid - 16.0) / 3.0
+                };
+                let high = wide * shape.1 / shape.0;
+                for cell in &cells {
+                    let (w, h) = (cell[2].as_f64().unwrap(), cell[3].as_f64().unwrap());
+                    assert!(
+                        near(w, wide) && near(h, high),
+                        "{look}: a cell, drawn or not, is not {wide} by {high}: {at}"
+                    );
+                }
+                let gap = cells[1][0].as_f64().unwrap() - cells[0][0].as_f64().unwrap() - wide;
+                assert!(near(gap, 8.0), "{look}: the cells are not 8px apart: {at}");
+                let first_row: Vec<&&Value> = cells
+                    .iter()
+                    .filter(|c| near(c[1].as_f64().unwrap(), cells[0][1].as_f64().unwrap()))
+                    .collect();
+                // the columns the grid makes, whatever cells it has
+                let tracks = (1..=16)
+                    .filter(|&n| f64::from(n) * (wide + 8.0) - 8.0 <= grid + 0.5)
+                    .count();
+                assert_eq!(
+                    first_row.len(),
+                    tracks.min(cells.len()),
+                    "{look}: a row does not hold what fits: {at}"
+                );
+                // the head of the gacha ends where the columns do: the heads line up
+                let column_end = cells[0][0].as_f64().unwrap()
+                    + f64::from(u32::try_from(tracks).unwrap()) * (wide + 8.0)
+                    - 8.0;
+                let head = numbers(&gacha["head"]);
                 assert!(
-                    near(w, side) && near(h, side),
-                    "{look}: a cell, drawn or not, is not a square of {side}px: {at}"
+                    near(head[0], cells[0][0].as_f64().unwrap()) && near(head[1], column_end),
+                    "{look}: the head of a gacha is not over its columns: {at}"
                 );
             }
-            let gap = cells[1][0].as_f64().unwrap() - cells[0][0].as_f64().unwrap() - side;
-            assert!(near(gap, 8.0), "{look}: the cells are not 8px apart: {at}");
-            let in_row = cells
-                .iter()
-                .filter(|c| near(c[1].as_f64().unwrap(), cells[0][1].as_f64().unwrap()))
-                .count();
-            let fits = (1..=CANDIDATES)
-                .filter(|&n| {
-                    f64::from(u32::try_from(n).unwrap()) * (side + 8.0) - 8.0 <= grid + 0.5
-                })
-                .count();
-            assert_eq!(in_row, fits, "{look}: a row does not hold what fits: {at}");
-            let (form, feed) = (numbers(&at["side"]), numbers(&at["feed"]));
+            let (form, pictures) = (numbers(&at["side"]), numbers(&at["pictures"]));
             if width >= 1024 {
                 assert!(
-                    feed[0] >= form[0] + 400.0 + 24.0 - 1.0 && near(feed[1], form[1]),
-                    "{look}: the candidates are not beside the form: {at}"
+                    pictures[0] >= form[0] + 400.0 + 24.0 - 1.0 && near(pictures[1], form[1]),
+                    "{look}: the pictures are not beside the form: {at}"
                 );
             } else {
                 assert!(
-                    feed[1] >= form[3],
-                    "{look}: the candidates are not below the form: {at}"
+                    pictures[1] >= form[3],
+                    "{look}: the pictures are not below the form: {at}"
                 );
             }
         }
     }
 }
 
-/// Where the finished pictures lie, and how wide their list is against what it shows.
+/// Where the finished pictures lie against the pictures and the first gacha, and how wide
+/// their strip is against what it shows.
 const FINALS_JS: &str = "
+const box = (element) => element.getBoundingClientRect();
 const list = document.querySelector('[data-region=finals] .cells');
 const cells = [...list.querySelectorAll('[data-cell]')].map((cell) => {
-  const at = cell.getBoundingClientRect();
-  return [at.left, at.top, at.width];
+  const at = box(cell);
+  return [at.left, at.top, at.width, at.height];
 });
 return {
   pageWidth: document.documentElement.scrollWidth,
   cells,
-  list: [list.scrollWidth, list.clientWidth],
+  list: [list.scrollWidth, list.clientWidth, box(list).bottom],
+  pictures: box(document.querySelector('.pictures')).left,
+  gacha: box(document.querySelector('[data-gacha]')).top,
 };";
 
 async fn finals_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
-    for (width, height, rows) in [(1280, 720, 2), (375, 812, 1), (320, 640, 1)] {
+    for (width, height) in [(1280, 720), (768, 1024), (375, 812), (320, 640)] {
         for theme in ["dark", "light"] {
             let look = format!("{width}x{height} {theme}");
             page.look(theme, width, height).await;
@@ -426,30 +476,48 @@ async fn finals_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
             );
             let cells = at["cells"].as_array().unwrap();
             assert_eq!(cells.len(), FINALS, "{look}: {at}");
-            let rows_seen = 1 + cells
-                .windows(2)
-                .filter(|pair| !near(pair[0][1].as_f64().unwrap(), pair[1][1].as_f64().unwrap()))
-                .count();
-            assert_eq!(rows_seen, rows, "{look}: the rows of the list: {at}");
-            if rows == 1 {
-                let list = numbers(&at["list"]);
+            // the last asked for first: the squares, then the landscape picture
+            for (at_, cell) in cells.iter().enumerate() {
+                let wide = if at_ < DRAWN {
+                    128.0
+                } else {
+                    128.0 * f64::from(WIDE.0) / f64::from(WIDE.1)
+                };
+                let cell = numbers(cell);
+                assert!(
+                    near(cell[1], numbers(&cells[0])[1])
+                        && near(cell[2], wide)
+                        && near(cell[3], 128.0),
+                    "{look}: the strip is not one row 128px high of the shapes of the pictures: {at}"
+                );
+            }
+            let list = numbers(&at["list"]);
+            assert!(
+                list[2] < at["gacha"].as_f64().unwrap()
+                    && near(numbers(&cells[0])[0], at["pictures"].as_f64().unwrap()),
+                "{look}: the strip is not at the head of the pictures: {at}"
+            );
+            if width < 768 {
                 assert!(
                     list[0] > list[1],
-                    "{look}: the list does not run on sideways within itself: {at}"
+                    "{look}: the strip does not run on sideways within itself: {at}"
                 );
             }
         }
     }
 }
 
-/// The index among the candidates of the cell in focus, and where the dialog lies.
+/// The cell in focus: its region, and its index among the cells of its grid; where the dialog
+/// lies, and its picture.
 const FOCUS_JS: &str = "
-const cells = [...document.querySelectorAll('[data-region=candidates] [data-cell]')];
+const active = document.activeElement;
+const grid = active.closest('.cells');
 const dialog = document.querySelector('[role=dialog]');
 const at = dialog?.getBoundingClientRect();
 const picture = dialog?.querySelector('img');
 return {
-  focused: cells.indexOf(document.activeElement),
+  region: active.closest('[data-region]')?.dataset.region ?? null,
+  focused: grid ? [...grid.querySelectorAll('[data-cell]')].indexOf(active) : null,
   title: dialog?.getAttribute('aria-label') ?? null,
   dialog: at ? [at.left, innerWidth - at.right, at.top, innerHeight - at.bottom] : null,
   picture: picture ? [picture.getBoundingClientRect().width, picture.naturalWidth] : null,
@@ -460,9 +528,11 @@ return {
 const DOWN: &str = "\u{E015}";
 const ENTER: &str = "\u{E007}";
 const ESCAPE: &str = "\u{E00C}";
+const TAB: &str = "\u{E004}";
+const SHIFT: &str = "\u{E008}";
 
 async fn keys_in_the_grid(page: Arc<Page>, server: Arc<Server>) {
-    // six squares to a row beside the form, three in a narrow window
+    // six columns beside the form, three in a narrow window
     for (width, height, columns) in [(1280, 720, 6), (375, 812, 3)] {
         let look = format!("{width}x{height}");
         page.look("dark", width, height).await;
@@ -478,6 +548,14 @@ async fn keys_in_the_grid(page: Arc<Page>, server: Arc<Server>) {
         page.keys(&["k", "l"]).await;
         let at = page.js(FOCUS_JS, Value::Null).await;
         assert_eq!(at["focused"], 1, "{look}: up and right: {at}");
+        page.keys(&["k"]).await;
+        let at = page.js(FOCUS_JS, Value::Null).await;
+        assert_eq!(
+            (&at["region"], &at["focused"]),
+            (&json!("finals"), &json!(1)),
+            "{look}: up from the first row is not into the strip: {at}"
+        );
+        page.keys(&["j"]).await;
 
         page.keys(&[ENTER]).await;
         page.until(
@@ -494,9 +572,12 @@ async fn keys_in_the_grid(page: Arc<Page>, server: Arc<Server>) {
             "{look}: the viewer is not within the window: {at}"
         );
         let picture = numbers(&at["picture"]);
+        let own = if width >= 768 { 384.0 } else { picture[0] };
         assert!(
-            near(picture[1], 384.0) && picture[0] <= 384.5 && picture[0] <= f64::from(width) - 32.0,
-            "{look}: the draft is not shown at most at its own size: {at}"
+            near(picture[1], 384.0)
+                && near(picture[0], own)
+                && picture[0] <= f64::from(width) - 32.0,
+            "{look}: the draft is not shown at its own size where it fits: {at}"
         );
         assert_eq!(at["pageWidth"], width, "{look}: {at}");
         page.keys(&["l"]).await;
@@ -517,58 +598,199 @@ async fn keys_in_the_grid(page: Arc<Page>, server: Arc<Server>) {
     }
 }
 
-/// Where the finished picture lies in its frame, and how far the frame scrolls.
-const WHOLE_JS: &str = "
+/// Where what holds the keys lies against the header and the bottom of the window.
+const CLEAR_JS: &str = "
+const active = document.activeElement;
+if (active === document.body) return {left: true};
+const at = active.getBoundingClientRect();
+const header = document.querySelector('header');
+const below = active.closest('header') ? 0 : header.getBoundingClientRect().bottom;
+return {
+  what: active.tagName + ' ' + (active.getAttribute('aria-label') ?? active.textContent.trim().slice(0, 20)),
+  clear: [at.top - below, innerHeight - at.bottom],
+};";
+
+async fn focus_clear_of_the_header(page: Arc<Page>, server: Arc<Server>) {
+    for (width, height) in [(1280, 720), (768, 1024), (375, 812)] {
+        page.look("dark", width, height).await;
+        open(&page, &server).await;
+        // from the bottom of the page up, and from the top down
+        page.js(
+            "const cells = document.querySelectorAll('[data-gacha]:last-of-type [data-cell]'); \
+             cells[cells.length - 1].focus(); window.scrollTo(0, document.documentElement.scrollHeight);",
+            Value::Null,
+        )
+        .await;
+        for (way, keys) in [("up", &[SHIFT, TAB][..]), ("down", &[TAB][..])] {
+            for step in 0..24 {
+                if way == "up" {
+                    page.chord(keys).await;
+                } else {
+                    page.keys(keys).await;
+                }
+                let at = page.js(CLEAR_JS, Value::Null).await;
+                if at["left"] == true {
+                    // past the first control or the last: out of the page
+                    break;
+                }
+                let clear = numbers(&at["clear"]);
+                assert!(
+                    clear[0] >= 0.0 && clear[1] >= 0.0,
+                    "{width}x{height}, {way} {step}: what holds the keys is out of view: {at}"
+                );
+            }
+        }
+    }
+}
+
+async fn held_enter(page: Arc<Page>, server: Arc<Server>) {
+    page.look("dark", 1280, 720).await;
+    open(&page, &server).await;
+    // the second landscape candidate: drawn, and no finished picture asked for
+    let id = page
+        .js(
+            "const cell = document.querySelectorAll('[data-gacha]')[1].querySelectorAll('[data-cell]')[1]; \
+             cell.focus(); return Number(cell.dataset.id);",
+            Value::Null,
+        )
+        .await;
+    page.hold(("Enter", "Enter", 13, "\r"), 8).await;
+    page.until(
+        "the candidate opens",
+        "return document.querySelector('[role=dialog]')?.getAttribute('aria-label') === '候補 2/3';",
+        Value::Null,
+    )
+    .await;
+    // what a held Enter would press is not pressed: nothing is asked for
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let finals = until(&server, "/api/finals", |_| true).await;
+    let asked: Vec<&Value> = finals["finals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["candidate"] == id)
+        .collect();
+    assert!(
+        asked.is_empty(),
+        "a held Enter asked for a finished picture: {asked:?}"
+    );
+    page.keys(&[ESCAPE]).await;
+}
+
+/// Where the finished picture, its frame and its controls lie in the window.
+const FINAL_JS: &str = "
+const box = (element) => element.getBoundingClientRect();
+const dialog = box(document.querySelector('[role=dialog]'));
 const frame = document.querySelector('[role=dialog] .frame');
-const picture = frame.querySelector('img').getBoundingClientRect();
-const dialog = document.querySelector('[role=dialog]').getBoundingClientRect();
+const picture = box(frame.querySelector('img'));
+const controls = box(document.querySelector('[role=dialog] .controls'));
+const whole = [...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === '原寸');
 return {
   dialog: [dialog.left, innerWidth - dialog.right, dialog.top, innerHeight - dialog.bottom],
-  picture: [picture.width, picture.height],
+  picture: [picture.width, picture.height, picture.top],
+  controls: [controls.top, controls.bottom, controls.left, controls.right],
+  whole: [box(whole).top, innerHeight - box(whole).bottom],
   frame: [frame.scrollWidth, frame.clientWidth, frame.scrollHeight, frame.clientHeight],
+  beside: document.querySelector('[role=dialog] .final-viewer').classList.contains('beside'),
   pageWidth: document.documentElement.scrollWidth,
 };";
 
-async fn final_whole(page: Arc<Page>, server: Arc<Server>) {
-    page.look("dark", 1280, 720).await;
-    open(&page, &server).await;
-    page.js(
-        "document.querySelector('[data-region=finals] [data-cell]').click();",
-        Value::Null,
-    )
-    .await;
-    page.until(
-        "the finished picture is shown",
-        "return document.querySelector('[role=dialog] .frame img')?.naturalWidth > 0;",
-        Value::Null,
-    )
-    .await;
-    let at = page.js(WHOLE_JS, Value::Null).await;
-    // as high as the window lets it be, beside what it was drawn from
-    let picture = numbers(&at["picture"]);
-    assert!(
-        near(picture[1], 720.0 * 0.8 - 100.0 - 2.0) && near(picture[0], picture[1]),
-        "the picture does not fit the height of the window, in its shape: {at}"
-    );
-    let dialog = numbers(&at["dialog"]);
-    assert!(
-        near(dialog[0], dialog[1]) && dialog[0] >= 16.0 && dialog[2] >= 0.0 && dialog[3] >= 0.0,
-        "the viewer is not in the middle of the window: {at}"
-    );
-    click(&page, "[role=dialog] button", "原寸").await;
-    let at = page.js(WHOLE_JS, Value::Null).await;
-    assert_eq!(
-        at["picture"],
-        json!([1024, 1024]),
-        "not at its own size: {at}"
-    );
-    let frame = numbers(&at["frame"]);
-    assert!(
-        frame[2] > frame[3] && frame[3] <= 720.0 * 0.8 - 100.0,
-        "the frame does not scroll over the picture: {at}"
-    );
-    assert_eq!(at["pageWidth"], 1280, "{at}");
+async fn final_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
+    // (window, which finished picture: 0 a square, FINALS - 1 the landscape one, beside, the
+    // least share of its own size it is shown at)
+    for (width, height, which, beside, share) in [
+        (1280, 720, 0, true, (720.0 * 0.8 - 84.0) / 1024.0 - 0.01),
+        (1280, 720, FINALS - 1, true, 0.6),
+        (768, 1024, FINALS - 1, false, 0.5),
+        (375, 812, 0, false, 0.29),
+    ] {
+        let look = format!("{width}x{height} picture {which}");
+        page.look("dark", width, height).await;
+        open(&page, &server).await;
+        page.js(
+            "document.querySelectorAll('[data-region=finals] [data-cell]')[arguments[0]].click();",
+            json!([which]),
+        )
+        .await;
+        page.until(
+            "the finished picture is shown",
+            "return document.querySelector('[role=dialog] .frame img')?.complete \
+                && document.querySelector('[role=dialog] .frame img').naturalWidth > 0;",
+            Value::Null,
+        )
+        .await;
+        let at = page.js(FINAL_JS, Value::Null).await;
+        assert_eq!(at["beside"], beside, "{look}: {at}");
+        let own = if which == 0 {
+            1024.0
+        } else {
+            f64::from(WIDE.0)
+        };
+        let picture = numbers(&at["picture"]);
+        assert!(
+            picture[0] / own >= share,
+            "{look}: the picture is shown at less than {share} of its size: {at}"
+        );
+        let dialog = numbers(&at["dialog"]);
+        assert!(
+            near(dialog[0], dialog[1]) && dialog[0] >= 16.0 && dialog[2] >= 0.0 && dialog[3] >= 0.0,
+            "{look}: the viewer is not in the middle of the window: {at}"
+        );
+        let controls = numbers(&at["controls"]);
+        if !beside {
+            assert!(
+                controls[1] <= picture[2],
+                "{look}: the controls are not above the picture: {at}"
+            );
+        }
+        assert_eq!(at["pageWidth"], width, "{look}: {at}");
+
+        click(&page, "[role=dialog] button", "原寸").await;
+        let at = page.js(FINAL_JS, Value::Null).await;
+        let picture = numbers(&at["picture"]);
+        assert!(near(picture[0], own), "{look}: not at its own size: {at}");
+        let frame = numbers(&at["frame"]);
+        assert!(
+            frame[2] > frame[3],
+            "{look}: the frame does not scroll over the picture: {at}"
+        );
+        let whole = numbers(&at["whole"]);
+        assert!(
+            whole[0] >= 0.0 && whole[1] >= 0.0,
+            "{look}: the controls are out of view at its own size: {at}"
+        );
+        page.keys(&[ESCAPE]).await;
+    }
 }
+
+async fn drawn_in_a_narrow_window(page: Arc<Page>, server: Arc<Server>) {
+    page.look("light", 375, 812).await;
+    open(&page, &server).await;
+    page.js("document.querySelector('#positive').focus();", Value::Null)
+        .await;
+    page.keys(&["a", " ", "c", "a", "t"]).await;
+    page.chord(&[CONTROL, ENTER]).await;
+    page.until(
+        "the gacha drawn is brought into view below the header",
+        "const gachas = document.querySelectorAll('[data-gacha]'); \
+         if (gachas.length !== 3) return false; \
+         const at = gachas[0].getBoundingClientRect(); \
+         const header = document.querySelector('header').getBoundingClientRect(); \
+         return at.top >= header.bottom && at.top < innerHeight / 2;",
+        Value::Null,
+    )
+    .await;
+    // what it asked for is called off again: nothing else is drawn
+    let gachas = until(&server, "/api/gachas", |_| true).await;
+    let id = &gachas["gachas"][0]["id"];
+    reqwest::Client::new()
+        .post(server.url(&format!("/api/gachas/{id}/cancel")))
+        .send()
+        .await
+        .unwrap();
+}
+
+const CONTROL: &str = "\u{E009}";
 
 // ---- running them ----
 
@@ -592,22 +814,27 @@ async fn until(server: &Server, path: &str, holds: impl Fn(&Value) -> bool) -> V
     panic!("{path} never came to what was waited for");
 }
 
-/// Has the server hold a gacha of seven: four drawn, one failed, one being drawn and one
-/// waiting, and the finished pictures of the four drawn.
+/// Has the server hold a gacha of three landscape pictures, all drawn, with the finished
+/// picture of the first; then one of seven squares: four drawn, one failed, one being drawn
+/// and one waiting, and the finished pictures of the four drawn.
 async fn prepare(painter: &Painter, server: &Server) {
-    // the seeds follow the first, 1
-    painter.fail(1 + DRAWN as u64);
     let http = reqwest::Client::new();
-    let gacha: Value = http
-        .post(server.url("/api/gachas"))
-        .json(&json!({"model": "anima-turbo-v1.2", "positive": "a lighthouse on a cliff at dusk", "count": CANDIDATES, "seed": 1}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let path = format!("/api/gachas/{}", gacha["id"]);
+    let ask = |body: Value| {
+        let request = http.post(server.url("/api/gachas")).json(&body);
+        async move {
+            let gacha: Value = request.send().await.unwrap().json().await.unwrap();
+            gacha
+        }
+    };
+    let final_of = |candidate: Value| {
+        let request = http
+            .post(server.url("/api/finals"))
+            .json(&json!({"candidate": candidate}));
+        async move {
+            let answer = request.send().await.unwrap();
+            assert_eq!(answer.status(), 201, "the finished picture is asked for");
+        }
+    };
     let done = |gacha: &Value, n: usize| {
         gacha["candidates"]
             .as_array()
@@ -617,25 +844,44 @@ async fn prepare(painter: &Painter, server: &Server) {
             .count()
             == n
     };
+    let finals_done = |n: usize| {
+        move |finals: &Value| {
+            finals["finals"]
+                .as_array()
+                .is_some_and(|all| all.iter().filter(|f| f["state"] == "done").count() == n)
+        }
+    };
+
+    let wide = ask(
+        json!({"model": "anima-turbo-v1.2", "positive": "a stone viaduct in a green valley",
+        "width": WIDE.0, "height": WIDE.1, "count": WIDE_DRAWN, "seed": 100}),
+    )
+    .await;
+    painter.let_through(WIDE_DRAWN);
+    let wide = until(server, &format!("/api/gachas/{}", wide["id"]), |gacha| {
+        done(gacha, WIDE_DRAWN)
+    })
+    .await;
+    final_of(wide["candidates"][0]["id"].clone()).await;
+    painter.let_through(1);
+    until(server, "/api/finals", finals_done(1)).await;
+
+    // the seeds follow the first, 1
+    painter.fail(1 + DRAWN as u64);
+    let gacha = ask(
+        json!({"model": "anima-turbo-v1.2", "positive": "a lighthouse on a cliff at dusk",
+        "count": CANDIDATES, "seed": 1}),
+    )
+    .await;
+    let path = format!("/api/gachas/{}", gacha["id"]);
     painter.let_through(DRAWN);
     let gacha = until(server, &path, |gacha| done(gacha, DRAWN)).await;
     // the finished pictures go before the drafts that wait, after the one being drawn
-    for candidate in &gacha["candidates"].as_array().unwrap()[..FINALS] {
-        let answer = http
-            .post(server.url("/api/finals"))
-            .json(&json!({"candidate": candidate["id"]}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(answer.status(), 201, "the finished picture is asked for");
+    for candidate in &gacha["candidates"].as_array().unwrap()[..DRAWN] {
+        final_of(candidate["id"].clone()).await;
     }
-    painter.let_through(1 + FINALS);
-    until(server, "/api/finals", |finals| {
-        finals["finals"]
-            .as_array()
-            .is_some_and(|all| all.iter().filter(|f| f["state"] == "done").count() == FINALS)
-    })
-    .await;
+    painter.let_through(1 + DRAWN);
+    until(server, "/api/finals", finals_done(FINALS)).await;
     let gacha = until(server, &path, |gacha| {
         gacha["candidates"][DRAWN + 1]["state"] == "running"
     })

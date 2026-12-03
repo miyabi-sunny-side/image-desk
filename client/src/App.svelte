@@ -113,11 +113,10 @@
     ).length;
   }
 
-  /** Puts the keys on the cell `way` of `cell`, among the grids of its region. */
-  function move(cell: HTMLElement, region: Region, way: Way) {
-    const grids = [
-      ...document.querySelectorAll(`[data-region="${region}"] .cells`),
-    ];
+  /** Puts the keys on the cell `way` of `cell`, among the grids down the page: the strip of
+   * the finished pictures, then the candidates of each gacha. */
+  function move(cell: HTMLElement, way: Way) {
+    const grids = [...document.querySelectorAll("main .cells")];
     const cellsOf = (grid: Element) => [
       ...grid.querySelectorAll<HTMLElement>("[data-cell]"),
     ];
@@ -127,22 +126,51 @@
     }
     const to = moved(
       grids.map((grid) => cellsOf(grid).length),
-      columns(grids[gacha]),
+      grids.map(columns),
       { gacha, index: cellsOf(grids[gacha]).indexOf(cell) },
       way,
     );
     cellsOf(grids[to.gacha])[to.index]?.focus();
   }
 
-  function onkeydown(event: KeyboardEvent) {
-    // dialogs and the menu answer their own keys
+  /** A held Enter does not press a button again, nor send the form again: what it opens or
+   * puts the keys on is not pressed by it either (DESIGN.md, キー操作). */
+  $effect(() => {
+    window.addEventListener("keydown", holdEnter, true);
+    return () => window.removeEventListener("keydown", holdEnter, true);
+  });
+
+  function holdEnter(event: KeyboardEvent) {
+    const target = event.target instanceof Element ? event.target : null;
     if (
-      event.defaultPrevented ||
-      document.querySelector('[aria-modal="true"], nav.menu') !== null
+      event.key === "Enter" &&
+      event.repeat &&
+      target?.closest("button, a[href], input, select, summary") != null
     ) {
+      event.preventDefault();
+    }
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    if (event.defaultPrevented) {
       return;
     }
     const target = event.target instanceof Element ? event.target : null;
+    // the list of the keys opens over a viewer as well
+    if (
+      !keysOpen &&
+      !editable(target) &&
+      action(event, "list") === "help" &&
+      document.querySelector("nav.menu") === null
+    ) {
+      event.preventDefault();
+      openKeys();
+      return;
+    }
+    // dialogs and the menu answer their own keys
+    if (document.querySelector('[aria-modal="true"], nav.menu') !== null) {
+      return;
+    }
     if (editable(target)) {
       if (target?.closest("form.gacha-form") == null) {
         return;
@@ -176,7 +204,7 @@
         if (cell === null) {
           void focusCell("candidates", feed.current);
         } else {
-          move(cell, region, act);
+          move(cell, act);
         }
         return;
       case "final":
@@ -194,18 +222,17 @@
         event.preventDefault();
         form.focus();
         return;
-      case "help":
-        event.preventDefault();
-        openKeys();
-        return;
     }
   }
 
-  function openKeys() {
+  /** Opens the list of the keys; once it closes, the keys go back to `back`, else to what
+   * held them. */
+  function openKeys(back?: HTMLElement) {
     beforeKeys =
-      document.activeElement instanceof HTMLElement
+      back ??
+      (document.activeElement instanceof HTMLElement
         ? document.activeElement
-        : null;
+        : null);
     keysOpen = true;
   }
 
@@ -223,7 +250,7 @@
   <title>image-desk</title>
 </svelte:head>
 
-<Header onkeys={openKeys} />
+<Header onkeys={(back) => openKeys(back)} />
 
 <main class="content desk" data-state={desk.state}>
   {#if desk.state === "loading"}
@@ -240,9 +267,11 @@
   {:else}
     <aside class="side">
       <GachaForm />
-      <FinalList onopen={(id) => openFinal(id)} />
     </aside>
-    <GachaFeed {now} onopen={openCandidate} onreuse={reuse} />
+    <div class="pictures">
+      <FinalList onopen={(id) => openFinal(id)} />
+      <GachaFeed {now} onopen={openCandidate} onreuse={reuse} />
+    </div>
   {/if}
 </main>
 
@@ -254,7 +283,11 @@
     onfinal={(id) => openFinal(id, "candidates")}
   />
 {:else if viewing?.kind === "final"}
-  <FinalViewer id={viewing.id} onclose={closeViewer} />
+  <FinalViewer
+    id={viewing.id}
+    onmove={(id) => openFinal(id)}
+    onclose={closeViewer}
+  />
 {/if}
 
 {#if keysOpen}
@@ -267,14 +300,13 @@
     flex-direction: column
     gap: var(--sp-5)
 
-  .side
+  .side, .pictures
     display: flex
     flex-direction: column
     gap: var(--sp-5)
     min-width: 0
 
-  // wide windows hold the form and the finished pictures beside the candidates
-  // (DESIGN.md, ガチャの画面)
+  // wide windows hold the form beside the pictures (DESIGN.md, ガチャの画面)
   @media (min-width: 1024px)
     .desk[data-state="ready"]
       display: grid

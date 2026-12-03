@@ -182,6 +182,8 @@ export class Feed {
       gacha,
       ...this.gachas.filter((shown) => shown.id !== gacha.id),
     ];
+    // the keys go on from the gacha asked for
+    this.current = gacha.candidates[0]?.id ?? this.current;
     void this.refresh();
     return gacha;
   }

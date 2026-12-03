@@ -60,6 +60,12 @@
 *, *::before, *::after
   box-sizing: border-box
 
+// what the keys or the page bring into view is not left under the sticky header; a text field
+// is brought in by its caret, its padding above it
+html
+  scroll-padding-top: calc(var(--header-h) + var(--sp-4))
+  scroll-padding-bottom: var(--sp-2)
+
 body
   margin: 0
   background: var(--c-surface)
@@ -119,33 +125,28 @@ a
 .icon-btn:hover
   background: var(--c-hover-1)
 
-// The grids of pictures: squares of 128px, 8px apart; three to a row where three of them do
-// not fit (DESIGN.md, 絵の並び).
+// The grids of pictures (DESIGN.md, 絵の並び). The candidates of a gacha lie in columns of
+// 128px, 8px apart, laid out by the gacha (GachaBlock.svelte), each of the shape of its pictures
+// (`--ratio`); three to a row where three of them do not fit. The finished pictures run on in
+// one row, 128px high, each as wide as its shape makes it.
 .cells
-  display: grid
-  grid-template-columns: repeat(auto-fill, 128px)
-  gap: var(--sp-2)
   margin: 0
   padding: 0
   list-style: none
 
-@media (max-width: 423px)
-  .cells
-    grid-template-columns: repeat(3, minmax(0, 1fr))
+.cells.strip
+  display: flex
+  gap: var(--sp-2)
+  // room for the ring of the focus within what scrolls sideways
+  margin: calc(-1 * var(--sp-1))
+  padding: var(--sp-1)
+  overflow-x: auto
 
-// a list that runs on sideways in one row, below the width of two columns
-@media (max-width: 1023px)
-  .cells.strip
-    grid-template-columns: none
-    grid-auto-flow: column
-    grid-auto-columns: 128px
-    margin: calc(-1 * var(--sp-1))
-    padding: var(--sp-1)
-    overflow-x: auto
+  > li
+    flex: none
 
-@media (max-width: 423px)
-  .cells.strip
-    grid-auto-columns: calc((100% - 2 * var(--sp-2)) / 3)
+  .cell
+    height: 128px
 
 .cell
   position: relative
@@ -153,7 +154,7 @@ a
   align-items: center
   justify-content: center
   width: 100%
-  aspect-ratio: 1
+  aspect-ratio: var(--ratio, 1)
   padding: 0
   overflow: hidden
   border: 1px solid var(--c-border)
@@ -163,8 +164,6 @@ a
   font-size: var(--fs-xs)
   line-height: 1.4
   cursor: pointer
-  // a cell the keys move to is not left under the header
-  scroll-margin: calc(var(--header-h) + var(--sp-2)) 0 var(--sp-2)
 
   &:hover
     border-color: var(--c-muted)
@@ -173,7 +172,8 @@ a
     display: block
     width: 100%
     height: 100%
-    object-fit: contain
+    // of the shape of the cell, but for the rounding of a pixel
+    object-fit: cover
 
   > .spinner
     margin: 0

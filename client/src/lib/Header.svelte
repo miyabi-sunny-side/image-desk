@@ -2,8 +2,10 @@
   import Icon from "./Icon.svelte";
   import ThemeModal from "./ThemeModal.svelte";
 
-  /** Opens the list of the keys of the page, from the menu. */
-  let { onkeys }: { onkeys?: () => void } = $props();
+  /** Opens the list of the keys of the page, from the menu: the keys go back to the menu
+   * button once it closes. */
+  let { onkeys }: { onkeys?: (back: HTMLElement | undefined) => void } =
+    $props();
 
   let menuOpen = $state(false);
   let themeOpen = $state(false);
@@ -21,12 +23,21 @@
 
   function openKeys() {
     menuOpen = false;
-    onkeys?.();
+    onkeys?.(menuButton);
   }
 
   function closeTheme() {
     themeOpen = false;
     menuButton?.focus();
+  }
+
+  /** The keys left the menu: it closes, and they stay where they went. */
+  function onfocusout(event: FocusEvent) {
+    const wrapper = event.currentTarget as HTMLElement;
+    const to = event.relatedTarget;
+    if (menuOpen && to instanceof Node && !wrapper.contains(to)) {
+      menuOpen = false;
+    }
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -41,7 +52,7 @@
 
 <header>
   <a class="title" href="/">image-desk</a>
-  <div class="menu-wrapper">
+  <div class="menu-wrapper" {onfocusout}>
     <button
       class="icon-btn"
       type="button"

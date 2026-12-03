@@ -96,7 +96,11 @@
       </button>
     </div>
   </div>
-  <ul class="cells">
+  <ul
+    class="cells"
+    style:--ratio="{gacha.recipe.settings.width} / {gacha.recipe.settings
+      .height}"
+  >
     {#each gacha.candidates as candidate, index (candidate.id)}
       <li>
         <CandidateCell
@@ -113,17 +117,29 @@
 </article>
 
 <style lang="sass">
+  // the columns of the cells are the gacha's, so that its head ends where they do
+  // (DESIGN.md, 絵の並び)
   .gacha
-    display: flex
-    flex-direction: column
+    display: grid
+    grid-template-columns: repeat(auto-fill, 128px)
     gap: var(--sp-2)
-    // brought into the window below the header
-    scroll-margin-top: calc(var(--header-h) + var(--sp-3))
+
+  @media (max-width: 423px)
+    .gacha
+      grid-template-columns: repeat(3, minmax(0, 1fr))
 
   .head
+    grid-column: 1 / -1
     display: flex
     align-items: flex-start
     gap: var(--sp-2)
+    min-width: 0
+
+  .cells
+    grid-column: 1 / -1
+    display: grid
+    grid-template-columns: subgrid
+    row-gap: var(--sp-2)
 
   .about
     flex: 1

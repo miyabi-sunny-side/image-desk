@@ -47,29 +47,43 @@
     return found.gacha.candidates[found.index + step]?.id ?? null;
   }
 
-  /** Keeps the keys in the viewer when what held them went, or cannot be pressed. */
-  async function settle() {
+  /** Puts the keys on the control of the viewer `selector` names, once it is drawn; on the
+   * first of `selectors` that can be pressed. */
+  async function focusOn(...selectors: string[]) {
     await tick();
+    // unless the keys went out of the viewer meanwhile, to a dialog over it
     const active = document.activeElement;
     if (
-      active === null ||
-      active === document.body ||
-      !active.isConnected ||
-      (active instanceof HTMLButtonElement && active.disabled)
+      active !== null &&
+      active !== document.body &&
+      holder?.closest("[role=dialog]")?.contains(active) !== true
     ) {
-      holder?.closest<HTMLElement>("[role=dialog]")?.focus();
+      return;
+    }
+    for (const selector of selectors) {
+      const control = holder?.querySelector<HTMLButtonElement>(selector);
+      if (control !== null && control !== undefined && !control.disabled) {
+        control.focus();
+        return;
+      }
     }
   }
 
+  const PREVIOUS = 'button[aria-label="前の候補"]';
+  const NEXT = 'button[aria-label="次の候補"]';
+  const FINAL = "[data-final] button";
+
+  /** Shows the candidate before or after; the keys stay on the way they went. */
   function move(step: -1 | 1) {
     const next = neighbour(step);
     if (next !== null) {
       onmove(next);
-      void settle();
+      void (step < 0 ? focusOn(PREVIOUS, NEXT) : focusOn(NEXT, PREVIOUS));
     }
   }
 
-  /** Asks for the finished picture, or opens it once it is drawn. */
+  /** Asks for the finished picture, or opens it once it is drawn. Once asked, the keys go on
+   * to the next candidate. */
   async function final() {
     const candidate = found?.gacha.candidates[found.index];
     if (candidate === undefined || candidate.state !== "done") {
@@ -89,9 +103,10 @@
     } catch (error) {
       failed = error instanceof Error ? error.message : String(error);
     }
-    await settle();
+    await focusOn(NEXT, PREVIOUS, FINAL);
   }
 
+  /** Cancels the finished picture asked for; the keys go back to asking for it. */
   async function cancelFinal(final: number) {
     failed = null;
     try {
@@ -99,7 +114,7 @@
     } catch (error) {
       failed = error instanceof Error ? error.message : String(error);
     }
-    await settle();
+    await focusOn(FINAL, NEXT, PREVIOUS);
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -252,11 +267,13 @@
     .viewer
       grid-template-columns: minmax(0, 1fr)
 
+  // the draft at its own size: the border lies outside it
   .picture
+    box-sizing: content-box
     display: flex
     align-items: center
     justify-content: center
-    max-width: 100%
+    max-width: calc(100% - 2px)
     border: 1px solid var(--c-border)
     border-radius: var(--radius-sm)
     background: var(--c-surface)

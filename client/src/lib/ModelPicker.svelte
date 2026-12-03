@@ -1,8 +1,21 @@
 <script lang="ts">
-  import { chooseModel, groups, loadModels, models } from "./models.svelte";
+  import {
+    chooseModel,
+    groups,
+    loadModels,
+    models,
+    watchComfyui,
+  } from "./models.svelte";
 
   $effect(() => {
     void loadModels();
+  });
+
+  // a ComfyUI that comes back is told without a retry
+  $effect(() => {
+    if (models.comfyuiError !== null) {
+      return watchComfyui();
+    }
   });
 
   const grouped = $derived(groups(models.list));

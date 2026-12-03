@@ -12,15 +12,28 @@
     title: string;
     onclose: () => void;
     children: Snippet;
-    /** How wide it is: a dialog of a few controls, or one that shows a picture. */
-    size?: "narrow" | "wide" | "full";
+    /** How wide it is: a dialog of a few controls, one that shows a picture beside them, as
+     * wide as a picture beside them (`fit`), or the width of the window (`full`). */
+    size?: "narrow" | "wide" | "fit" | "full";
   } = $props();
 
   let dialog = $state<HTMLElement | undefined>();
 
+  /** The controls of the dialog the keys can be on, in order. */
+  function controls(): HTMLElement[] {
+    return dialog === undefined
+      ? []
+      : [
+          ...dialog.querySelectorAll<HTMLElement>(
+            "button, a[href], input, select, textarea, summary, [tabindex='0']",
+          ),
+        ].filter((element) => !element.matches(":disabled"));
+  }
+
+  // the keys begin on the control marked for them, else on the first: one that shows it
   $effect(() => {
     const autofocus = dialog?.querySelector<HTMLElement>("[data-autofocus]");
-    (autofocus ?? dialog)?.focus();
+    (autofocus ?? controls()[0] ?? dialog)?.focus();
   });
 
   /** Whether this is the dialog on top: only that one answers the keys. */
@@ -41,20 +54,19 @@
     if (event.key !== "Tab" || !dialog) {
       return;
     }
-    const focusables = [
-      ...dialog.querySelectorAll<HTMLElement>(
-        "button, a[href], input, select, textarea, summary",
-      ),
-    ].filter((element) => !element.matches(":disabled"));
+    const focusables = controls();
     if (focusables.length === 0) {
       return;
     }
     const first = focusables[0];
     const last = focusables[focusables.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
+    const active = document.activeElement;
+    // the keys stay in the dialog, also when what held them went away
+    const outside = active === null || !dialog.contains(active);
+    if (event.shiftKey && (outside || active === first || active === dialog)) {
       event.preventDefault();
       last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
+    } else if (!event.shiftKey && (outside || active === last)) {
       event.preventDefault();
       first.focus();
     }
@@ -119,8 +131,11 @@
     &.wide
       width: min(760px, calc(100vw - 32px))
 
-    // as wide as what it shows, in a wide window
     &.full
+      width: min(1240px, calc(100vw - 32px))
+
+    // as wide as what it shows, in a wide window
+    &.fit
       width: calc(100vw - 32px)
 
       @media (min-width: 761px)

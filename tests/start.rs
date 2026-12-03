@@ -189,6 +189,18 @@ fn settings_or_a_database_it_cannot_use_end_the_start_naming_the_file() {
     assert_eq!(code, Some(1), "{said}");
     assert!(said.contains(&settings.display().to_string()), "{said}");
     assert!(said.contains("no_such_setting"), "{said}");
+
+    // a catalog the settings add that is not there, or is no catalog
+    std::fs::write(&settings, "catalogs: [more.yaml]\n").unwrap();
+    let catalog = settings.with_file_name("more.yaml");
+    for text in [None, Some("models: [{id: x}]\n")] {
+        if let Some(text) = text {
+            std::fs::write(&catalog, text).unwrap();
+        }
+        let (code, said) = refused(home.path(), |_| {});
+        assert_eq!(code, Some(1), "{said}");
+        assert!(said.contains(&catalog.display().to_string()), "{said}");
+    }
     std::fs::remove_file(&settings).unwrap();
 
     // a database a newer build has brought to a schema this one does not know

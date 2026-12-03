@@ -1,0 +1,886 @@
+//! The model catalog of image-desk: the models it offers, the files each of them needs in the
+//! `models/` folder of ComfyUI, and the settings they are drawn with. A catalog is YAML; this
+//! crate reads one, checks it and joins catalogs, and does nothing else: it fetches and opens
+//! nothing, so that the server and the launcher share it.
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The models of one or more catalogs, and the files they need.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Catalog {
+    /// Each file by its path inside `models/`, such as `vae/flux2-vae.safetensors`. A file
+    /// that several models need is told once.
+    #[serde(default, deserialize_with = "each_once")]
+    pub files: BTreeMap<String, File>,
+    /// The models, in the order they are offered.
+    #[serde(default)]
+    pub models: Vec<Model>,
+}
+
+/// The files of a catalog, refusing a path told twice (a map would keep the last of them).
+fn each_once<'de, D>(deserializer: D) -> Result<BTreeMap<String, File>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Files;
+
+    impl<'de> serde::de::Visitor<'de> for Files {
+        type Value = BTreeMap<String, File>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("the files by their paths")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut files = BTreeMap::new();
+            while let Some(path) = map.next_key::<String>()? {
+                if files.contains_key(&path) {
+                    return Err(serde::de::Error::custom(format!(
+                        "file `{path}` is there twice"
+                    )));
+                }
+                let file = map.next_value()?;
+                files.insert(path, file);
+            }
+            Ok(files)
+        }
+    }
+
+    deserializer.deserialize_map(Files)
+}
+
+/// A file a model needs: where it is fetched from and how it is known again.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct File {
+    /// Where the file is fetched from.
+    pub url: String,
+    /// Its SHA-256, in lowercase hex.
+    pub sha256: String,
+    /// Its size in bytes.
+    pub size: u64,
+    pub role: Role,
+}
+
+/// What a file is to the model that loads it. Each role has its own folders in `models/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// The model itself: a whole checkpoint, or the diffusion model alone.
+    Model,
+    TextEncoder,
+    Vae,
+    Lora,
+    /// A tiny autoencoder that decodes a rough picture quickly.
+    Taesd,
+}
+
+/// The kind of model, which decides how a picture is drawn with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Family {
+    Sdxl,
+    Anima,
+    Krea2,
+    MossImage,
+}
+
+/// A model the desk offers.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Model {
+    /// Names the model for good: lowercase letters, digits, `.`, `-` and `_`.
+    pub id: String,
+    pub family: Family,
+    /// What the model is called on the page.
+    pub name: String,
+    /// The files it loads, by their paths in [`Catalog::files`].
+    pub files: Vec<Use>,
+    /// How a finished picture is drawn.
+    pub recommended: Settings,
+    /// How a quick draft is drawn.
+    pub gacha: Gacha,
+}
+
+/// A file as one model loads it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Use {
+    /// The path of the file in [`Catalog::files`].
+    pub path: String,
+    /// Whether the model can be drawn with when the file is not there.
+    #[serde(default)]
+    pub optional: bool,
+    /// How strongly a LoRA is applied (1 when not told). Only a LoRA has one.
+    #[serde(default)]
+    pub strength: Option<f64>,
+}
+
+/// The settings a picture is drawn with.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub width: u32,
+    pub height: u32,
+    pub steps: u32,
+    pub cfg: f64,
+    /// The name of a ComfyUI sampler, such as `euler`.
+    pub sampler: String,
+    /// The name of a ComfyUI scheduler, such as `simple`.
+    pub scheduler: String,
+}
+
+/// How a quick draft is drawn: in YAML `{cut: 0.3}` or `{steps: 4}`, and so in JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", try_from = "GachaFields")]
+pub enum Gacha {
+    /// The first part of the recommended schedule, as a share of it (between 0 and 1), whose
+    /// denoised estimate is the draft.
+    Cut(f64),
+    /// A distilled model: a whole schedule of this few steps.
+    Steps(u32),
+}
+
+/// [`Gacha`] as it is written: one of the two.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GachaFields {
+    cut: Option<f64>,
+    steps: Option<u32>,
+}
+
+impl TryFrom<GachaFields> for Gacha {
+    type Error = &'static str;
+
+    fn try_from(fields: GachaFields) -> Result<Self, Self::Error> {
+        match (fields.cut, fields.steps) {
+            (Some(cut), None) => Ok(Self::Cut(cut)),
+            (None, Some(steps)) => Ok(Self::Steps(steps)),
+            _ => Err("the gacha is either a `cut` of the schedule or a few `steps`, one of them"),
+        }
+    }
+}
+
+/// The folders of `models/` a file of `role` lies in.
+#[must_use]
+pub const fn folders(role: Role) -> &'static [&'static str] {
+    match role {
+        Role::Model => &["checkpoints", "diffusion_models", "unet"],
+        Role::TextEncoder => &["text_encoders", "clip"],
+        Role::Vae => &["vae"],
+        Role::Lora => &["loras"],
+        Role::Taesd => &["vae_approx"],
+    }
+}
+
+/// Reads and checks the catalog in `text`. A document with nothing in it is an empty catalog.
+///
+/// # Errors
+///
+/// Tells what in `text` is not a catalog, naming the model or the file it concerns.
+pub fn parse(text: &str) -> Result<Catalog, String> {
+    let catalog = serde_norway::from_str::<Option<Catalog>>(text)
+        .map(Option::unwrap_or_default)
+        .map_err(|error| error.to_string())?;
+    catalog.check()?;
+    Ok(catalog)
+}
+
+impl Catalog {
+    /// Adds the models and the files of `other`, after those of this one.
+    ///
+    /// # Errors
+    ///
+    /// Leaves this catalog as it was when `other` has a model of an id this one has, or a file
+    /// at a path where this one has another file.
+    pub fn merge(&mut self, other: Self) -> Result<(), String> {
+        for (path, file) in &other.files {
+            if let Some(known) = self.files.get(path)
+                && (known.sha256 != file.sha256
+                    || known.size != file.size
+                    || known.role != file.role)
+            {
+                return Err(format!(
+                    "file `{path}` is another file than the one of that path before"
+                ));
+            }
+        }
+        if let Some(model) = other
+            .models
+            .iter()
+            .find(|model| self.model(&model.id).is_some())
+        {
+            return Err(format!("model `{}` is in two catalogs", model.id));
+        }
+        for (path, file) in other.files {
+            self.files.entry(path).or_insert(file);
+        }
+        self.models.extend(other.models);
+        Ok(())
+    }
+
+    /// The file at `path`, when the catalog has one there.
+    #[must_use]
+    pub fn file(&self, path: &str) -> Option<&File> {
+        self.files.get(path)
+    }
+
+    /// The model of `id`, when the catalog has one.
+    #[must_use]
+    pub fn model(&self, id: &str) -> Option<&Model> {
+        self.models.iter().find(|model| model.id == id)
+    }
+
+    /// What in the catalog cannot be drawn with or fetched, if anything.
+    fn check(&self) -> Result<(), String> {
+        for (path, file) in &self.files {
+            check_file(path, file).map_err(|error| format!("file `{path}`: {error}"))?;
+        }
+        for (at, model) in self.models.iter().enumerate() {
+            if self.models[..at].iter().any(|before| before.id == model.id) {
+                return Err(format!("model `{}` is there twice", model.id));
+            }
+            self.check_model(model)
+                .map_err(|error| format!("model `{}`: {error}", model.id))?;
+        }
+        if let Some(path) = self.files.keys().find(|path| {
+            !self
+                .models
+                .iter()
+                .any(|model| model.files.iter().any(|used| used.path == **path))
+        }) {
+            return Err(format!("file `{path}`: no model loads it"));
+        }
+        Ok(())
+    }
+
+    fn check_model(&self, model: &Model) -> Result<(), String> {
+        let id_char = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c);
+        if !model
+            .id
+            .starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            || !model.id.chars().all(id_char)
+        {
+            return Err(
+                "an id is lowercase letters, digits, `.`, `-` and `_`, from a letter or a digit"
+                    .into(),
+            );
+        }
+        if model.name.trim().is_empty() {
+            return Err("the name is empty".into());
+        }
+        let mut models = 0;
+        for (at, used) in model.files.iter().enumerate() {
+            let path = &used.path;
+            let file = self
+                .file(path)
+                .ok_or_else(|| format!("file `{path}` is not in the catalog"))?;
+            if model.files[..at].iter().any(|before| before.path == *path) {
+                return Err(format!("file `{path}` is loaded twice"));
+            }
+            if file.role == Role::Model {
+                if used.optional {
+                    return Err("its model file cannot be optional".into());
+                }
+                models += 1;
+            }
+            match used.strength {
+                Some(_) if file.role != Role::Lora => {
+                    return Err(format!("file `{path}` is no LoRA to have a strength"));
+                }
+                Some(strength) if !strength.is_finite() => {
+                    return Err(format!("file `{path}`: the strength is no number"));
+                }
+                _ => {}
+            }
+        }
+        if models != 1 {
+            return Err(format!("it loads {models} model files, not one"));
+        }
+        check_settings(&model.recommended)?;
+        match model.gacha {
+            Gacha::Cut(cut) if !(cut > 0.0 && cut < 1.0) => {
+                Err("the gacha `cut` is a share of the schedule, between 0 and 1".into())
+            }
+            Gacha::Steps(steps) if steps == 0 || steps > model.recommended.steps => Err(format!(
+                "the gacha `steps` are from 1 to the {} recommended",
+                model.recommended.steps
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// What in the description of a file at `path` does not hold, if anything.
+fn check_file(path: &str, file: &File) -> Result<(), String> {
+    let (folder, _) = path
+        .split_once('/')
+        .ok_or("the path is not in a folder of models/")?;
+    if path.contains('\\')
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err("the path is not plain folder and file names joined by `/`".into());
+    }
+    let places = folders(file.role);
+    if !places.contains(&folder) {
+        return Err(format!(
+            "a file of the role {:?} lies in {}",
+            file.role,
+            places.join(" or ")
+        ));
+    }
+    if file.sha256.len() != 64
+        || !file
+            .sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("the sha256 is not 64 lowercase hex digits".into());
+    }
+    if file.size == 0 {
+        return Err("the size is 0".into());
+    }
+    if !(file.url.starts_with("https://") || file.url.starts_with("http://")) {
+        return Err("the url is not an http or https address".into());
+    }
+    Ok(())
+}
+
+/// What in `settings` cannot draw, if anything.
+fn check_settings(settings: &Settings) -> Result<(), String> {
+    for (name, side) in [("width", settings.width), ("height", settings.height)] {
+        if side == 0 || side % 8 != 0 {
+            return Err(format!("the {name} is not a positive multiple of 8"));
+        }
+    }
+    if settings.steps == 0 {
+        return Err("the steps are 0".into());
+    }
+    if !(settings.cfg.is_finite() && settings.cfg > 0.0) {
+        return Err("the cfg is not a positive number".into());
+    }
+    for (name, value) in [
+        ("sampler", &settings.sampler),
+        ("scheduler", &settings.scheduler),
+    ] {
+        if value.trim().is_empty() {
+            return Err(format!("the {name} is empty"));
+        }
+    }
+    Ok(())
+}
+
+impl Model {
+    /// The paths of the files the model cannot be drawn without that `has` says are not there.
+    pub fn missing(&self, has: impl Fn(&str) -> bool) -> Vec<&str> {
+        self.files
+            .iter()
+            .filter(|file| !file.optional && !has(&file.path))
+            .map(|file| file.path.as_str())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SUM: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// A whole catalog of two models of made-up files.
+    fn whole() -> String {
+        format!(
+            "\
+files:
+  checkpoints/sample-xl.safetensors:
+    url: https://example.com/sample-xl.safetensors
+    sha256: {SUM}
+    size: 6938040674
+    role: model
+  diffusion_models/sample-turbo.safetensors:
+    url: https://example.com/sample-turbo.safetensors
+    sha256: {SUM}
+    size: 4182230656
+    role: model
+  text_encoders/sample-te.safetensors:
+    url: https://example.com/sample-te.safetensors
+    sha256: {SUM}
+    size: 1192135096
+    role: text_encoder
+  vae/sample-vae.safetensors:
+    url: https://example.com/sample-vae.safetensors
+    sha256: {SUM}
+    size: 253806246
+    role: vae
+  loras/Sample/sample-style.safetensors:
+    url: https://example.com/sample-style.safetensors
+    sha256: {SUM}
+    size: 469291992
+    role: lora
+models:
+  - id: sample-xl
+    family: sdxl
+    name: Sample XL
+    files:
+      - path: checkpoints/sample-xl.safetensors
+    recommended:
+      width: 1024
+      height: 1344
+      steps: 28
+      cfg: 6.0
+      sampler: euler_ancestral
+      scheduler: normal
+    gacha:
+      cut: 0.3
+  - id: sample-turbo-v1.2
+    family: moss-image
+    name: Sample Turbo v1.2
+    files:
+      - path: diffusion_models/sample-turbo.safetensors
+      - path: text_encoders/sample-te.safetensors
+      - path: vae/sample-vae.safetensors
+      - path: loras/Sample/sample-style.safetensors
+        strength: 0.7
+        optional: true
+    recommended:
+      width: 1024
+      height: 1024
+      steps: 8
+      cfg: 1
+      sampler: euler
+      scheduler: simple
+    gacha:
+      steps: 4
+"
+        )
+    }
+
+    /// `whole()` with the first `from` put as `to`.
+    fn changed(from: &str, to: &str) -> String {
+        let text = whole();
+        assert!(text.contains(from), "the catalog has no {from:?}");
+        text.replacen(from, to, 1)
+    }
+
+    /// Asserts that `text` is refused, with all of `told` in the reason.
+    fn refused(text: &str, told: &[&str]) {
+        let error = parse(text).expect_err("the catalog was taken");
+        for word in told {
+            assert!(error.contains(word), "{error:?} does not name {word:?}");
+        }
+    }
+
+    #[test]
+    fn a_whole_catalog_is_read_in_its_order() {
+        let catalog = parse(&whole()).unwrap();
+        let ids: Vec<_> = catalog.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["sample-xl", "sample-turbo-v1.2"]);
+        let turbo = &catalog.models[1];
+        assert_eq!(turbo.family, Family::MossImage);
+        assert_eq!(turbo.gacha, Gacha::Steps(4));
+        assert_eq!(catalog.models[0].gacha, Gacha::Cut(0.3));
+        assert_eq!(
+            turbo.recommended,
+            Settings {
+                width: 1024,
+                height: 1024,
+                steps: 8,
+                cfg: 1.0,
+                sampler: "euler".into(),
+                scheduler: "simple".into(),
+            }
+        );
+        assert_eq!(
+            turbo.files[3],
+            Use {
+                path: "loras/Sample/sample-style.safetensors".into(),
+                optional: true,
+                strength: Some(0.7),
+            }
+        );
+        let te = catalog.file("text_encoders/sample-te.safetensors").unwrap();
+        assert_eq!((te.role, te.size), (Role::TextEncoder, 1_192_135_096));
+    }
+
+    #[test]
+    fn an_empty_document_is_an_empty_catalog() {
+        for text in ["", "# nothing yet\n", "{}\n", "models: []\n"] {
+            assert_eq!(parse(text), Ok(Catalog::default()), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn each_family_is_known_by_its_name_and_no_other() {
+        for (name, family) in [
+            ("sdxl", Family::Sdxl),
+            ("anima", Family::Anima),
+            ("krea2", Family::Krea2),
+            ("moss-image", Family::MossImage),
+        ] {
+            let catalog = parse(&changed("family: sdxl", &format!("family: {name}"))).unwrap();
+            assert_eq!(catalog.models[0].family, family, "{name}");
+        }
+        refused(&changed("family: sdxl", "family: flux"), &["flux"]);
+        refused(&changed("family: sdxl", "family: SDXL"), &["SDXL"]);
+    }
+
+    #[test]
+    fn a_model_id_twice_is_refused_naming_it() {
+        refused(
+            &changed("id: sample-turbo-v1.2", "id: sample-xl"),
+            &["sample-xl", "twice"],
+        );
+    }
+
+    #[test]
+    fn a_file_told_twice_is_refused_naming_it() {
+        let file = format!(
+            "  vae/sample-vae.safetensors:\n    url: https://example.com/x\n    sha256: {SUM}\n    size: 1\n    role: vae\n"
+        );
+        refused(
+            &changed("files:\n", &format!("files:\n{file}")),
+            &["vae/sample-vae.safetensors", "twice"],
+        );
+    }
+
+    #[test]
+    fn an_id_of_other_than_lowercase_letters_digits_and_dots_dashes_underscores_is_refused() {
+        for id in [
+            "Sample-XL",
+            "sample xl",
+            "",
+            "-sample",
+            "sample/xl",
+            "サンプル",
+        ] {
+            refused(&changed("id: sample-xl", &format!("id: {id:?}")), &["id"]);
+        }
+    }
+
+    #[test]
+    fn a_required_item_left_out_is_refused_naming_it() {
+        for item in [
+            "    url: https://example.com/sample-te.safetensors\n",
+            "    sha256: ",
+            "    size: 1192135096\n",
+            "    role: text_encoder\n",
+            "  - id: sample-xl\n",
+            "    family: sdxl\n",
+            "    name: Sample XL\n",
+            "      width: 1024\n",
+            "      steps: 28\n",
+            "      cfg: 6.0\n",
+            "      sampler: euler_ancestral\n",
+            "      scheduler: normal\n",
+        ] {
+            let text = whole();
+            let start = text.find(item).expect(item);
+            let end = start + text[start..].find('\n').unwrap() + 1;
+            let mut cut = text.clone();
+            cut.replace_range(start..end, "");
+            // the first item of a model starts its entry in the list
+            let cut = cut.replace("models:\n    family", "models:\n  - family");
+            let name = item.trim().trim_start_matches("- ");
+            let name = &name[..name.find(':').unwrap()];
+            refused(&cut, &[&format!("missing field `{name}`")]);
+        }
+        for block in ["    recommended:\n", "    gacha:\n", "    files:\n"] {
+            let text = whole();
+            let start = text.find(block).unwrap();
+            let mut end = start + block.len();
+            while text[end..].starts_with("      ") {
+                end += text[end..].find('\n').unwrap() + 1;
+            }
+            let mut cut = text.clone();
+            cut.replace_range(start..end, "");
+            let name = block.trim().trim_end_matches(':');
+            refused(&cut, &[&format!("missing field `{name}`")]);
+        }
+    }
+
+    #[test]
+    fn an_item_it_does_not_know_is_refused_naming_it() {
+        refused(
+            &changed("    role: vae\n", "    role: vae\n    licence: free\n"),
+            &["licence"],
+        );
+        refused(
+            &changed("      cut: 0.3\n", "      cut: 0.3\n      seed: 1\n"),
+            &["seed"],
+        );
+        refused(&changed("models:\n", "version: 1\nmodels:\n"), &["version"]);
+    }
+
+    #[test]
+    fn a_sha256_of_other_than_64_lowercase_hex_digits_is_refused_naming_the_file() {
+        for sum in [
+            &SUM[1..],
+            &format!("{SUM}0"),
+            &SUM.to_uppercase(),
+            &format!("{}g", &SUM[1..]),
+            "",
+        ] {
+            let text = whole().replacen(
+                &format!("sha256: {SUM}\n    size: 253806246"),
+                &format!("sha256: {sum:?}\n    size: 253806246"),
+                1,
+            );
+            refused(&text, &["vae/sample-vae.safetensors", "sha256"]);
+        }
+    }
+
+    #[test]
+    fn a_file_of_no_size_or_of_an_address_not_on_the_web_is_refused() {
+        refused(
+            &changed("size: 253806246", "size: 0"),
+            &["vae/sample-vae.safetensors", "size"],
+        );
+        for url in [
+            "ftp://example.com/vae",
+            "example.com/vae",
+            "/srv/vae.safetensors",
+        ] {
+            refused(
+                &changed(
+                    "url: https://example.com/sample-vae.safetensors",
+                    &format!("url: {url}"),
+                ),
+                &["vae/sample-vae.safetensors", "url"],
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_outside_the_folders_of_its_role_is_refused_naming_it() {
+        for path in [
+            "loras/sample-vae.safetensors",
+            "sample-vae.safetensors",
+            "/vae/sample-vae.safetensors",
+            "vae/../sample-vae.safetensors",
+            "vae/./sample-vae.safetensors",
+            "vae//sample-vae.safetensors",
+            "vae\\sample-vae.safetensors",
+            "C:/vae/sample-vae.safetensors",
+            "vae/",
+        ] {
+            let text = whole().replace("vae/sample-vae.safetensors", path);
+            refused(&text, &[path]);
+        }
+    }
+
+    #[test]
+    fn each_role_lies_in_its_own_folders() {
+        for (role, path) in [
+            ("model", "checkpoints/a.safetensors"),
+            ("model", "diffusion_models/a.gguf"),
+            ("model", "unet/a.safetensors"),
+            ("text_encoder", "text_encoders/a.safetensors"),
+            ("text_encoder", "clip/a.safetensors"),
+            ("vae", "vae/a.safetensors"),
+            ("lora", "loras/Sub/a.safetensors"),
+            ("taesd", "vae_approx/taesdxl_decoder.safetensors"),
+        ] {
+            let text = if role == "model" {
+                whole().replace("diffusion_models/sample-turbo.safetensors", path)
+            } else {
+                whole()
+                    .replace("vae/sample-vae.safetensors", path)
+                    .replace("role: vae", &format!("role: {role}"))
+            };
+            assert!(parse(&text).is_ok(), "{role} {path}: {:?}", parse(&text));
+        }
+    }
+
+    #[test]
+    fn a_file_a_model_loads_has_to_be_in_the_catalog_and_be_loaded_once() {
+        refused(
+            &changed(
+                "      - path: vae/sample-vae.safetensors\n",
+                "      - path: vae/other-vae.safetensors\n",
+            ),
+            &["sample-turbo-v1.2", "vae/other-vae.safetensors"],
+        );
+        refused(
+            &changed(
+                "      - path: vae/sample-vae.safetensors\n",
+                "      - path: vae/sample-vae.safetensors\n      - path: vae/sample-vae.safetensors\n",
+            ),
+            &["sample-turbo-v1.2", "vae/sample-vae.safetensors", "twice"],
+        );
+    }
+
+    #[test]
+    fn a_file_no_model_loads_is_refused_naming_it() {
+        refused(
+            &changed("      - path: vae/sample-vae.safetensors\n", ""),
+            &["vae/sample-vae.safetensors", "no model"],
+        );
+    }
+
+    #[test]
+    fn a_model_loads_exactly_one_model_file_and_cannot_do_without_it() {
+        refused(
+            &changed("      - path: diffusion_models/sample-turbo.safetensors\n", "")
+                .replace(
+                    &format!("  diffusion_models/sample-turbo.safetensors:\n    url: https://example.com/sample-turbo.safetensors\n    sha256: {SUM}\n    size: 4182230656\n    role: model\n"),
+                    "",
+                ),
+            &["sample-turbo-v1.2", "model file"],
+        );
+        refused(
+            &changed(
+                "      - path: diffusion_models/sample-turbo.safetensors\n",
+                "      - path: diffusion_models/sample-turbo.safetensors\n      - path: checkpoints/sample-xl.safetensors\n",
+            ),
+            &["sample-turbo-v1.2", "model file"],
+        );
+        refused(
+            &changed(
+                "      - path: diffusion_models/sample-turbo.safetensors\n",
+                "      - path: diffusion_models/sample-turbo.safetensors\n        optional: true\n",
+            ),
+            &["sample-turbo-v1.2", "model file"],
+        );
+    }
+
+    #[test]
+    fn only_a_lora_has_a_strength_and_it_is_a_number() {
+        refused(
+            &changed(
+                "      - path: vae/sample-vae.safetensors\n",
+                "      - path: vae/sample-vae.safetensors\n        strength: 0.5\n",
+            ),
+            &[
+                "sample-turbo-v1.2",
+                "vae/sample-vae.safetensors",
+                "strength",
+            ],
+        );
+        refused(
+            &changed("strength: 0.7", "strength: .nan"),
+            &["sample-turbo-v1.2", "strength"],
+        );
+    }
+
+    #[test]
+    fn settings_that_cannot_draw_are_refused_naming_the_model() {
+        for (from, to, told) in [
+            ("width: 1024", "width: 0", "width"),
+            ("height: 1344", "height: 1340", "height"),
+            ("steps: 28", "steps: 0", "steps"),
+            ("cfg: 6.0", "cfg: 0", "cfg"),
+            ("cfg: 6.0", "cfg: -1", "cfg"),
+            ("cfg: 6.0", "cfg: .inf", "cfg"),
+            ("sampler: euler_ancestral", "sampler: ''", "sampler"),
+            ("scheduler: normal", "scheduler: ' '", "scheduler"),
+            ("name: Sample XL", "name: ''", "name"),
+        ] {
+            refused(&changed(from, to), &["sample-xl", told]);
+        }
+    }
+
+    #[test]
+    fn a_draft_is_either_a_share_of_the_schedule_or_fewer_steps() {
+        for (from, to) in [
+            ("      cut: 0.3\n", "      cut: 0\n"),
+            ("      cut: 0.3\n", "      cut: 1\n"),
+            ("      cut: 0.3\n", "      cut: 1.5\n"),
+            ("      cut: 0.3\n", "      cut: .nan\n"),
+            ("      cut: 0.3\n", "      cut: 0.3\n      steps: 4\n"),
+            ("    gacha:\n      cut: 0.3\n", "    gacha: {}\n"),
+        ] {
+            refused(&changed(from, to), &["gacha"]);
+        }
+        for steps in ["0", "9"] {
+            refused(
+                &changed("      steps: 4\n", &format!("      steps: {steps}\n")),
+                &["sample-turbo-v1.2", "gacha"],
+            );
+        }
+        assert!(parse(&changed("      steps: 4\n", "      steps: 8\n")).is_ok());
+    }
+
+    #[test]
+    fn missing_tells_the_required_files_that_are_not_there() {
+        let catalog = parse(&whole()).unwrap();
+        let turbo = &catalog.models[1];
+        assert_eq!(
+            turbo.missing(|path| path.starts_with("diffusion_models/")),
+            [
+                "text_encoders/sample-te.safetensors",
+                "vae/sample-vae.safetensors"
+            ]
+        );
+        // an optional file is never missing
+        assert!(turbo.missing(|path| !path.starts_with("loras/")).is_empty());
+        assert_eq!(
+            catalog.models[0].missing(|_| false),
+            ["checkpoints/sample-xl.safetensors"]
+        );
+    }
+
+    /// A catalog of one model, `id`, loading `vae/sample-vae.safetensors` of `sum` and a
+    /// checkpoint of its own.
+    fn other(id: &str, sum: &str) -> Catalog {
+        parse(&format!(
+            "\
+files:
+  checkpoints/{id}.safetensors:
+    url: https://example.org/{id}.safetensors
+    sha256: {SUM}
+    size: 100
+    role: model
+  vae/sample-vae.safetensors:
+    url: https://mirror.example.org/sample-vae.safetensors
+    sha256: {sum}
+    size: 253806246
+    role: vae
+models:
+  - id: {id}
+    family: sdxl
+    name: Other
+    files:
+      - path: checkpoints/{id}.safetensors
+      - path: vae/sample-vae.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 20, cfg: 5, sampler: euler, scheduler: normal}}
+    gacha: {{cut: 0.25}}
+"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_merged_catalog_offers_the_models_of_the_other_after_its_own() {
+        let mut catalog = parse(&whole()).unwrap();
+        catalog.merge(other("extra", SUM)).unwrap();
+        let ids: Vec<_> = catalog.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["sample-xl", "sample-turbo-v1.2", "extra"]);
+        assert!(catalog.file("checkpoints/extra.safetensors").is_some());
+        // the same file from elsewhere is the one already known
+        assert_eq!(
+            catalog.file("vae/sample-vae.safetensors").unwrap().url,
+            "https://example.com/sample-vae.safetensors"
+        );
+    }
+
+    #[test]
+    fn a_merge_that_would_clash_is_refused_and_changes_nothing() {
+        let before = parse(&whole()).unwrap();
+        let mut catalog = before.clone();
+        let error = catalog.merge(other("sample-xl", SUM)).unwrap_err();
+        assert!(error.contains("sample-xl"), "{error}");
+        assert_eq!(catalog, before);
+
+        let mut changed_sum = SUM.to_owned();
+        changed_sum.replace_range(..1, "f");
+        let error = catalog.merge(other("extra", &changed_sum)).unwrap_err();
+        assert!(error.contains("vae/sample-vae.safetensors"), "{error}");
+        assert_eq!(catalog, before);
+    }
+}

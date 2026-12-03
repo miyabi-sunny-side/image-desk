@@ -1,5 +1,6 @@
 <script lang="ts">
   import Header from "./lib/Header.svelte";
+  import ModelPicker from "./lib/ModelPicker.svelte";
   import { desk, loadDesk } from "./lib/desk.svelte";
 
   $effect(() => {
@@ -25,5 +26,7 @@
         再試行
       </button>
     </div>
+  {:else}
+    <ModelPicker />
   {/if}
 </main>

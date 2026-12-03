@@ -6,10 +6,14 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::Arc,
+    time::Duration,
 };
 
 use image_desk::{
+    Desk, catalog,
     cli::{self, Cli},
+    comfyui::ComfyUi,
     config, db,
     paths::{self, System},
     switches,
@@ -58,7 +62,14 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
             false,
         ),
     };
-    config::load(&config_path, named)?;
+    let config = config::load(&config_path, named)?;
+    let http = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|error| format!("the HTTP client: {error}"))?;
+    let folder = config_path.parent().unwrap_or_else(|| Path::new(""));
+    let catalog = catalog::load(&catalog::sources(&config.catalogs, folder), &http).await?;
     let state = match state {
         Some(dir) => dir,
         None => paths::state(system, |key| std::env::var_os(key))
@@ -70,8 +81,16 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
         state = %state.display(),
         video_desk = switches.video_desk,
         restricted_categories = switches.restricted_categories,
+        comfyui = %config.comfyui,
+        models = catalog.models.len(),
+        catalogs = 1 + config.catalogs.len(),
         "the desk is open"
     );
+    let desk = Desk {
+        switches,
+        catalog: Arc::new(catalog),
+        comfyui: ComfyUi::new(&config.comfyui, http),
+    };
 
     let bind_addr = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = TcpListener::bind(bind_addr)
@@ -79,7 +98,7 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
         .map_err(|error| format!("{bind_addr}: {error}"))?;
     info!(%bind_addr, "server listening");
 
-    axum::serve(listener, image_desk::app(switches))
+    axum::serve(listener, image_desk::app(desk))
         .with_graceful_shutdown(shutdown_signal())
         .await
         .map_err(|error| error.to_string())?;

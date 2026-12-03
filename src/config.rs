@@ -5,20 +5,64 @@ use std::path::Path;
 
 /// The settings of the desk. Every setting has a default, so an empty file is a whole one.
 /// Settings it does not know are refused, so that a mistyped one is not silently left out.
-#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Config {}
+pub struct Config {
+    /// The ComfyUI the desk draws with and finds the models in.
+    #[serde(default = "default_comfyui")]
+    pub comfyui: String,
+    /// More model catalogs, offered after the one built in: files (a relative path is read
+    /// from the folder of the settings file) or http(s) addresses.
+    #[serde(default)]
+    pub catalogs: Vec<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            comfyui: default_comfyui(),
+            catalogs: Vec::new(),
+        }
+    }
+}
+
+/// The ComfyUI of this machine, at the port it takes when nothing else is said.
+fn default_comfyui() -> String {
+    "http://127.0.0.1:8188".to_owned()
+}
+
+/// Whether `text` is an http or https address.
+#[must_use]
+pub fn is_web(text: &str) -> bool {
+    ["http://", "https://"]
+        .iter()
+        .any(|scheme| text.len() > scheme.len() && text.starts_with(scheme))
+}
 
 /// The settings `text` holds.
 ///
 /// # Errors
 ///
-/// Tells what in `text` is not a mapping of known settings.
+/// Tells what in `text` is not a mapping of known settings, or which setting cannot be used.
 pub fn parse(text: &str) -> Result<Config, String> {
     // a document with nothing in it is no value at all
-    serde_norway::from_str::<Option<Config>>(text)
+    let config = serde_norway::from_str::<Option<Config>>(text)
         .map(Option::unwrap_or_default)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    if !is_web(&config.comfyui) {
+        return Err(format!(
+            "comfyui: {:?} is not an http or https address",
+            config.comfyui
+        ));
+    }
+    if config
+        .catalogs
+        .iter()
+        .any(|catalog| catalog.trim().is_empty())
+    {
+        return Err("catalogs: an entry is empty".to_owned());
+    }
+    Ok(config)
 }
 
 /// The settings in the file at `path`. When it is missing, the defaults, unless the file was
@@ -46,6 +90,40 @@ mod tests {
     fn an_empty_file_or_one_of_comments_holds_the_defaults() {
         for text in ["", "\n", "# nothing set yet\n", "---\n", "{}\n"] {
             assert_eq!(parse(text), Ok(Config::default()), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn without_settings_the_desk_draws_with_the_comfyui_of_this_machine_and_its_own_catalog() {
+        let config = parse("").unwrap();
+        assert_eq!(config.comfyui, "http://127.0.0.1:8188");
+        assert!(config.catalogs.is_empty());
+    }
+
+    #[test]
+    fn the_comfyui_and_more_catalogs_are_set_by_name() {
+        let config = parse(
+            "comfyui: http://127.0.0.1:8187\ncatalogs:\n  - extra.yaml\n  - https://example.com/more.yaml\n",
+        )
+        .unwrap();
+        assert_eq!(config.comfyui, "http://127.0.0.1:8187");
+        assert_eq!(
+            config.catalogs,
+            ["extra.yaml", "https://example.com/more.yaml"]
+        );
+    }
+
+    #[test]
+    fn a_comfyui_that_is_no_web_address_or_an_empty_catalog_is_refused_by_name() {
+        for (text, name) in [
+            ("comfyui: 127.0.0.1:8188\n", "comfyui"),
+            ("comfyui: ''\n", "comfyui"),
+            ("comfyui: ftp://127.0.0.1\n", "comfyui"),
+            ("catalogs: ['']\n", "catalogs"),
+            ("catalogs: extra.yaml\n", "catalogs"),
+        ] {
+            let error = parse(text).expect_err(text);
+            assert!(error.contains(name), "{text:?}: {error}");
         }
     }
 

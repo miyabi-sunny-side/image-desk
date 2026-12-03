@@ -1,2 +1,2 @@
 allow-unwrap-in-tests = true
-doc-valid-idents = ["SQLite", ".."]
+doc-valid-idents = ["SQLite", "ComfyUI", "LoRA", ".."]

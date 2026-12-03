@@ -5,8 +5,9 @@ finishing them. It is one executable for Linux and Windows that serves its own p
 work in an SQLite database, and will drive a [ComfyUI](https://github.com/comfyanonymous/ComfyUI)
 API for the pictures.
 
-The server currently opens its database, serves the page with its header and theme settings,
-and answers a health check. Drawing pictures is not part of it yet.
+The server currently offers the models of its [catalog](#models), tells which of them the
+ComfyUI it is set to has installed, and lets the page choose one of those. Drawing pictures is
+not part of it yet.
 
 ## Install
 
@@ -39,8 +40,9 @@ Expand-Archive image-desk-windows-x86_64.zip -DestinationPath image-desk
 ./image-desk
 ```
 
-Then open <http://127.0.0.1:5020>. `GET /healthz` answers `ok`, and `GET /api/info` answers the
-version and the [switches](#environment) of the running server as JSON. Stop the server with
+Then open <http://127.0.0.1:5020>. `GET /healthz` answers `ok`, `GET /api/info` answers the
+version and the [switches](#environment) of the running server as JSON, and `GET /api/models`
+answers the [models](#models) with whether each can be drawn with. Stop the server with
 <kbd>Ctrl</kbd>+<kbd>C</kbd>. The server listens on all IPv4 interfaces of the machine.
 
 ```text
@@ -61,6 +63,18 @@ places of the user's system, unless the command line names others.
 - The settings file is YAML. Every setting has a default, so a missing file at the default place,
   an empty file or one with only comments is valid. A file named with `--config` must exist.
   Settings the server does not know stop the start with the file and the setting named.
+
+  | Setting | Default | Meaning |
+  | --- | --- | --- |
+  | `comfyui` | `http://127.0.0.1:8188` | The ComfyUI API the server draws with and asks for its model files. |
+  | `catalogs` | none | More model catalogs, offered after the built-in one: file paths (relative to the folder of the settings file) or `http://` and `https://` addresses. |
+
+  ```yaml
+  comfyui: http://127.0.0.1:8188
+  catalogs:
+    - my-models.yaml
+  ```
+
 - The state directory holds the database `image-desk.sqlite3` (SQLite in WAL mode) and, in later
   versions, the pictures. It is made on the first start. A database written by a newer version
   of image-desk is refused instead of being changed.
@@ -76,6 +90,30 @@ places of the user's system, unless the command line names others.
 
 The two switches take `on`, `true` or `1`, and `off`, `false` or `0`. Any other value, an empty
 one included, stops the start with the variable named.
+
+## Models
+
+The models the server offers come from catalogs. [`catalog.yaml`](catalog.yaml) is built into the
+executable, and the `catalogs` setting adds more of the same form, read once at start. A catalog
+that cannot be read or is not valid stops the start with its file or address named.
+
+A catalog lists the files the models need under `files:`, each by its path inside the `models/`
+folder of ComfyUI, with the address it is downloaded from, its SHA-256, its size and its role
+(`model`, `text_encoder`, `vae`, `lora` or `taesd`). Each entry of `models:` names a family
+(`sdxl`, `anima`, `krea2` or `moss-image`), the files it loads (`optional: true` for one it can do
+without, `strength` for a LoRA), the recommended settings of a finished picture, and how a quick
+draft is drawn: `cut`, the share of the recommended steps a draft runs, or `steps` for a
+distilled model. The comments at the top of `catalog.yaml` describe the form in full. Two
+catalogs that list the same model id, or different files at the same path, stop the start.
+
+A model can be chosen when ComfyUI lists every file it cannot do without. The server asks the
+loader nodes of ComfyUI for the files of their folders (`GET /object_info/{node}`), so it
+compares the names of the files, not their contents. Models whose files are missing stay in the
+list but cannot be chosen, and the page lists the missing files. The built-in catalog carries no
+model that its distributor presents as adult or uncensored.
+
+The [`image-desk-catalog`](crates/catalog) crate reads and checks catalogs. It has no network or
+file access, so other programs can share it.
 
 ## Build from source
 
@@ -130,9 +168,11 @@ archives with their `.sha256` files on a GitHub Release.
 ├── .github/workflows/  # Release builds for Linux and Windows
 ├── bin/                # bin/verify, and the download of the browser for the page tests
 ├── client/             # The page: Svelte 5, Vite, jsdom tests and the npm lockfile
+├── crates/catalog/     # The model catalog: its types, reading and checking
 ├── src/                # The server: HTTP routes, command line, places, settings, database
 ├── tests/              # Integration tests against the real executable
 ├── Cargo.toml          # The server package and the Cargo workspace
+├── catalog.yaml        # The built-in model catalog
 └── DESIGN.md           # The design rules of the page
 ```
 

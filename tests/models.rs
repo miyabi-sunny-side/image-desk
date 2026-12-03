@@ -1,0 +1,169 @@
+//! The models the binary offers (`GET /api/models`): those of the built-in catalog and of the
+//! catalogs its settings add, each told whether the ComfyUI it is set to has the files it
+//! cannot be drawn without.
+use image_desk::catalog::BUILT_IN;
+use serde_json::Value;
+use std::path::Path;
+
+use server::Server;
+
+#[path = "support/comfyui.rs"]
+mod comfyui;
+#[path = "support/server.rs"]
+mod server;
+
+const SUM: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// A catalog of one made-up model, `id`, that loads the checkpoint `{id}.safetensors`.
+fn catalog(id: &str) -> String {
+    format!(
+        "\
+files:
+  checkpoints/{id}.safetensors:
+    url: https://example.com/{id}.safetensors
+    sha256: {SUM}
+    size: 100
+    role: model
+models:
+  - id: {id}
+    family: sdxl
+    name: Extra {id}
+    files:
+      - path: checkpoints/{id}.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 20, cfg: 5, sampler: euler, scheduler: normal}}
+    gacha: {{cut: 0.3}}
+"
+    )
+}
+
+/// The ids of the models of the built-in catalog, in their order.
+fn built_in() -> Vec<String> {
+    image_desk_catalog::parse(BUILT_IN)
+        .expect("the built-in catalog is whole")
+        .models
+        .into_iter()
+        .map(|model| model.id)
+        .collect()
+}
+
+/// The binary at home in `home`, with `settings` in its settings file.
+fn start(home: &Path, settings: &str) -> Server {
+    let folder = home.join("settings");
+    std::fs::create_dir_all(&folder).expect("the settings folder can be made");
+    let file = folder.join("config.yaml");
+    std::fs::write(&file, settings).expect("the settings can be written");
+    Server::start(home, |command| {
+        command.arg("--config").arg(&file);
+    })
+}
+
+async fn models(server: &Server) -> Value {
+    let answer = reqwest::get(server.url("/api/models"))
+        .await
+        .expect("the server answers");
+    assert_eq!(answer.status(), 200, "the models are not told");
+    answer.json().await.expect("the models are JSON")
+}
+
+/// The model of `id` in the answer.
+fn model<'a>(answer: &'a Value, id: &str) -> &'a Value {
+    answer["models"]
+        .as_array()
+        .expect("the answer lists models")
+        .iter()
+        .find(|model| model["id"] == id)
+        .unwrap_or_else(|| panic!("no model {id}: {answer}"))
+}
+
+// the stand-in answers while the test waits for the binary to start
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_catalogs_of_the_settings_are_offered_and_only_what_comfyui_has_can_be_drawn_with() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("settings")).unwrap();
+    std::fs::write(
+        home.path().join("settings/extra.yaml"),
+        catalog("extra-file"),
+    )
+    .unwrap();
+    let comfyui = comfyui::start(
+        &[
+            (
+                "UNETLoader",
+                "unet_name",
+                &["anima-turbo-v1.2.safetensors", "unrelated.safetensors"],
+            ),
+            ("CLIPLoader", "clip_name", &["qwen_3_06b_base.safetensors"]),
+            (
+                "VAELoader",
+                "vae_name",
+                &["qwen_image_vae.safetensors", "pixel_space"],
+            ),
+            (
+                "CheckpointLoaderSimple",
+                "ckpt_name",
+                &["extra-file.safetensors"],
+            ),
+        ],
+        &[("/catalogs/extra.yaml", catalog("extra-web"))],
+    )
+    .await;
+    let server = start(
+        home.path(),
+        &format!(
+            "comfyui: {comfyui}/\ncatalogs:\n  - extra.yaml\n  - {comfyui}/catalogs/extra.yaml\n"
+        ),
+    );
+
+    let answer = models(&server).await;
+    assert_eq!(answer["comfyui_error"], Value::Null, "{answer}");
+    let ids: Vec<_> = answer["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| model["id"].as_str().unwrap().to_owned())
+        .collect();
+    let mut expected = built_in();
+    expected.extend(["extra-file".to_owned(), "extra-web".to_owned()]);
+    assert_eq!(ids, expected);
+
+    let available: Vec<_> = answer["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|model| model["available"] == true)
+        .map(|model| model["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(available, ["anima-turbo-v1.2", "extra-file"], "{answer}");
+    let turbo = model(&answer, "anima-turbo-v1.2");
+    assert_eq!(turbo["missing"], serde_json::json!([]));
+    assert_eq!(turbo["gacha"], serde_json::json!({"steps": 5}));
+    assert_eq!(
+        model(&answer, "anima-aesthetic-v1.1")["missing"],
+        serde_json::json!(["diffusion_models/anima-aesthetic-v1.1.safetensors"])
+    );
+    assert_eq!(
+        model(&answer, "extra-web")["missing"],
+        serde_json::json!(["checkpoints/extra-web.safetensors"])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_an_answer_from_comfyui_every_model_is_offered_and_none_can_be_drawn_with() {
+    let home = tempfile::tempdir().unwrap();
+    // a port nothing listens on any more
+    let closed = server::free_port();
+    let server = start(
+        home.path(),
+        &format!("comfyui: http://127.0.0.1:{closed}\n"),
+    );
+
+    let answer = models(&server).await;
+    let error = answer["comfyui_error"].as_str().unwrap_or_default();
+    assert!(error.contains(&closed.to_string()), "{answer}");
+    let models = answer["models"].as_array().unwrap();
+    assert_eq!(models.len(), built_in().len());
+    assert!(
+        models.iter().all(|model| model["available"] == false),
+        "{answer}"
+    );
+}

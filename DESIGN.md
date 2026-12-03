@@ -69,6 +69,12 @@ components:
     padding: 8px
   button-hover:
     backgroundColor: "{colors.hover-1}"
+  select:
+    backgroundColor: "{colors.surface-raised}"
+    textColor: "{colors.on-surface}"
+    typography: "{typography.body}"
+    rounded: "{rounded.sm}"
+    padding: 8px
   icon-button:
     backgroundColor: "{colors.surface-raised}"
     textColor: "{colors.on-surface}"
@@ -212,6 +218,9 @@ Escでも閉じ、フォーカスをメニューボタンへ戻す。開閉は `
 
 - 通常ボタンはsurface-raised、1px枠、6px角丸、上下8px・左右14pxの余白とする。
   ホバーはhover-1、無効時は不透明度50%でポインターを付けない。
+- 選択欄はネイティブの `select` とし、列の全幅・高さ44px以上・16pxの文字で、
+  ボタンと同じ面・枠・角丸を使う。分類は `optgroup` で示す。
+  選べない項目は消さずに無効にし、理由を短い語で項目名に添える。
 - 静かなアイコンボタンは透明背景の36px四方とする。
 - モーダルは中央配置、12px角丸、16px余白とscrimを使う。
   閉じるボタン・Esc・scrimで閉じ、内容は内部でスクロールできる最大80dvhとする。

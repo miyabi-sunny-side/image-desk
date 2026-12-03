@@ -1,0 +1,120 @@
+import { fetchModels, type Model } from "./api";
+
+export const MODEL_STORAGE_KEY = "image-desk:model";
+
+export type ModelsState = "loading" | "error" | "ready";
+
+/** The models of one family, in the order the catalogs offer them. */
+export interface Group {
+  family: string;
+  label: string;
+  models: Model[];
+}
+
+/** The families in the order they are offered, with the names their makers use. */
+const FAMILIES: [string, string][] = [
+  ["sdxl", "SDXL"],
+  ["anima", "Anima"],
+  ["krea2", "Krea 2"],
+  ["moss-image", "MOSS-Image"],
+];
+
+/** `wanted` while it can be drawn with, else the first model that can be; null if none can. */
+export function pick(list: Model[], wanted: string | null): string | null {
+  const usable = list.filter((model) => model.available);
+  return (
+    usable.find((model) => model.id === wanted)?.id ?? usable[0]?.id ?? null
+  );
+}
+
+/** The models under their families: the known ones first, in their order. */
+export function groups(list: Model[]): Group[] {
+  const known = FAMILIES.map(([family]) => family);
+  const families = [
+    ...known,
+    ...list
+      .map((model) => model.family)
+      .filter(
+        (family, at, all) =>
+          !known.includes(family) && all.indexOf(family) === at,
+      ),
+  ];
+  return families
+    .map((family) => ({
+      family,
+      label: FAMILIES.find(([name]) => name === family)?.[1] ?? family,
+      models: list.filter((model) => model.family === family),
+    }))
+    .filter((group) => group.models.length > 0);
+}
+
+const current = $state<{
+  state: ModelsState;
+  list: Model[];
+  comfyuiError: string | null;
+  chosen: string | null;
+}>({ state: "loading", list: [], comfyuiError: null, chosen: null });
+
+/** The models the desk offers and the one chosen to draw with. */
+export const models = {
+  get state(): ModelsState {
+    return current.state;
+  },
+  get list(): Model[] {
+    return current.list;
+  },
+  /** Why ComfyUI could not tell which files it has, when it could not. */
+  get comfyuiError(): string | null {
+    return current.comfyuiError;
+  },
+  /** The model to draw with, or null when none can be drawn with. */
+  get chosen(): string | null {
+    return current.chosen;
+  },
+};
+
+function kept(): string | null {
+  try {
+    return window.localStorage.getItem(MODEL_STORAGE_KEY);
+  } catch {
+    // Storage can be unavailable (private mode).
+    return null;
+  }
+}
+
+let controller: AbortController | undefined;
+
+/** Asks the server for its models; a request still under way is given up for this one. */
+export async function loadModels(): Promise<void> {
+  controller?.abort();
+  const mine = new AbortController();
+  controller = mine;
+  current.state = "loading";
+  try {
+    const answer = await fetchModels(mine.signal);
+    current.list = answer.models;
+    current.comfyuiError = answer.comfyui_error;
+    current.chosen = pick(answer.models, current.chosen ?? kept());
+    current.state = "ready";
+  } catch {
+    if (mine.signal.aborted) {
+      return;
+    }
+    current.list = [];
+    current.comfyuiError = null;
+    current.state = "error";
+  }
+}
+
+/** Chooses the model of `id` to draw with, if it can be, and keeps the choice. */
+export function chooseModel(id: string): void {
+  current.chosen = pick(current.list, id);
+  if (current.chosen !== id) {
+    return;
+  }
+  try {
+    window.localStorage.setItem(MODEL_STORAGE_KEY, id);
+  } catch {
+    // Keeping it is best-effort; the choice holds for this visit.
+  }
+}

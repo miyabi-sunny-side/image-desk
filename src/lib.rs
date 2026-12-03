@@ -1,6 +1,9 @@
+pub mod catalog;
 pub mod cli;
+pub mod comfyui;
 pub mod config;
 pub mod db;
+pub mod models;
 pub mod paths;
 pub mod switches;
 
@@ -11,12 +14,25 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use image_desk_catalog::Catalog;
 use serde::Serialize;
+use std::sync::Arc;
 use tower_http::trace::TraceLayer;
 
+use comfyui::ComfyUi;
 use switches::Switches;
 
 static UI: include_dir::Dir<'_> = include_dir::include_dir!("$CARGO_MANIFEST_DIR/client/dist");
+
+/// What the routes of the desk share.
+#[derive(Debug, Clone)]
+pub struct Desk {
+    pub switches: Switches,
+    /// The models offered: the built-in catalog and those the settings add.
+    pub catalog: Arc<Catalog>,
+    /// The ComfyUI the models are drawn with.
+    pub comfyui: ComfyUi,
+}
 
 /// What the page is told of the desk that answers.
 #[derive(Serialize)]
@@ -26,9 +42,10 @@ struct Info {
     switches: Switches,
 }
 
-pub fn app(switches: Switches) -> Router {
+pub fn app(desk: Desk) -> Router {
     let api = Router::new()
         .route("/info", get(info))
+        .route("/models", get(models))
         .fallback(api_not_found);
 
     Router::new()
@@ -38,7 +55,7 @@ pub fn app(switches: Switches) -> Router {
         .nest("/api", api)
         .fallback_service(get(ui))
         .layer(TraceLayer::new_for_http())
-        .with_state(switches)
+        .with_state(desk)
 }
 
 async fn ui(uri: Uri) -> Response {
@@ -60,15 +77,44 @@ async fn healthz() -> &'static str {
     "ok\n"
 }
 
-async fn info(State(switches): State<Switches>) -> Json<Info> {
+async fn info(State(desk): State<Desk>) -> Json<Info> {
     Json(Info {
         version: env!("CARGO_PKG_VERSION"),
-        switches,
+        switches: desk.switches,
     })
+}
+
+/// The models of the catalogs, each told whether ComfyUI has the files it cannot do without.
+async fn models(State(desk): State<Desk>) -> Response {
+    let installed = desk
+        .comfyui
+        .installed(desk.catalog.files.keys().map(String::as_str))
+        .await;
+    if let Err(error) = &installed {
+        tracing::warn!(%error, "ComfyUI did not tell its model files");
+    }
+    Json(models::answer(&desk.catalog, &installed)).into_response()
 }
 
 async fn api_not_found() -> impl IntoResponse {
     (StatusCode::NOT_FOUND, "API route not found\n")
+}
+
+/// `error` with the errors that caused it, outermost first.
+pub(crate) fn whole(error: &dyn std::error::Error) -> String {
+    let mut told = error.to_string();
+    let mut last = told.clone();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        let said = error.to_string();
+        // some layers repeat what the one they wrap says
+        if said != last {
+            told = format!("{told}: {said}");
+        }
+        last = said;
+        cause = error.source();
+    }
+    told
 }
 
 #[cfg(test)]
@@ -79,10 +125,19 @@ mod tests {
     };
     use tower::ServiceExt;
 
-    use super::{Switches, app};
+    use super::{ComfyUi, Desk, Switches, app};
+
+    /// The desk of `switches`, offering no models.
+    fn desk(switches: Switches) -> Desk {
+        Desk {
+            switches,
+            catalog: std::sync::Arc::default(),
+            comfyui: ComfyUi::new("http://127.0.0.1:8188", reqwest::Client::new()),
+        }
+    }
 
     async fn get(uri: &str) -> axum::response::Response {
-        app(Switches::default())
+        app(desk(Switches::default()))
             .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
             .await
             .unwrap()
@@ -123,7 +178,7 @@ mod tests {
 
     #[tokio::test]
     async fn ui_rejects_mutating_requests() {
-        let response = app(Switches::default())
+        let response = app(desk(Switches::default()))
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -134,6 +189,45 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    /// An error said as `.0`, caused by `.1`.
+    #[derive(Debug)]
+    struct Said(&'static str, Option<Box<Said>>);
+
+    impl std::fmt::Display for Said {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for Said {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.1.as_deref().map(|cause| cause as _)
+        }
+    }
+
+    #[test]
+    fn an_error_is_told_with_its_causes_once_each() {
+        let said = |text, cause| Said(text, cause).into();
+        let error = Said(
+            "error sending request",
+            Some(said(
+                "client error (Connect)",
+                Some(said(
+                    "tcp connect error",
+                    Some(said(
+                        "tcp connect error",
+                        Some(said("Connection refused", None)),
+                    )),
+                )),
+            )),
+        );
+        assert_eq!(
+            super::whole(&error),
+            "error sending request: client error (Connect): tcp connect error: Connection refused"
+        );
+        assert_eq!(super::whole(&Said("alone", None)), "alone");
     }
 
     #[tokio::test]
@@ -169,7 +263,7 @@ mod tests {
                 r#""video_desk":false,"restricted_categories":true"#,
             ),
         ] {
-            let response = app(switches)
+            let response = app(desk(switches))
                 .oneshot(
                     Request::builder()
                         .uri("/api/info")

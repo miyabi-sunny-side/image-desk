@@ -9,11 +9,16 @@ license.workspace = true
 # crates/<name>, is listed in `members`, takes the metadata and lints below with
 # `<key>.workspace = true`, and is tested and linted with it (`--workspace`, bin/verify).
 [workspace]
+members = ["crates/*"]
 
 [workspace.package]
 edition = "2024"
 rust-version = "1.96"
 license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_norway = "0.9.42"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
@@ -23,19 +28,20 @@ missing_assert_message = "warn"
 
 [dependencies]
 axum = "0.8.9"
+image-desk-catalog = { path = "crates/catalog" }
 include_dir = "0.7.4"
 mime_guess = "2.0.5"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_norway = "0.9.42"
+serde.workspace = true
+serde_json = "1.0.151"
+serde_norway.workspace = true
 tokio = { version = "1.53.1", features = ["macros", "net", "rt-multi-thread", "signal"] }
 tower-http = { version = "0.7.0", features = ["trace"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 
 [dev-dependencies]
-reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
-serde_json = "1.0.151"
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["time"] }
 tower = { version = "0.5.3", features = ["util"] }

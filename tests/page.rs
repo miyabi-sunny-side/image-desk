@@ -15,6 +15,8 @@ use server::Server;
 
 #[path = "support/browser.rs"]
 mod browser;
+#[path = "support/comfyui.rs"]
+mod comfyui;
 #[path = "support/server.rs"]
 mod server;
 
@@ -31,7 +33,7 @@ macro_rules! test {
 /// The tests, in the order they run.
 const TESTS: &[Test] = &[
     test!(
-        "the header spans four windows in the dark and the light, and the page stays within them",
+        "the header and the model list span four windows in the dark and the light, and the page stays within them",
         header_in_the_windows
     ),
     test!(
@@ -46,12 +48,13 @@ const KINARI: &str = "rgb(250, 246, 239)";
 
 // ---- the tests ----
 
-/// Opens the page and waits until the server has told it what it is.
+/// Opens the page and waits until the server has told it what it is and which models it has.
 async fn open(page: &Page, server: &Server) {
     page.open(&server.url("/")).await;
     page.until(
-        "the desk answers the page",
-        "return document.querySelector('main')?.dataset.state === 'ready';",
+        "the desk answers the page with its models",
+        "return document.querySelector('main')?.dataset.state === 'ready' \
+            && document.querySelector('section.models')?.dataset.state === 'ready';",
         Value::Null,
     )
     .await;
@@ -63,6 +66,8 @@ const box = (selector) => document.querySelector(selector).getBoundingClientRect
 const header = box('header');
 const title = box('header .title');
 const menu = box('header .icon-btn');
+const column = box('main');
+const picker = box('main select');
 return {
   pageWidth: document.documentElement.scrollWidth,
   header: [header.top, header.width, header.height],
@@ -70,6 +75,7 @@ return {
   menu: [innerWidth - menu.right, menu.width, menu.height],
   controls: document.querySelectorAll('header a, header button').length,
   background: getComputedStyle(document.body).backgroundColor,
+  picker: [picker.left - column.left, column.right - picker.right, picker.height],
 };";
 
 async fn header_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
@@ -104,6 +110,20 @@ async fn header_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
             assert_eq!(
                 at["background"], background,
                 "{look}: the background is not the theme's: {at}"
+            );
+            let picker: Vec<f64> = at["picker"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| n.as_f64().unwrap())
+                .collect();
+            assert!(
+                (picker[0] - 12.0).abs() <= 1.0 && (picker[1] - 12.0).abs() <= 1.0,
+                "{look}: the model list does not span the column within its 12px sides: {at}"
+            );
+            assert!(
+                picker[2] >= 44.0,
+                "{look}: the model list is lower than 44px: {at}"
             );
         }
     }
@@ -285,7 +305,28 @@ async fn main() -> std::process::ExitCode {
     }
     let began = Instant::now();
     let home = tempfile::tempdir().unwrap();
-    let server = Arc::new(Server::start(home.path(), |_| {}));
+    // a ComfyUI that has the files of the Anima models of the built-in catalog and no others
+    let comfyui = comfyui::start(
+        &[
+            (
+                "UNETLoader",
+                "unet_name",
+                &[
+                    "anima-turbo-v1.2.safetensors",
+                    "anima-aesthetic-v1.1.safetensors",
+                ],
+            ),
+            ("CLIPLoader", "clip_name", &["qwen_3_06b_base.safetensors"]),
+            ("VAELoader", "vae_name", &["qwen_image_vae.safetensors"]),
+        ],
+        &[],
+    )
+    .await;
+    let settings = home.path().join("settings.yaml");
+    std::fs::write(&settings, format!("comfyui: {comfyui}\n")).unwrap();
+    let server = Arc::new(Server::start(home.path(), |command| {
+        command.arg("--config").arg(&settings);
+    }));
     let page = Arc::new(Page::start().await);
     let mut failed = Vec::new();
     for (title, test) in &tests {

@@ -15,6 +15,39 @@ const INFO = {
   restricted_categories: false,
 };
 
+const MODELS = {
+  comfyui_error: null,
+  models: [
+    {
+      id: "sample-turbo",
+      family: "anima",
+      name: "Sample Turbo",
+      available: true,
+      missing: [],
+      recommended: {
+        width: 1024,
+        height: 1024,
+        steps: 10,
+        cfg: 1,
+        sampler: "euler",
+        scheduler: "simple",
+      },
+      gacha: { steps: 5 },
+    },
+  ],
+};
+
+/** The server: the desk's info answers as `info` has it, its models always. */
+function server(info: () => Response) {
+  return vi.fn<typeof fetch>((input) =>
+    Promise.resolve(
+      String(input) === "/api/models"
+        ? new Response(JSON.stringify(MODELS))
+        : info(),
+    ),
+  );
+}
+
 function main(): HTMLElement {
   return screen.getByRole("main");
 }
@@ -25,12 +58,10 @@ describe("App", () => {
     vi.unstubAllGlobals();
   });
 
-  it("keeps the header to the name and the menu, and opens once the desk answers", async () => {
+  it("keeps the header to the name and the menu, and opens on the models once the desk answers", async () => {
     vi.stubGlobal(
       "fetch",
-      vi
-        .fn<typeof fetch>()
-        .mockResolvedValue(new Response(JSON.stringify(INFO))),
+      server(() => new Response(JSON.stringify(INFO))),
     );
 
     render(App);
@@ -44,14 +75,18 @@ describe("App", () => {
     expect(screen.getByText("読み込み中…")).toBeTruthy();
 
     await waitFor(() => expect(main().dataset.state).toBe("ready"));
-    expect(main().textContent?.trim()).toBe("");
+    const picker = await screen.findByRole("combobox", { name: "モデル" });
+    expect((picker as HTMLSelectElement).value).toBe("sample-turbo");
   });
 
   it("tells a desk that does not answer and asks it again on retry", async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(new Response("", { status: 502 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify(INFO)));
+    const answers = [
+      new Response("", { status: 502 }),
+      new Response(JSON.stringify(INFO)),
+    ];
+    const fetchMock = server(
+      () => answers.shift() ?? new Response("", { status: 500 }),
+    );
     vi.stubGlobal("fetch", fetchMock);
 
     render(App);
@@ -61,7 +96,9 @@ describe("App", () => {
 
     await fireEvent.click(screen.getByRole("button", { name: "再試行" }));
     await waitFor(() => expect(main().dataset.state).toBe("ready"));
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(
+      fetchMock.mock.calls.filter(([url]) => url === "/api/info"),
+    ).toHaveLength(2);
     expect(screen.queryByText("読み込みに失敗しました")).toBeNull();
   });
 });

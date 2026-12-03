@@ -1,0 +1,17 @@
+[package]
+name = "image-desk-catalog"
+version = "0.1.0"
+description = "The model catalog of image-desk: its types, reading and checking"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# Plain data only: the server and the launcher both read catalogs with it, so it holds no
+# HTTP, no async runtime and no file access.
+[dependencies]
+serde.workspace = true
+serde_norway.workspace = true
+
+[lints]
+workspace = true

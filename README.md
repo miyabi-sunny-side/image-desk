@@ -230,11 +230,17 @@ kanji that follows another is also found with its first kana voiced (rendaku), a
 ### Restricted categories
 
 While `IMAGE_DESK_RESTRICTED_CATEGORIES` is off, searches, lists, the category tree and entries
-show a tag only when Danbooru's tag groups place it outside the restricted groups `tags.yaml`
-names, or when its type tells what it is: a character, a work, an artist or a tag about the
-picture file. A general tag that no group holds is not shown either, since nothing tells what it
-is. With the sources pinned now, 144,826 of the 171,768 tags are shown. While it is on, every tag
-is shown.
+leave out every tag of the restricted groups that `tags.yaml` names among Danbooru's tag groups.
+They show a tag that another group holds, and one whose type tells what it is: a character, a
+work, an artist, a tag about the picture file, or the user's own.
+
+A general tag that no group holds is judged by its slot in the taxonomy. Of the general tags of
+that slot that a group holds, if fewer than `restricted_share` (5% in `tags.yaml`) are
+restricted, it is shown; otherwise it is left out. A slot where fewer than 20 tags are held by a
+group, and the taxonomy's slot for the tags it could not place (`other:unclassified`), leave
+their tags out. As these tags are judged by their slot alone, a few restricted ones may be shown
+all the same; lower the share, or add groups to `restricted`, to show fewer. With the sources
+pinned now, 152,648 of the 171,768 tags are shown. While the switch is on, every tag is shown.
 
 ### Overrides
 

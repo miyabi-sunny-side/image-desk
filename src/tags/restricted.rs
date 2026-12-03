@@ -3,10 +3,15 @@
 //! list and tree of the desk reads it through.
 //!
 //! A tag is restricted when a restricted group of Danbooru's tag groups (named in `tags.yaml`)
-//! holds it. Danbooru's other groups place a tag outside them. A tag no group holds cannot be
-//! told apart, so it is shown only when its type says what it is: the name of a work, a
-//! character or an artist, or a tag about the picture file.
+//! holds it, and is then hidden. Danbooru's other groups place a tag outside them. A tag no
+//! group holds is shown when its type says what it is (the name of a work, a character or an
+//! artist, a tag about the picture file, or the user's own), and a general one when the slot of
+//! the taxonomy it is in holds few restricted tags: among the general tags of its slot that a
+//! group holds, fewer than the share `tags.yaml` sets (`restricted_share`) are restricted.
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+use super::sources::UNCLASSIFIED;
 
 /// Danbooru's type of a tag, or the user's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -29,12 +34,58 @@ pub struct Facts {
     /// Another group holds it.
     pub grouped: bool,
     pub kind: Kind,
+    /// Its slot shows the general tags no group holds: see [`clear`].
+    pub clear: bool,
 }
 
 /// Whether the tag of `facts` is kept out of sight while the restricted categories are off.
 #[must_use]
 pub fn hidden(facts: Facts) -> bool {
-    facts.restricted || (!facts.grouped && facts.kind == Kind::General)
+    facts.restricted || (!facts.grouped && facts.kind == Kind::General && !facts.clear)
+}
+
+/// How few general tags a group holds of a slot tell too little of it: below this, one tag
+/// moves the share of the slot by more than five points.
+pub const FEWEST: u32 = 20;
+
+/// The general tags of a slot that the groups hold, and how many of them are restricted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Share {
+    pub grouped: u32,
+    pub restricted: u32,
+}
+
+/// How many general tags each slot has that the groups hold, and how many of them are
+/// restricted, of `tags` (each its slot, and its facts but [`Facts::clear`]).
+#[must_use]
+pub fn shares<'a>(tags: impl IntoIterator<Item = (&'a str, Facts)>) -> HashMap<String, Share> {
+    let mut shares: HashMap<String, Share> = HashMap::new();
+    for (slot, facts) in tags {
+        if facts.kind != Kind::General || !(facts.restricted || facts.grouped) {
+            continue;
+        }
+        let share = shares.entry(slot.to_owned()).or_default();
+        share.grouped += 1;
+        share.restricted += u32::from(facts.restricted);
+    }
+    shares
+}
+
+/// Whether the general tags of `slot` that no group holds are shown: the slot has a share of
+/// `shares`, enough of its tags are held by a group ([`FEWEST`]), and fewer than `limit` of
+/// those are restricted. The taxonomy's slot for a tag it could not place is no slot.
+#[must_use]
+pub fn clear<S: std::hash::BuildHasher>(
+    slot: &str,
+    shares: &HashMap<String, Share, S>,
+    limit: f64,
+) -> bool {
+    if slot == UNCLASSIFIED {
+        return false;
+    }
+    shares.get(slot).is_some_and(|share| {
+        share.grouped >= FEWEST && f64::from(share.restricted) < limit * f64::from(share.grouped)
+    })
 }
 
 /// The views of the attached dictionary (`dict`) that all reads go through: `dict_tags` and
@@ -60,6 +111,14 @@ mod tests {
             restricted,
             grouped,
             kind,
+            clear: false,
+        }
+    }
+
+    fn clear_slot(facts: Facts) -> Facts {
+        Facts {
+            clear: true,
+            ..facts
         }
     }
 
@@ -77,6 +136,10 @@ mod tests {
                     hidden(facts(true, grouped, kind)),
                     "{kind:?}, grouped: {grouped}"
                 );
+                assert!(
+                    hidden(clear_slot(facts(true, grouped, kind))),
+                    "{kind:?}, grouped: {grouped}, of a clear slot"
+                );
             }
         }
     }
@@ -84,10 +147,97 @@ mod tests {
     #[test]
     fn a_general_tag_is_shown_once_another_group_places_it() {
         assert!(!hidden(facts(false, true, Kind::General)));
+    }
+
+    #[test]
+    fn a_general_tag_no_group_holds_is_shown_as_its_slot_says() {
+        assert!(!hidden(clear_slot(facts(false, false, Kind::General))));
         assert!(
             hidden(facts(false, false, Kind::General)),
-            "no group holds it"
+            "its slot holds many restricted tags"
         );
+    }
+
+    /// `restricted` restricted general tags of `slot` and `others` other general tags a group
+    /// holds.
+    fn slot(slot: &str, restricted: u32, others: u32) -> Vec<(String, Facts)> {
+        let general = |restricted| {
+            (
+                slot.to_owned(),
+                facts(restricted, !restricted, Kind::General),
+            )
+        };
+        (0..restricted)
+            .map(|_| general(true))
+            .chain((0..others).map(|_| general(false)))
+            .collect()
+    }
+
+    fn shares_of(tags: &[(String, Facts)]) -> HashMap<String, Share> {
+        shares(tags.iter().map(|(slot, facts)| (slot.as_str(), *facts)))
+    }
+
+    #[test]
+    fn a_share_counts_the_general_tags_of_its_slot_a_group_holds() {
+        let mut tags = slot("scenery:setting", 1, 30);
+        tags.extend(slot("pose:posture", 6, 14));
+        // no group holds them, or they are no general tags
+        tags.push(("scenery:setting".into(), facts(false, false, Kind::General)));
+        tags.push((
+            "scenery:setting".into(),
+            facts(true, false, Kind::Character),
+        ));
+        tags.push(("scenery:setting".into(), facts(false, true, Kind::Meta)));
+        let shares = shares_of(&tags);
+        assert_eq!(
+            shares["scenery:setting"],
+            Share {
+                grouped: 31,
+                restricted: 1
+            }
+        );
+        assert_eq!(
+            shares["pose:posture"],
+            Share {
+                grouped: 20,
+                restricted: 6
+            }
+        );
+        assert_eq!(shares.len(), 2);
+    }
+
+    #[test]
+    fn a_slot_is_clear_below_the_share_set() {
+        let mut tags = slot("scenery:setting", 1, 39);
+        tags.extend(slot("pose:posture", 2, 18));
+        tags.extend(slot("pose:gesture", 3, 17));
+        let shares = shares_of(&tags);
+        assert!(clear("scenery:setting", &shares, 0.05), "2.5%");
+        assert!(!clear("pose:posture", &shares, 0.05), "10%");
+        assert!(clear("pose:posture", &shares, 0.2), "10%");
+        assert!(
+            !clear("pose:gesture", &shares, 0.15),
+            "15% is not below 15%"
+        );
+    }
+
+    #[test]
+    fn a_slot_of_too_few_tags_a_group_holds_is_not_clear() {
+        let mut tags = slot("other:artist", 0, FEWEST - 1);
+        tags.extend(slot("creature:animal", 0, FEWEST));
+        let shares = shares_of(&tags);
+        assert!(!clear("other:artist", &shares, 0.05));
+        assert!(clear("creature:animal", &shares, 0.05));
+        assert!(
+            !clear("scenery:props", &shares, 0.05),
+            "a slot no group places"
+        );
+    }
+
+    #[test]
+    fn the_slot_of_what_the_taxonomy_could_not_place_is_not_clear() {
+        let tags = slot(UNCLASSIFIED, 0, 100);
+        assert!(!clear(UNCLASSIFIED, &shares_of(&tags), 0.5));
     }
 
     #[test]

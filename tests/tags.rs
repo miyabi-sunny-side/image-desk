@@ -138,7 +138,7 @@ async fn the_dictionary_is_fetched_as_pinned_looked_up_and_kept_from_the_restric
     let done = fetched(&server).await;
     assert_eq!(done["installed"]["version"], done["latest"], "{done}");
     assert_eq!(done["current"], true);
-    assert_eq!(done["installed"]["tags"], 4, "two are hidden: {done}");
+    assert_eq!(done["installed"]["tags"], 25, "two are hidden: {done}");
     assert!(
         publisher
             .agents()
@@ -166,9 +166,10 @@ async fn the_dictionary_is_fetched_as_pinned_looked_up_and_kept_from_the_restric
     );
     assert_eq!(suggested(&server, "見本").await, ["sample_painter"]);
     assert!(suggested(&server, "sample_r").await.is_empty());
-    assert!(
-        suggested(&server, "unsorted").await.is_empty(),
-        "no group places it"
+    assert_eq!(
+        suggested(&server, "unsorted").await,
+        ["unsorted_view"],
+        "its slot shows what no group holds; the other is of no slot"
     );
 
     let (_, tree) = get(&server, "/api/tags/categories").await;
@@ -199,7 +200,11 @@ async fn the_dictionary_is_fetched_as_pinned_looked_up_and_kept_from_the_restric
             on["installed"]["tags"].clone(),
             on["restricted_categories"].clone()
         ),
-        (json!(6), json!(true))
+        (json!(27), json!(true))
+    );
+    assert_eq!(
+        suggested(&server, "unsorted").await,
+        ["unsorted_thing", "unsorted_view"]
     );
     assert_eq!(
         suggested(&server, "mihon").await,
@@ -288,7 +293,7 @@ async fn a_fetch_stopped_failed_or_cut_off_leaves_the_dictionary_in_use() {
     let (publisher, pins) = sources::publish(&home.path().join("work"));
     let server = start(home.path(), &pins, false);
     let built = fetched(&server).await["installed"]["built"].clone();
-    let groups = sources::GROUPS.as_bytes().to_vec();
+    let groups = sources::groups().into_bytes();
     publisher.set("/groups.json", Route::Held(groups));
     let at_groups = |status: &Value| {
         status["fetch"]["source"] == "groups" && status["fetch"]["done"].as_u64() > Some(0)

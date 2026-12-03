@@ -1,13 +1,43 @@
 //! Sources of a tag dictionary made up of a few harmless words, in the forms of the real ones:
 //! the taxonomy, the translations, the groups (`sample_kept` is the restricted group, which
 //! holds `sample_restricted`), and a dictionary of readings Lindera builds from a few words.
+//! The groups hold enough tags of `scenery:setting`, none restricted, for its tags no group
+//! holds (`unsorted_view`) to be shown; `unsorted_thing` is of no slot.
 use image_desk::tags::fetch::hex;
 use sha2::{Digest as _, Sha256};
 use std::{fmt::Write as _, io::Write as _, path::Path};
 
 use crate::publisher::{Publisher, Route};
 
-pub const TAXONOMY: &str = "\
+/// How many tags of `scenery:setting` besides the lighthouse the groups hold.
+const SCENERY: usize = 20;
+
+/// The taxonomy.
+pub fn taxonomy() -> String {
+    let mut text = TAXONOMY.to_owned();
+    for n in 0..SCENERY {
+        let _ = writeln!(
+            text,
+            "scenery_sample_{n},general,scenery,setting,scenery:setting,1,approved,1,"
+        );
+    }
+    text.push_str("unsorted_view,general,scenery,setting,scenery:setting,0.9,approved,3,\n");
+    text
+}
+
+/// The groups.
+pub fn groups() -> String {
+    let scenery: String = (0..SCENERY).fold(String::new(), |mut tags, n| {
+        let _ = write!(
+            tags,
+            r#", {{"label": "sample", "canonical_name": "scenery_sample_{n}", "url": "", "notes": null, "source": "wiki"}}"#
+        );
+        tags
+    });
+    GROUPS.replace("SCENERY", &scenery)
+}
+
+const TAXONOMY: &str = "\
 tag,danbooru_category,category,subcategory,slot,confidence,status,post_count,aliases
 red_hair,general,appearance,hair,appearance:hair,1,approved,700,\"redhead,/redh\"
 lighthouse,general,scenery,setting,scenery:setting,1,approved,500,
@@ -23,7 +53,7 @@ sample_restricted,0,30,\"見本\"
 sample_painter,1,80,\"painter_alias, 見本画家\"
 ";
 
-pub const GROUPS: &str = r#"{"source": {}, "pages": [
+const GROUPS: &str = r#"{"source": {}, "pages": [
   {"title": "Hair", "kind": "tag_group", "slug": "tag_group:hair_color", "url": "", "sections": [
     {"title": "Colors", "path": ["Hair", "Colors"], "tags": [
       {"label": "red hair", "canonical_name": "red_hair", "url": "", "notes": null, "source": "wiki"}
@@ -31,7 +61,7 @@ pub const GROUPS: &str = r#"{"source": {}, "pages": [
   ]},
   {"title": "Places", "kind": "tag_group", "slug": "tag_group:places", "url": "", "sections": [
     {"title": "Outdoors", "path": ["Places", "Outdoors"], "tags": [
-      {"label": "lighthouse", "canonical_name": "lighthouse", "url": "", "notes": null, "source": "wiki"}
+      {"label": "lighthouse", "canonical_name": "lighthouse", "url": "", "notes": null, "source": "wiki"}SCENERY
     ], "children": []}
   ]},
   {"title": "Kept", "kind": "tag_group", "slug": "tag_group:sample_kept", "url": "", "sections": [
@@ -111,7 +141,7 @@ pub fn pins(publisher: &Publisher, files: &[(&str, &str, &[u8])]) -> String {
             body.len()
         );
     }
-    text.push_str("restricted: [tag_group:sample_kept]\n");
+    text.push_str("restricted: [tag_group:sample_kept]\nrestricted_share: 0.05\n");
     text.push_str("categories: [appearance, scenery, pose, other]\n");
     text
 }
@@ -120,13 +150,13 @@ pub fn pins(publisher: &Publisher, files: &[(&str, &str, &[u8])]) -> String {
 pub fn publish(work: &Path) -> (Publisher, String) {
     let readings = readings(work);
     let files: Vec<(&str, &str, Vec<u8>)> = vec![
-        ("taxonomy", "/taxonomy.csv", TAXONOMY.as_bytes().to_vec()),
+        ("taxonomy", "/taxonomy.csv", taxonomy().into_bytes()),
         (
             "translations",
             "/autocomplete.txt",
             TRANSLATIONS.as_bytes().to_vec(),
         ),
-        ("groups", "/groups.json", GROUPS.as_bytes().to_vec()),
+        ("groups", "/groups.json", groups().into_bytes()),
         ("readings", "/ipadic.zip", readings),
     ];
     let publisher = Publisher::start(

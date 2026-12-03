@@ -12,12 +12,15 @@ pub const BUILT_IN: &str = include_str!("../../tags.yaml");
 pub const FORMAT: u32 = 1;
 
 /// The pins of the dictionary.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pins {
     pub sources: Sources,
     /// The restricted groups: a page slug of `groups`, or a slug and a section path.
     pub restricted: Vec<String>,
+    /// A general tag no group holds is hidden when this share or more of the general tags of
+    /// its slot that a group holds are restricted.
+    pub restricted_share: f64,
     /// The order of the categories of the taxonomy.
     #[serde(default)]
     pub categories: Vec<String>,
@@ -60,7 +63,8 @@ impl Sources {
 
 impl Pins {
     /// The version of the dictionary these pins make: it changes with a file pinned, with the
-    /// restricted groups and with the form of the dictionary, and not with the comments.
+    /// restricted groups and the rule of the tags no group holds, and with the form of the
+    /// dictionary, and not with the comments.
     #[must_use]
     pub fn version(&self) -> String {
         let mut whole = Sha256::new();
@@ -71,6 +75,9 @@ impl Pins {
         for group in &self.restricted {
             whole.update(format!("\0{group}"));
         }
+        // the rule of the tags no group holds
+        whole.update(self.restricted_share.to_le_bytes());
+        whole.update(super::restricted::FEWEST.to_le_bytes());
         let digest = whole.finalize();
         super::fetch::hex(&digest[..8])
     }
@@ -108,6 +115,12 @@ pub fn parse(text: &str) -> Result<Pins, String> {
     if pins.restricted.iter().any(|group| group.trim().is_empty()) {
         return Err("restricted: a group is empty".to_owned());
     }
+    if !(0.0..=1.0).contains(&pins.restricted_share) {
+        return Err(format!(
+            "restricted_share: {} is not a share from 0 to 1",
+            pins.restricted_share
+        ));
+    }
     Ok(pins)
 }
 
@@ -136,7 +149,7 @@ mod tests {
             )
         };
         format!(
-            "sources:\n{}{}{}{}restricted: {restricted}\n",
+            "sources:\n{}{}{}{}restricted: {restricted}\nrestricted_share: 0.05\n",
             source("taxonomy"),
             source("translations"),
             source("groups"),
@@ -178,6 +191,11 @@ mod tests {
         let other_file =
             parse(&pins("[tag_group:one]").replacen("size: 10", "size: 11", 1)).unwrap();
         assert_ne!(one.version(), other_file.version());
+        let other_share = parse(
+            &pins("[tag_group:one]").replace("restricted_share: 0.05", "restricted_share: 0.2"),
+        )
+        .unwrap();
+        assert_ne!(one.version(), other_share.version());
     }
 
     #[test]
@@ -199,6 +217,23 @@ mod tests {
             let text = pins("[tag_group:one]").replacen(from, to, 1);
             let error = parse(&text).expect_err(to);
             assert!(error.contains(told), "{to}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_share_of_restricted_tags_is_from_none_to_all() {
+        let pinned =
+            |share: &str| parse(&pins("[tag_group:one]").replace("restricted_share: 0.05", share));
+        assert!(pinned("restricted_share: 0").is_ok());
+        assert!(pinned("restricted_share: 1").is_ok());
+        for wrong in [
+            "restricted_share: -0.1",
+            "restricted_share: 1.5",
+            "restricted_share: .nan",
+            "",
+        ] {
+            let error = pinned(wrong).expect_err(wrong);
+            assert!(error.contains("restricted_share"), "{wrong:?}: {error}");
         }
     }
 

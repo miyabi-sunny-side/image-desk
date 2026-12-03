@@ -262,14 +262,29 @@ struct GroupTag {
     canonical_name: String,
 }
 
+/// What the groups tell of the tag `name` with its `aliases`, of `kind`: its slot is not looked
+/// at yet.
+fn facts(grouped: &Grouped, name: &str, aliases: &[String], kind: Kind) -> Facts {
+    let all = || std::iter::once(name).chain(aliases.iter().map(String::as_str));
+    Facts {
+        restricted: all().any(|name| grouped.restricted.contains(name)),
+        grouped: all().any(|name| grouped.others.contains(name)),
+        kind,
+        clear: false,
+    }
+}
+
 /// The tags of the dictionary: those `listed` with what the `translated` and the `grouped` tell
 /// of them by their name or an alias, and the artists of the translations, which the taxonomy
-/// leaves out. `read` reads a Japanese name. The most used first.
+/// leaves out. `read` reads a Japanese name. A general tag no group holds is shown when fewer
+/// than `limit` of the general tags of its slot that a group holds are restricted. The most
+/// used first.
 #[must_use]
 pub fn merge<S: std::hash::BuildHasher>(
     listed: Vec<Listed>,
     translated: &HashMap<String, Translated, S>,
     grouped: &Grouped,
+    limit: f64,
     mut read: impl FnMut(&str) -> Vec<String>,
 ) -> Vec<Entry> {
     let mut readings: HashMap<String, Vec<String>> = HashMap::new();
@@ -292,13 +307,20 @@ pub fn merge<S: std::hash::BuildHasher>(
         });
         (first, ja, read)
     };
-    let facts = |name: &str, aliases: &[String], kind: Kind| {
-        let all = || std::iter::once(name).chain(aliases.iter().map(String::as_str));
-        Facts {
-            restricted: all().any(|name| grouped.restricted.contains(name)),
-            grouped: all().any(|name| grouped.others.contains(name)),
-            kind,
-        }
+    let facts = |name: &str, aliases: &[String], kind: Kind| facts(grouped, name, aliases, kind);
+    let found: Vec<Facts> = listed
+        .iter()
+        .map(|tag| facts(&tag.name, &tag.aliases, tag.kind))
+        .collect();
+    let shares = restricted::shares(
+        listed
+            .iter()
+            .zip(&found)
+            .map(|(tag, facts)| (tag.slot.as_str(), *facts)),
+    );
+    let of_slot = |facts: Facts, slot: &str| Facts {
+        clear: restricted::clear(slot, &shares, limit),
+        ..facts
     };
     let known: HashSet<&str> = listed
         .iter()
@@ -321,18 +343,22 @@ pub fn merge<S: std::hash::BuildHasher>(
                 ja,
                 ja_more,
                 readings,
-                hidden: restricted::hidden(facts(name, &translation.aliases, Kind::Artist)),
+                hidden: restricted::hidden(of_slot(
+                    facts(name, &translation.aliases, Kind::Artist),
+                    ARTIST,
+                )),
             }
         })
         .collect();
     let mut entries: Vec<Entry> = listed
         .into_iter()
-        .map(|tag| {
+        .zip(found)
+        .map(|(tag, facts)| {
             let translation = translated
                 .get(&tag.name)
                 .or_else(|| tag.aliases.iter().find_map(|alias| translated.get(alias)));
             let (ja, ja_more, readings) = names(translation);
-            let hidden = restricted::hidden(facts(&tag.name, &tag.aliases, tag.kind));
+            let hidden = restricted::hidden(of_slot(facts, &tag.slot));
             Entry {
                 name: tag.name,
                 kind: tag.kind,
@@ -515,6 +541,7 @@ sample_hero,4,85,
             taxonomy(TAXONOMY.as_bytes()).unwrap(),
             &translations(TRANSLATIONS.as_bytes()).unwrap(),
             &grouped,
+            0.2,
             |ja| vec![format!("reading of {ja}")],
         )
     }
@@ -568,8 +595,78 @@ sample_hero,4,85,
             restricted: false,
             grouped: false,
             kind: Kind::Character,
+            clear: false,
         });
         assert_eq!(entry(&entries, "sample_hero").hidden, expected);
+    }
+
+    fn general(name: &str, slot: &str) -> Listed {
+        Listed {
+            name: name.into(),
+            kind: Kind::General,
+            slot: slot.into(),
+            posts: 1,
+            aliases: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_general_tag_no_group_holds_is_shown_when_its_slot_holds_few_restricted_tags() {
+        let mut listed = Vec::new();
+        let mut grouped = Grouped::default();
+        // 20 grouped tags of each slot: none restricted of the scenery, 5 of the postures
+        for n in 0..20 {
+            listed.push(general(&format!("scenery_{n}"), "scenery:setting"));
+            grouped.others.insert(format!("scenery_{n}"));
+            listed.push(general(&format!("posture_{n}"), "pose:posture"));
+            let held = if n < 5 {
+                &mut grouped.restricted
+            } else {
+                &mut grouped.others
+            };
+            held.insert(format!("posture_{n}"));
+        }
+        listed.push(general("unsorted_view", "scenery:setting"));
+        listed.push(general("unsorted_posture", "pose:posture"));
+        listed.push(general("unsorted_thing", UNCLASSIFIED));
+        let entries = merge(listed, &HashMap::new(), &grouped, 0.2, |_| Vec::new());
+        assert!(
+            !entry(&entries, "unsorted_view").hidden,
+            "none of 20 restricted"
+        );
+        assert!(
+            entry(&entries, "unsorted_posture").hidden,
+            "5 of 20 restricted"
+        );
+        assert!(
+            entry(&entries, "unsorted_thing").hidden,
+            "the taxonomy could not place it"
+        );
+        let entries = merge(
+            entries_listed(&entries),
+            &HashMap::new(),
+            &grouped,
+            0.3,
+            |_| Vec::new(),
+        );
+        assert!(
+            !entry(&entries, "unsorted_posture").hidden,
+            "25% is below 30%"
+        );
+    }
+
+    /// `entries` as the taxonomy lists them.
+    fn entries_listed(entries: &[Entry]) -> Vec<Listed> {
+        entries
+            .iter()
+            .map(|entry| Listed {
+                name: entry.name.clone(),
+                kind: entry.kind,
+                slot: entry.slot.clone(),
+                posts: entry.posts,
+                aliases: entry.aliases.clone(),
+            })
+            .collect()
     }
 
     #[test]
@@ -598,6 +695,7 @@ sample_hero,4,85,
             taxonomy(TAXONOMY.as_bytes()).unwrap(),
             &translated,
             &Grouped::default(),
+            0.2,
             |_| Vec::new(),
         );
         let lighthouse = entry(&entries, "lighthouse");

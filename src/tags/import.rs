@@ -124,7 +124,13 @@ pub fn build(
         .map_err(|error| format!("translations: {error}"))?;
     let grouped = sources::groups(open("groups")?, &pins.restricted)
         .map_err(|error| format!("groups: {error}"))?;
-    let entries = sources::merge(listed, &translated, &grouped, |name| reader.read(name));
+    let entries = sources::merge(
+        listed,
+        &translated,
+        &grouped,
+        pins.restricted_share,
+        |name| reader.read(name),
+    );
     drop((translated, grouped, reader));
     tell(Stage::Writing, None, 0, 0);
     dictionary::write(part, &entries, &pins.version(), stop, |done, total| {

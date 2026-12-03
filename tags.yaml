@@ -22,6 +22,13 @@
 # each the slug of a page of `groups`, or the slug and a section path (`slug > Section > Sub`)
 # for that section and those under it.
 #
+# restricted_share: a general tag no group holds is hidden while the switch is off when this
+# share or more of the general tags of its slot (in the taxonomy) that a group holds are
+# restricted, and shown below it. A slot of fewer than 20 such tags, and the taxonomy's slot of
+# the tags it could not place (other:unclassified), hide them. With the sources pinned here the
+# shares of the slots fall from 4.0% straight to 8.7%, the clearest break below the slots that
+# are mostly restricted; above it they climb in small steps to 25.5%.
+#
 # categories: the order the categories of the taxonomy are listed in. Others follow by name.
 
 sources:
@@ -49,6 +56,8 @@ sources:
     size: 10519912
     license: MIT (Lindera); IPADIC under its own notice, NOTICE.txt in the archive
     home: https://github.com/lindera/lindera
+
+restricted_share: 0.05
 
 restricted:
   - tag_group:sex_acts

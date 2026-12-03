@@ -4,101 +4,445 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/svelte";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App.svelte";
-
-const INFO = {
-  version: "0.1.0",
-  video_desk: false,
-  restricted_categories: false,
-};
-
-const MODELS = {
-  comfyui_error: null,
-  models: [
-    {
-      id: "sample-turbo",
-      family: "anima",
-      name: "Sample Turbo",
-      available: true,
-      missing: [],
-      recommended: {
-        width: 1024,
-        height: 1024,
-        steps: 10,
-        cfg: 1,
-        sampler: "euler",
-        scheduler: "simple",
-      },
-      gacha: { cut: 0.4 },
-    },
-  ],
-};
-
-/** The server: the desk's info answers as `info` has it, its models always. */
-function server(info: () => Response) {
-  return vi.fn<typeof fetch>((input) =>
-    Promise.resolve(
-      String(input) === "/api/models"
-        ? new Response(JSON.stringify(MODELS))
-        : info(),
-    ),
-  );
-}
+import { FakeDesk } from "./fakeDesk";
+import { form } from "./lib/draft.svelte";
+import { feed } from "./lib/feed.svelte";
+import { emptyDraft } from "./lib/form";
 
 function main(): HTMLElement {
   return screen.getByRole("main");
 }
 
+/** The page on `desk`, once it has read the lists. */
+async function opened(desk: FakeDesk) {
+  vi.stubGlobal("fetch", desk.fetch);
+  render(App);
+  await waitFor(() => expect(main().dataset.state).toBe("ready"));
+  await waitFor(() => expect(feed.state).toBe("ready"));
+  await screen.findByRole("combobox", { name: "モデル" });
+}
+
+/** The cells of the candidates, in order. */
+function cells(): HTMLElement[] {
+  return [
+    ...document.querySelectorAll<HTMLElement>(
+      '[data-region="candidates"] [data-cell]',
+    ),
+  ];
+}
+
+function finalCells(): HTMLElement[] {
+  return [
+    ...document.querySelectorAll<HTMLElement>(
+      '[data-region="finals"] [data-cell]',
+    ),
+  ];
+}
+
+function key(name: string, more: KeyboardEventInit = {}) {
+  const target = document.activeElement ?? document.body;
+  return fireEvent.keyDown(target, { key: name, ...more });
+}
+
+function sent(path: string, desk: FakeDesk) {
+  return desk.sent.filter((one) => one.path === path);
+}
+
 describe("App", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    form.draft = emptyDraft();
+    form.errors = {};
+    form.refused = null;
+  });
+
   afterEach(() => {
     cleanup();
+    feed.stop();
     vi.unstubAllGlobals();
   });
 
-  it("keeps the header to the name and the menu, and opens on the models once the desk answers", async () => {
-    vi.stubGlobal(
-      "fetch",
-      server(() => new Response(JSON.stringify(INFO))),
-    );
-
+  it("keeps the header to the name and the menu, and opens on the form and the lists", async () => {
+    const desk = new FakeDesk();
+    vi.stubGlobal("fetch", desk.fetch);
     render(App);
 
     const header = screen.getByRole("banner");
-    const title = header.querySelector('a[href="/"]');
-    expect(title?.textContent).toBe("image-desk");
-    expect(screen.getByRole("button", { name: "メニュー" })).toBeTruthy();
+    expect(header.querySelector('a[href="/"]')?.textContent).toBe("image-desk");
     expect(header.querySelectorAll("a, button")).toHaveLength(2);
     expect(main().dataset.state).toBe("loading");
-    expect(screen.getByText("読み込み中…")).toBeTruthy();
 
     await waitFor(() => expect(main().dataset.state).toBe("ready"));
     const picker = await screen.findByRole("combobox", { name: "モデル" });
-    expect((picker as HTMLSelectElement).value).toBe("sample-turbo");
+    expect((picker as HTMLSelectElement).value).toBe("square-turbo");
+    // the size the model recommends, and 25 to draw
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText("幅") as HTMLInputElement).valueAsNumber,
+      ).toBe(1024),
+    );
+    expect((screen.getByLabelText("枚数") as HTMLInputElement).value).toBe(
+      "25",
+    );
+    expect((screen.getByLabelText("seed") as HTMLInputElement).value).toBe("");
+    expect(screen.getByRole("heading", { name: "本番" })).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getAllByText("まだありません")).toHaveLength(2),
+    );
   });
 
   it("tells a desk that does not answer and asks it again on retry", async () => {
-    const answers = [
-      new Response("", { status: 502 }),
-      new Response(JSON.stringify(INFO)),
-    ];
-    const fetchMock = server(
-      () => answers.shift() ?? new Response("", { status: 500 }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-
+    const desk = new FakeDesk();
+    desk.infoDown = true;
+    vi.stubGlobal("fetch", desk.fetch);
     render(App);
 
     expect(await screen.findByText("読み込みに失敗しました")).toBeTruthy();
     expect(main().dataset.state).toBe("error");
 
+    desk.infoDown = false;
     await fireEvent.click(screen.getByRole("button", { name: "再試行" }));
     await waitFor(() => expect(main().dataset.state).toBe("ready"));
+  });
+
+  it("draws a gacha of what is filled in, and its cells fill in as they are drawn", async () => {
+    const desk = new FakeDesk();
+    await opened(desk);
+
+    const prompt = screen.getByLabelText("プロンプト");
+    await fireEvent.input(prompt, { target: { value: "a red bicycle" } });
+    await fireEvent.click(
+      screen.getByRole("button", { name: "縦横を入れ替える" }),
+    );
+    await fireEvent.change(screen.getByRole("combobox", { name: "モデル" }), {
+      target: { value: "tall-xl" },
+    });
+    // a model chosen brings the size it recommends; it can be turned on its side
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText("高さ") as HTMLInputElement).valueAsNumber,
+      ).toBe(1344),
+    );
+    await fireEvent.click(
+      screen.getByRole("button", { name: "縦横を入れ替える" }),
+    );
+    await fireEvent.click(screen.getByRole("button", { name: "回す" }));
+
+    await waitFor(() => expect(cells()).toHaveLength(25));
+    expect(sent("/api/gachas", desk)[0].body).toEqual({
+      model: "tall-xl",
+      positive: "a red bicycle",
+      negative: "",
+      width: 1344,
+      height: 1024,
+      count: 25,
+    });
+    expect(cells().every((cell) => cell.dataset.state === "waiting")).toBe(
+      true,
+    );
+    expect(cells()[0].querySelector("img")).toBeNull();
+
+    const gacha = desk.gachas[0];
+    desk.set(gacha.candidates[0].id, "done");
+    desk.set(gacha.candidates[1].id, "running");
+    await waitFor(() => expect(cells()[0].querySelector("img")).toBeTruthy());
+    expect(cells()[0].querySelector("img")?.getAttribute("src")).toBe(
+      `/api/candidates/${gacha.candidates[0].id}/picture`,
+    );
+    expect(cells()[1].dataset.state).toBe("running");
+    expect(cells()[0].getAttribute("aria-label")).toBe("1/25 seed 1000 完成");
+    expect(screen.getByText("1/25")).toBeTruthy();
+  });
+
+  it("tells in words what cannot be drawn, and what the desk refused", async () => {
+    const desk = new FakeDesk();
+    await opened(desk);
+
+    await fireEvent.input(screen.getByLabelText("枚数"), {
+      target: { value: "0" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "回す" }));
+    expect(screen.getByText("プロンプトを入力してください")).toBeTruthy();
+    expect(screen.getByText("枚数は 1〜100 にしてください")).toBeTruthy();
     expect(
-      fetchMock.mock.calls.filter(([url]) => url === "/api/info"),
+      screen.getByLabelText("プロンプト").getAttribute("aria-invalid"),
+    ).toBe("true");
+    expect(sent("/api/gachas", desk)).toHaveLength(0);
+
+    desk.refuse = "model: ComfyUI does not have vae/x.safetensors";
+    await fireEvent.input(screen.getByLabelText("プロンプト"), {
+      target: { value: "a cat" },
+    });
+    await fireEvent.input(screen.getByLabelText("枚数"), {
+      target: { value: "3" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "回す" }));
+    expect(
+      await screen.findByText(
+        "投入できませんでした: model: ComfyUI does not have vae/x.safetensors",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("opens a candidate, goes on with the keys, and has its finished picture drawn and opened", async () => {
+    const desk = new FakeDesk();
+    const gacha = desk.gacha(3);
+    await opened(desk);
+    const [first, second] = gacha.candidates;
+
+    await fireEvent.click(cells()[0]);
+    let dialog = screen.getByRole("dialog");
+    expect(dialog.getAttribute("aria-label")).toBe("候補 1/3");
+    expect(within(dialog).getByText("1000")).toBeTruthy();
+    expect(within(dialog).getByText("a lighthouse")).toBeTruthy();
+    expect(within(dialog).getByRole("img").getAttribute("src")).toBe(
+      `/api/candidates/${first.id}/picture`,
+    );
+
+    await key("l");
+    dialog = screen.getByRole("dialog");
+    expect(dialog.getAttribute("aria-label")).toBe("候補 2/3");
+    await key("f");
+    await waitFor(() => expect(sent("/api/finals", desk)).toHaveLength(1));
+    expect(sent("/api/finals", desk)[0].body).toEqual({ candidate: second.id });
+    expect(await within(dialog).findByText("本番 待機中")).toBeTruthy();
+    // the cell tells it too
+    expect(cells()[1].getAttribute("aria-label")).toBe(
+      "2/3 seed 1001 完成、本番 待機中",
+    );
+    await key("f");
+    expect(sent("/api/finals", desk)).toHaveLength(1);
+
+    desk.set(desk.finals[0].id, "done");
+    const open = await within(dialog).findByRole("button", {
+      name: "本番を開く",
+    });
+    const save = within(dialog).getByRole("link", { name: "保存" });
+    expect(save.getAttribute("href")).toBe(
+      `/api/finals/${desk.finals[0].id}/picture`,
+    );
+    expect(save.getAttribute("download")).toBe(
+      `image-desk-${desk.finals[0].id}.png`,
+    );
+    await fireEvent.click(open);
+    dialog = screen.getByRole("dialog");
+    expect(dialog.getAttribute("aria-label")).toBe("本番 seed 1001");
+    const whole = within(dialog).getByRole("button", { name: "原寸" });
+    expect(whole.getAttribute("aria-pressed")).toBe("false");
+    await fireEvent.click(whole);
+    expect(whole.getAttribute("aria-pressed")).toBe("true");
+
+    await key("Escape");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(cells()[1]));
+  });
+
+  it("moves among the cells by the keys and acts on the one in focus", async () => {
+    const desk = new FakeDesk();
+    const older = desk.gacha(2, 2, "an old harbour");
+    const newer = desk.gacha(3, 2);
+    await opened(desk);
+    // one cell of the list is in the order of Tab
+    expect(cells().filter((cell) => cell.tabIndex === 0)).toHaveLength(1);
+
+    await key("j");
+    expect(document.activeElement).toBe(cells()[0]);
+    await key("l");
+    await key("l");
+    expect(document.activeElement).toBe(cells()[2]);
+    await key("l");
+    expect(document.activeElement, "on into the gacha before").toBe(cells()[3]);
+    expect(cells()[3].dataset.id).toBe(String(older.candidates[0].id));
+    await key("ArrowLeft");
+    expect(document.activeElement).toBe(cells()[2]);
+    expect(cells().filter((cell) => cell.tabIndex === 0)).toEqual([cells()[2]]);
+
+    // f on a candidate still to be drawn does nothing; on one drawn, asks for it
+    await key("f");
+    expect(sent("/api/finals", desk)).toHaveLength(0);
+    await key("h");
+    await key("f");
+    await waitFor(() => expect(sent("/api/finals", desk)).toHaveLength(1));
+    expect(sent("/api/finals", desk)[0].body).toEqual({
+      candidate: newer.candidates[1].id,
+    });
+    await waitFor(() =>
+      expect(finalCells().map((cell) => cell.dataset.state)).toEqual([
+        "waiting",
+      ]),
+    );
+
+    // Enter opens it; i puts the keys in the prompt and Escape takes them back
+    await fireEvent.click(document.activeElement as HTMLElement);
+    expect(screen.getByRole("dialog").getAttribute("aria-label")).toBe(
+      "候補 2/3",
+    );
+    await key("Escape");
+    await key("i");
+    expect(document.activeElement).toBe(screen.getByLabelText("プロンプト"));
+    await key("Escape");
+    await waitFor(() => expect(document.activeElement).toBe(cells()[1]));
+
+    // Ctrl+Enter in a field draws
+    form.draft.positive = "a quiet street";
+    screen.getByLabelText("プロンプト").focus();
+    await key("Enter", { ctrlKey: true });
+    await waitFor(() => expect(sent("/api/gachas", desk)).toHaveLength(1));
+
+    await key("Escape");
+    await key("?");
+    const help = screen.getByRole("dialog");
+    expect(help.getAttribute("aria-label")).toBe("キー操作");
+    expect(
+      within(help).getAllByText("本番出力を頼む・できた本番を開く"),
     ).toHaveLength(2);
-    expect(screen.queryByText("読み込みに失敗しました")).toBeNull();
+  });
+
+  it("cancels a gacha, and deletes it after asking, leaving its finished pictures", async () => {
+    const desk = new FakeDesk();
+    const gacha = desk.gacha(4, 2);
+    await opened(desk);
+    await fireEvent.click(cells()[0]);
+    await fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "本番出力",
+      }),
+    );
+    await waitFor(() => expect(desk.finals).toHaveLength(1));
+    await key("Escape");
+
+    const block = document.querySelector<HTMLElement>(
+      `[data-gacha="${gacha.id}"]`,
+    )!;
+    await fireEvent.click(
+      within(block).getByRole("button", { name: "取り消し" }),
+    );
+    await waitFor(() =>
+      expect(cells().map((cell) => cell.dataset.state)).toEqual([
+        "done",
+        "done",
+        "cancelled",
+        "cancelled",
+      ]),
+    );
+    expect(
+      (
+        within(block).getByRole("button", {
+          name: "取り消し",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(within(block).getByText("取り消し 2")).toBeTruthy();
+
+    await fireEvent.click(within(block).getByRole("button", { name: "削除" }));
+    const confirm = screen.getByRole("dialog");
+    expect(confirm.getAttribute("aria-label")).toBe("ガチャを削除");
+    expect(document.activeElement?.textContent?.trim()).toBe("キャンセル");
+    await fireEvent.click(
+      within(confirm).getByRole("button", { name: "キャンセル" }),
+    );
+    expect(sent(`/api/gachas/${gacha.id}`, desk)).toHaveLength(0);
+
+    await fireEvent.click(within(block).getByRole("button", { name: "削除" }));
+    await fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "削除する",
+      }),
+    );
+    await waitFor(() => expect(cells()).toHaveLength(0));
+    expect(sent(`/api/gachas/${gacha.id}`, desk)[0].method).toBe("DELETE");
+    expect(finalCells()).toHaveLength(1);
+  });
+
+  it("deletes a finished picture from its viewer after asking", async () => {
+    const desk = new FakeDesk();
+    const gacha = desk.gacha(1);
+    await opened(desk);
+    await fireEvent.click(cells()[0]);
+    await key("f");
+    await waitFor(() => expect(desk.finals).toHaveLength(1));
+    desk.set(desk.finals[0].id, "done");
+    await key("Escape");
+    await waitFor(() => expect(finalCells()[0]?.dataset.state).toBe("done"));
+    expect(finalCells()[0].querySelector("img")?.getAttribute("src")).toBe(
+      `/api/finals/${desk.finals[0].id}/small`,
+    );
+
+    await fireEvent.click(finalCells()[0]);
+    const dialog = screen.getByRole("dialog");
+    await fireEvent.click(within(dialog).getByRole("button", { name: "削除" }));
+    expect(document.activeElement?.textContent?.trim()).toBe("キャンセル");
+    await fireEvent.click(
+      within(dialog).getByRole("button", { name: "削除する" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(desk.finals).toHaveLength(0);
+    await waitFor(() => expect(finalCells()).toHaveLength(0));
+    await waitFor(() =>
+      expect(cells()[0].getAttribute("aria-label")).toBe("1/1 seed 1000 完成"),
+    );
+    expect(gacha.candidates[0].final).toBeNull();
+  });
+
+  it("puts the conditions of a gacha back in the form to draw again", async () => {
+    const desk = new FakeDesk();
+    const gacha = desk.gacha(12, 12, "a windmill in a field");
+    gacha.recipe.settings.width = 832;
+    gacha.recipe.settings.height = 1216;
+    await opened(desk);
+    form.draft.seed = 5;
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "条件を入力欄へ戻す" }),
+    );
+    const prompt = screen.getByLabelText("プロンプト") as HTMLTextAreaElement;
+    expect(prompt.value).toBe("a windmill in a field");
+    expect(document.activeElement).toBe(prompt);
+    expect(
+      (screen.getByLabelText("ネガティブ") as HTMLTextAreaElement).value,
+    ).toBe("blurry");
+    const number = (label: string) =>
+      (screen.getByLabelText(label) as HTMLInputElement).value;
+    expect([
+      number("幅"),
+      number("高さ"),
+      number("枚数"),
+      number("seed"),
+    ]).toEqual(["832", "1216", "12", ""]);
+  });
+
+  it("keeps a failed candidate with its reason, and tells a ComfyUI it cannot reach", async () => {
+    const desk = new FakeDesk();
+    const gacha = desk.gacha(2, 1);
+    gacha.candidates[1].state = "failed";
+    gacha.candidates[1].error = "CUDA out of memory";
+    desk.comfyuiError = "error sending request: Connection refused";
+    await opened(desk);
+
+    expect(cells()[1].dataset.state).toBe("failed");
+    expect(within(cells()[1]).getByText("CUDA out of memory")).toBeTruthy();
+    expect(cells()[1].getAttribute("aria-label")).toBe(
+      "2/2 seed 1001 失敗: CUDA out of memory",
+    );
+    expect(screen.getByText("失敗 1")).toBeTruthy();
+    expect(
+      screen.getByText("ComfyUI に届かないため、生成を待っています"),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("error sending request: Connection refused"),
+    ).toBeTruthy();
+
+    desk.comfyuiError = null;
+    desk.bump();
+    await waitFor(() =>
+      expect(
+        screen.queryByText("ComfyUI に届かないため、生成を待っています"),
+      ).toBeNull(),
+    );
   });
 });

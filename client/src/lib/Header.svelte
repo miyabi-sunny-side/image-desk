@@ -2,6 +2,9 @@
   import Icon from "./Icon.svelte";
   import ThemeModal from "./ThemeModal.svelte";
 
+  /** Opens the list of the keys of the page, from the menu. */
+  let { onkeys }: { onkeys?: () => void } = $props();
+
   let menuOpen = $state(false);
   let themeOpen = $state(false);
   let menuButton = $state<HTMLButtonElement | undefined>();
@@ -14,6 +17,11 @@
   function openTheme() {
     menuOpen = false;
     themeOpen = true;
+  }
+
+  function openKeys() {
+    menuOpen = false;
+    onkeys?.();
   }
 
   function closeTheme() {
@@ -56,6 +64,11 @@
         <button class="menu-item" type="button" onclick={openTheme}>
           テーマ設定
         </button>
+        {#if onkeys !== undefined}
+          <button class="menu-item" type="button" onclick={openKeys}>
+            キー操作
+          </button>
+        {/if}
       </nav>
     {/if}
   </div>

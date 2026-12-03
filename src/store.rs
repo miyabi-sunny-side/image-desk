@@ -39,6 +39,16 @@ pub struct Candidate {
     /// When it was first given to `ComfyUI`, and when it ended: Unix time in milliseconds.
     pub started: Option<i64>,
     pub finished: Option<i64>,
+    /// The finished picture last asked for from it, if one is there.
+    #[serde(rename = "final")]
+    pub finished_picture: Option<Mark>,
+}
+
+/// A job, by its id, and where it stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Mark {
+    pub id: i64,
+    pub state: State,
 }
 
 /// A gacha and its candidates, in the order of their seeds.
@@ -418,11 +428,21 @@ pub fn gacha(conn: &Connection, id: i64) -> Result<Option<GachaView>> {
         return Ok(None);
     };
     let mut found = conn.prepare(
-        "SELECT id, seed, state, error, started, finished FROM jobs \
-         WHERE order_id = ?1 AND kind = 'draft' ORDER BY id",
+        "SELECT j.id, j.seed, j.state, j.error, j.started, j.finished, \
+         f.id AS final_id, f.state AS final_state \
+         FROM jobs j LEFT JOIN jobs f ON f.id = \
+         (SELECT max(id) FROM jobs WHERE kind = 'final' AND source = j.id) \
+         WHERE j.order_id = ?1 AND j.kind = 'draft' ORDER BY j.id",
     )?;
     let candidates: Vec<Candidate> = found
         .query_map([id], |row| {
+            let finished_picture = match row.get::<_, Option<i64>>("final_id")? {
+                Some(id) => Some(Mark {
+                    id,
+                    state: named(row, "final_state")?,
+                }),
+                None => None,
+            };
             Ok(Candidate {
                 id: row.get("id")?,
                 seed: seed(row, "seed")?,
@@ -430,6 +450,7 @@ pub fn gacha(conn: &Connection, id: i64) -> Result<Option<GachaView>> {
                 error: row.get("error")?,
                 started: row.get("started")?,
                 finished: row.get("finished")?,
+                finished_picture,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -670,6 +691,46 @@ mod tests {
         assert!(finish(&conn, finished, Err("interrupted".into()), 800).unwrap());
         let (again, added) = add_final(&mut conn, ids[1], 900).unwrap();
         assert!(added && again != finished);
+    }
+
+    #[test]
+    fn a_candidate_tells_the_finished_picture_last_asked_from_it_and_where_it_stands() {
+        let (mut conn, id) = with_gacha();
+        let ids = candidates(&conn, id).unwrap();
+        let marks = |conn: &Connection| -> Vec<Option<Mark>> {
+            gacha(conn, id)
+                .unwrap()
+                .unwrap()
+                .candidates
+                .into_iter()
+                .map(|c| c.finished_picture)
+                .collect()
+        };
+        assert_eq!(marks(&conn), [None, None, None]);
+        drawn(&conn, ids[1]);
+        let (first, _) = add_final(&mut conn, ids[1], 500).unwrap();
+        let mark = |id, state| Some(Mark { id, state });
+        assert_eq!(marks(&conn), [None, mark(first, State::Waiting), None]);
+        assert!(start(&conn, first, 600).unwrap());
+        assert!(finish(&conn, first, Err("interrupted".into()), 700).unwrap());
+        assert_eq!(marks(&conn), [None, mark(first, State::Failed), None]);
+        let (again, _) = add_final(&mut conn, ids[1], 800).unwrap();
+        assert_eq!(
+            marks(&conn),
+            [None, mark(again, State::Waiting), None],
+            "the last asked for"
+        );
+        drawn(&conn, again);
+        assert_eq!(marks(&conn)[1], mark(again, State::Done));
+        let listed = &gachas(&conn, None, 10).unwrap()[0].candidates[1];
+        assert_eq!(listed.finished_picture, mark(again, State::Done));
+        let json = serde_json::to_value(listed).unwrap();
+        assert_eq!(
+            json["final"],
+            serde_json::json!({"id": again, "state": "done"})
+        );
+        delete(&mut conn, &[again, first]).unwrap();
+        assert_eq!(marks(&conn), [None, None, None]);
     }
 
     #[test]

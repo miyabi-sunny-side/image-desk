@@ -1,0 +1,117 @@
+// The gacha form as the page fills it in: kept in the browser between visits but for the
+// seed, sized for the model chosen, filled in again from a gacha drawn before, and sent.
+import { tick } from "svelte";
+
+import { Refused, type Model, type Recipe } from "./api";
+import { feed } from "./feed.svelte";
+import { chooseModel, models } from "./models.svelte";
+import {
+  check,
+  filled,
+  restored,
+  sized,
+  swapped,
+  type Draft,
+  type Field,
+} from "./form";
+
+export const DRAFT_STORAGE_KEY = "image-desk:draft";
+
+function kept(): string | null {
+  try {
+    return window.localStorage.getItem(DRAFT_STORAGE_KEY);
+  } catch {
+    // Storage can be unavailable (private mode).
+    return null;
+  }
+}
+
+class Form {
+  draft = $state<Draft>(restored(kept()));
+  /** What of the draft cannot be drawn, by field, as the last try to send it found. */
+  errors = $state<Partial<Record<Field, string>>>({});
+  /** Why the desk refused the last gacha sent. */
+  refused = $state<string | null>(null);
+  sending = $state(false);
+  /** The field of the prompt, to put the keys in. */
+  prompt: HTMLTextAreaElement | null = null;
+
+  /** Keeps the draft for the next visit, without its seed. */
+  keep(): void {
+    try {
+      const { seed: _seed, ...draft } = $state.snapshot(this.draft);
+      window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
+    } catch {
+      // Keeping it is best-effort.
+    }
+  }
+
+  /** Takes the size `model` recommends, once it is chosen: unless the draft holds one
+   * taken for it, kept from before or filled in from a gacha of it. */
+  fit(model: Model): void {
+    if (this.draft.model !== model.id) {
+      this.draft = sized(this.draft, model);
+    }
+  }
+
+  swap(): void {
+    this.draft = swapped(this.draft);
+  }
+
+  /** Fills the form in from a gacha of `count` drawn before, with its model, and puts the
+   * keys in it. */
+  fill(recipe: Recipe, count: number): void {
+    this.draft = filled(this.draft, recipe, count);
+    chooseModel(recipe.model);
+    this.errors =
+      models.chosen === recipe.model
+        ? {}
+        : { model: `${recipe.model} は使えません` };
+    this.refused = null;
+    this.focus();
+  }
+
+  focus(): void {
+    this.prompt?.focus();
+  }
+
+  /** Sends the draft as a gacha of the model `model`, if it can be drawn. */
+  async submit(model: string | null): Promise<boolean> {
+    if (this.sending) {
+      return false;
+    }
+    const checked = check(this.draft, model);
+    if ("errors" in checked) {
+      this.errors = checked.errors;
+      this.refused = null;
+      return false;
+    }
+    this.errors = {};
+    this.refused = null;
+    this.sending = true;
+    try {
+      const gacha = await feed.ask(checked.asked);
+      void reveal(gacha.id);
+      return true;
+    } catch (error) {
+      this.refused =
+        error instanceof Refused ? error.message : "サーバーに接続できません";
+      return false;
+    } finally {
+      this.sending = false;
+    }
+  }
+}
+
+/** Brings gacha `id` into the window where it lies below the form: in one column. */
+async function reveal(id: number): Promise<void> {
+  await tick();
+  if (window.matchMedia?.("(max-width: 1023px)").matches) {
+    document
+      .querySelector(`[data-gacha="${id}"]`)
+      ?.scrollIntoView?.({ block: "start" });
+  }
+}
+
+/** The gacha form of the page. */
+export const form = new Form();

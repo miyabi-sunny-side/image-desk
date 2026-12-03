@@ -1,20 +1,231 @@
 <script lang="ts">
-  import Header from "./lib/Header.svelte";
-  import ModelPicker from "./lib/ModelPicker.svelte";
+  import { tick } from "svelte";
+
+  import type { Gacha } from "./lib/api";
+  import CandidateViewer from "./lib/CandidateViewer.svelte";
   import { desk, loadDesk } from "./lib/desk.svelte";
+  import { form } from "./lib/draft.svelte";
+  import { feed } from "./lib/feed.svelte";
+  import FinalList from "./lib/FinalList.svelte";
+  import FinalViewer from "./lib/FinalViewer.svelte";
+  import GachaFeed from "./lib/GachaFeed.svelte";
+  import GachaForm from "./lib/GachaForm.svelte";
+  import { moved, type Way } from "./lib/grid";
+  import Header from "./lib/Header.svelte";
+  import { action, editable } from "./lib/keys";
+  import KeysModal from "./lib/KeysModal.svelte";
+  import { models } from "./lib/models.svelte";
+
+  type Region = "candidates" | "finals";
+
+  /** The picture shown in a viewer: a candidate, or a finished picture. */
+  let viewing = $state<{ kind: "candidate" | "final"; id: number } | null>(
+    null,
+  );
+  let keysOpen = $state(false);
+  let now = $state(Date.now());
+  /** The cell the keys go back to once the viewer closes. */
+  let back: { region: Region; id: number } | null = null;
+  /** What held the keys before the list of the keys opened. */
+  let beforeKeys: HTMLElement | null = null;
 
   $effect(() => {
     void loadDesk();
+    void feed.start();
+    return () => feed.stop();
   });
+
+  // the times of the gachas are told against a clock that moves
+  $effect(() => {
+    const timer = setInterval(() => (now = Date.now()), 60_000);
+    return () => clearInterval(timer);
+  });
+
+  /** The cell of `id` in `region`, else the one the keys act on there. */
+  function cellOf(region: Region, id: number | null): HTMLElement | null {
+    const holder = document.querySelector(`[data-region="${region}"]`);
+    return (
+      holder?.querySelector<HTMLElement>(`[data-cell][data-id="${id}"]`) ??
+      holder?.querySelector<HTMLElement>('[data-cell][tabindex="0"]') ??
+      null
+    );
+  }
+
+  async function focusCell(region: Region, id: number | null) {
+    await tick();
+    cellOf(region, id)?.focus();
+  }
+
+  function openCandidate(id: number) {
+    back = { region: "candidates", id };
+    viewing = { kind: "candidate", id };
+  }
+
+  function moveTo(id: number) {
+    back = { region: "candidates", id };
+    feed.current = id;
+    viewing = { kind: "candidate", id };
+  }
+
+  /** Opens finished picture `id`; from a candidate, the keys go back to it. */
+  function openFinal(id: number, from: Region = "finals") {
+    if (from === "finals" || back === null) {
+      back = { region: from, id };
+    }
+    viewing = { kind: "final", id };
+  }
+
+  function closeViewer() {
+    viewing = null;
+    const to = back;
+    back = null;
+    if (to !== null) {
+      void focusCell(to.region, to.id);
+    }
+  }
+
+  function reuse(gacha: Gacha) {
+    form.fill(gacha.recipe, gacha.candidates.length);
+  }
+
+  /** `f` on candidate `id`: asks for its finished picture, or opens it once drawn. */
+  function finalOf(id: number) {
+    const found = feed.find(id);
+    const candidate = found?.gacha.candidates[found.index];
+    if (candidate === undefined || candidate.state !== "done") {
+      return;
+    }
+    const mark = candidate.final;
+    if (mark?.state === "done") {
+      back = { region: "candidates", id };
+      openFinal(mark.id, "candidates");
+    } else if (mark?.state !== "waiting" && mark?.state !== "running") {
+      void feed.attempt(() => feed.askFinal(id));
+    }
+  }
+
+  /** How many cells a row of `grid` holds, as it is laid out. */
+  function columns(grid: Element): number {
+    const cells = [...grid.querySelectorAll("[data-cell]")];
+    const top = cells[0]?.getBoundingClientRect().top;
+    return cells.filter(
+      (cell) => Math.abs(cell.getBoundingClientRect().top - (top ?? 0)) < 1,
+    ).length;
+  }
+
+  /** Puts the keys on the cell `way` of `cell`, among the grids of its region. */
+  function move(cell: HTMLElement, region: Region, way: Way) {
+    const grids = [
+      ...document.querySelectorAll(`[data-region="${region}"] .cells`),
+    ];
+    const cellsOf = (grid: Element) => [
+      ...grid.querySelectorAll<HTMLElement>("[data-cell]"),
+    ];
+    const gacha = grids.findIndex((grid) => grid.contains(cell));
+    if (gacha < 0) {
+      return;
+    }
+    const to = moved(
+      grids.map((grid) => cellsOf(grid).length),
+      columns(grids[gacha]),
+      { gacha, index: cellsOf(grids[gacha]).indexOf(cell) },
+      way,
+    );
+    cellsOf(grids[to.gacha])[to.index]?.focus();
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    // dialogs and the menu answer their own keys
+    if (
+      event.defaultPrevented ||
+      document.querySelector('[aria-modal="true"], nav.menu') !== null
+    ) {
+      return;
+    }
+    const target = event.target instanceof Element ? event.target : null;
+    if (editable(target)) {
+      if (target?.closest("form.gacha-form") == null) {
+        return;
+      }
+      const act = action(event, "field");
+      if (act === "submit") {
+        event.preventDefault();
+        void form.submit(models.chosen);
+      } else if (act === "leave") {
+        event.preventDefault();
+        (target as HTMLElement).blur();
+        void focusCell("candidates", feed.current);
+      }
+      return;
+    }
+    const act = action(event, "list");
+    if (act === null) {
+      return;
+    }
+    const cell = target?.closest<HTMLElement>("[data-cell]") ?? null;
+    const region: Region =
+      cell?.closest("[data-region]")?.getAttribute("data-region") === "finals"
+        ? "finals"
+        : "candidates";
+    switch (act) {
+      case "left":
+      case "right":
+      case "up":
+      case "down":
+        event.preventDefault();
+        if (cell === null) {
+          void focusCell("candidates", feed.current);
+        } else {
+          move(cell, region, act);
+        }
+        return;
+      case "final":
+        if (cell !== null) {
+          event.preventDefault();
+          const id = Number(cell.dataset.id);
+          if (region === "finals") {
+            openFinal(id);
+          } else {
+            finalOf(id);
+          }
+        }
+        return;
+      case "prompt":
+        event.preventDefault();
+        form.focus();
+        return;
+      case "help":
+        event.preventDefault();
+        openKeys();
+        return;
+    }
+  }
+
+  function openKeys() {
+    beforeKeys =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    keysOpen = true;
+  }
+
+  function closeKeys() {
+    keysOpen = false;
+    const to = beforeKeys;
+    beforeKeys = null;
+    void tick().then(() => to?.focus());
+  }
 </script>
+
+<svelte:window {onkeydown} />
 
 <svelte:head>
   <title>image-desk</title>
 </svelte:head>
 
-<Header />
+<Header onkeys={openKeys} />
 
-<main class="content" data-state={desk.state}>
+<main class="content desk" data-state={desk.state}>
   {#if desk.state === "loading"}
     <p class="state">
       <span class="spinner" aria-hidden="true"></span>読み込み中…
@@ -27,6 +238,47 @@
       </button>
     </div>
   {:else}
-    <ModelPicker />
+    <aside class="side">
+      <GachaForm />
+      <FinalList onopen={(id) => openFinal(id)} />
+    </aside>
+    <GachaFeed {now} onopen={openCandidate} onreuse={reuse} />
   {/if}
 </main>
+
+{#if viewing?.kind === "candidate"}
+  <CandidateViewer
+    id={viewing.id}
+    onmove={moveTo}
+    onclose={closeViewer}
+    onfinal={(id) => openFinal(id, "candidates")}
+  />
+{:else if viewing?.kind === "final"}
+  <FinalViewer id={viewing.id} onclose={closeViewer} />
+{/if}
+
+{#if keysOpen}
+  <KeysModal onclose={closeKeys} />
+{/if}
+
+<style lang="sass">
+  .desk
+    display: flex
+    flex-direction: column
+    gap: var(--sp-5)
+
+  .side
+    display: flex
+    flex-direction: column
+    gap: var(--sp-5)
+    min-width: 0
+
+  // wide windows hold the form and the finished pictures beside the candidates
+  // (DESIGN.md, ガチャの画面)
+  @media (min-width: 1024px)
+    .desk[data-state="ready"]
+      display: grid
+      grid-template-columns: 400px minmax(0, 1fr)
+      align-items: start
+      max-width: 1600px
+</style>

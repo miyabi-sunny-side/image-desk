@@ -207,15 +207,14 @@ impl Worker {
         graph
     }
 
-    /// Keeps `bytes`, the picture `ComfyUI` showed for `job`: a draft as a WebP, a finished
-    /// picture as the PNG it is.
+    /// Keeps `bytes`, the picture `ComfyUI` showed for `job`, as a small WebP, and a finished
+    /// picture as the PNG it is beside it.
     fn keep(&self, job: &Job, bytes: &[u8]) {
-        let kept = match job.kind {
-            Kind::Draft => picture::webp(bytes),
-            Kind::Final => Ok(bytes.to_vec()),
-        };
-        let done = match kept {
-            Ok(kept) => self.jobs.drawn(job.id, job.kind, &kept),
+        let done = match picture::small(bytes) {
+            Ok(small) => {
+                let whole = (job.kind == Kind::Final).then_some(bytes);
+                self.jobs.drawn(job.id, &small, whole)
+            }
             Err(why) => self.jobs.failed(job.id, why).map(|()| false),
         };
         match done {

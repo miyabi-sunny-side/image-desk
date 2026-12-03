@@ -248,6 +248,28 @@ impl Page {
         }
     }
 
+    /// Presses and lets go of each of `keys` in turn, as a keyboard would, on what holds the
+    /// focus: a key is a character, or one of the codes of `WebDriver` for the keys that are
+    /// none (`\u{E015}` for the arrow down).
+    pub async fn keys(&self, keys: &[&str]) {
+        let actions: Vec<Value> = keys
+            .iter()
+            .flat_map(|key| {
+                [
+                    json!({"type": "keyDown", "value": key}),
+                    json!({"type": "keyUp", "value": key}),
+                ]
+            })
+            .collect();
+        let url = format!("{}/actions", self.session);
+        self.send(
+            reqwest::Method::POST,
+            &url,
+            &json!({"actions": [{"type": "key", "id": "keyboard", "actions": actions}]}),
+        )
+        .await;
+    }
+
     /// Has the page shown in `theme` ("dark" or "light", as the system would prefer it) in a
     /// window `width` by `height`, and waits until the page has taken the size.
     pub async fn look(&self, theme: &str, width: u32, height: u32) {

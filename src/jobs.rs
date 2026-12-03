@@ -2,9 +2,10 @@
 //! pictures are kept in, what tells the worker that there is something to do, and the
 //! revision that tells the page that something changed.
 //!
-//! A picture is kept as a file named by the id and the kind of its job (`12.webp` for a draft,
-//! `13.png` for a finished one) in the folder `pictures` of the state directory. The database
-//! keeps no path, so that the state directory can be moved, and the same on every system.
+//! A picture is kept as files named by the id of its job in the folder `pictures` of the state
+//! directory: every job drawn has a small WebP (`12.webp`), and a finished one its whole PNG
+//! (`13.png`) as well. The database keeps no path, so that the state directory can be moved,
+//! and the same on every system.
 use image_desk_catalog::Family;
 use rusqlite::Connection;
 use serde::Serialize;
@@ -19,6 +20,7 @@ use std::{
 use tokio::sync::{Notify, watch};
 
 use crate::orders::Recipe;
+use crate::picture;
 use crate::queue::{self, Kind, State};
 use crate::store::{self, FinalView, GachaView, Job, Refused};
 
@@ -76,12 +78,21 @@ pub fn now() -> i64 {
     i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
 }
 
-/// The name of the file of the picture of job `id`, which draws `kind`.
+/// What of the picture of a job is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Size {
+    /// The small WebP every job drawn has: a draft as it is, a finished picture shrunk.
+    Small,
+    /// The whole PNG, which a finished picture has.
+    Whole,
+}
+
+/// The name of the file of the picture of job `id` of `size`.
 #[must_use]
-pub fn file_name(id: i64, kind: Kind) -> String {
-    match kind {
-        Kind::Draft => format!("{id}.webp"),
-        Kind::Final => format!("{id}.png"),
+pub fn file_name(id: i64, size: Size) -> String {
+    match size {
+        Size::Small => format!("{id}.webp"),
+        Size::Whole => format!("{id}.png"),
     }
 }
 
@@ -123,8 +134,8 @@ impl Jobs {
         self.shared.wake.notify_one();
     }
 
-    fn path(&self, id: i64, kind: Kind) -> PathBuf {
-        self.shared.pictures.join(file_name(id, kind))
+    fn path(&self, id: i64, size: Size) -> PathBuf {
+        self.shared.pictures.join(file_name(id, size))
     }
 
     /// The number of this database among others.
@@ -252,13 +263,15 @@ impl Jobs {
             let ids = Self::ids(&db, kind, id)?;
             let deleted = store::delete(&mut db, &ids)?;
             let mut failed = Vec::new();
-            for (id, kind) in deleted {
-                let path = self.path(id, kind);
-                match std::fs::remove_file(&path) {
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        failed.push(format!("{}: {error}", path.display()));
+            for (id, _) in deleted {
+                for size in [Size::Small, Size::Whole] {
+                    let path = self.path(id, size);
+                    match std::fs::remove_file(&path) {
+                        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                            failed.push(format!("{}: {error}", path.display()));
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
             if failed.is_empty() {
@@ -271,13 +284,15 @@ impl Jobs {
         result
     }
 
-    /// The picture of job `id`, which draws `kind`, once it is drawn.
+    /// The picture of `size` of job `id`, which draws `kind`, once it is drawn. A finished
+    /// picture drawn before it was kept small as well is made small when it is first asked
+    /// for so.
     ///
     /// # Errors
     ///
-    /// [`Refused`] when there is no such job of `kind`, it is not drawn, or its file cannot be
-    /// read.
-    pub fn picture(&self, kind: Kind, id: i64) -> Result<Vec<u8>, Refused> {
+    /// [`Refused`] when there is no such job of `kind`, it is not drawn, a draft is asked for
+    /// whole, or its file cannot be read.
+    pub fn picture(&self, kind: Kind, id: i64, size: Size) -> Result<Vec<u8>, Refused> {
         let found = store::kind(&self.db(), id)?;
         match found {
             Some((of, State::Done)) if of == kind => {}
@@ -288,9 +303,29 @@ impl Jobs {
             }
             _ => return Err(Refused::NotFound(format!("no picture {id}"))),
         }
-        let path = self.path(id, kind);
-        std::fs::read(&path)
-            .map_err(|error| Refused::Failed(format!("{}: {error}", path.display())))
+        if kind == Kind::Draft && size == Size::Whole {
+            return Err(Refused::NotFound(format!("a draft is kept small: {id}")));
+        }
+        let path = self.path(id, size);
+        let read = |path: &Path| {
+            std::fs::read(path)
+                .map_err(|error| Refused::Failed(format!("{}: {error}", path.display())))
+        };
+        match std::fs::read(&path) {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && kind == Kind::Final
+                    && size == Size::Small =>
+            {
+                let small =
+                    picture::small(&read(&self.path(id, Size::Whole))?).map_err(Refused::Failed)?;
+                write(&path, &small)
+                    .map_err(|error| Refused::Failed(format!("{}: {error}", path.display())))?;
+                Ok(small)
+            }
+            Err(error) => Err(Refused::Failed(format!("{}: {error}", path.display()))),
+            Ok(bytes) => Ok(bytes),
+        }
     }
 
     /// Where the queue stands.
@@ -399,21 +434,27 @@ impl Jobs {
         ))
     }
 
-    /// Keeps `picture` as the picture of job `id`, which draws `kind`, and has the job drawn,
-    /// if it is still being drawn: answers whether it was.
+    /// Keeps `small` as the small picture of job `id`, and `whole` as its whole one when it
+    /// draws a finished picture, and has the job drawn, if it is still being drawn: answers
+    /// whether it was.
     ///
     /// # Errors
     ///
-    /// [`Refused`] when the picture could not be written, or the database failed.
-    pub fn drawn(&self, id: i64, kind: Kind, picture: &[u8]) -> Result<bool, Refused> {
+    /// [`Refused`] when a picture could not be written, or the database failed.
+    pub fn drawn(&self, id: i64, small: &[u8], whole: Option<&[u8]>) -> Result<bool, Refused> {
         let kept = {
             let db = self.db();
             if !matches!(store::kind(&db, id)?, Some((_, State::Running))) {
                 return Ok(false);
             }
-            let path = self.path(id, kind);
-            write(&path, picture)
-                .map_err(|error| Refused::Failed(format!("{}: {error}", path.display())))?;
+            let pictures = [(Size::Whole, whole), (Size::Small, Some(small))];
+            for (size, bytes) in pictures {
+                if let Some(bytes) = bytes {
+                    let path = self.path(id, size);
+                    write(&path, bytes)
+                        .map_err(|error| Refused::Failed(format!("{}: {error}", path.display())))?;
+                }
+            }
             store::finish(&db, id, Ok(()), now())?
         };
         self.changed();

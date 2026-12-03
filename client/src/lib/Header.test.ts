@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import Header from "./Header.svelte";
 import { THEME_STORAGE_KEY } from "./theme";
@@ -48,6 +48,23 @@ describe("Header menu and theme flow", () => {
     await fireEvent.click(
       screen.getByRole("button", { name: "メニューを閉じる" }),
     );
+    expect(screen.queryByRole("navigation")).toBeNull();
+  });
+
+  it("offers the list of the keys after the theme, where the page has one", async () => {
+    const onkeys = vi.fn();
+    render(Header, { props: { onkeys } });
+    await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
+    const items = [
+      ...screen.getByRole("navigation").querySelectorAll("button"),
+    ];
+    expect(items.map((item) => item.textContent?.trim())).toEqual([
+      "テーマ設定",
+      "キー操作",
+    ]);
+
+    await fireEvent.click(items[1]);
+    expect(onkeys).toHaveBeenCalledOnce();
     expect(screen.queryByRole("navigation")).toBeNull();
   });
 

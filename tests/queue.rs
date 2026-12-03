@@ -12,6 +12,8 @@ use server::Server;
 mod listing;
 #[path = "support/painter.rs"]
 mod painter;
+#[path = "support/painter_control.rs"]
+mod painter_control;
 #[path = "support/server.rs"]
 mod server;
 
@@ -408,8 +410,17 @@ async fn a_finished_picture_is_drawn_before_the_drafts_that_wait_as_its_candidat
         "the PNG as it was made"
     );
     assert!(rig.pictures().join(format!("{id}.png")).is_file());
+    let (status, kind, small) = rig.bytes(&format!("/api/finals/{id}/small")).await;
+    assert_eq!((status, kind.as_str()), (200, "image/webp"));
+    assert_eq!(webp_size(&small), (256, 384), "shrunk as a draft is");
     let (_, finals) = rig.get("/api/finals").await;
     assert_eq!(finals["finals"][0]["id"], *id);
+    let (_, first) = rig.get(&format!("/api/gachas/{}", first["id"])).await;
+    assert_eq!(
+        first["candidates"][0]["final"],
+        json!({"id": id, "state": "done"}),
+        "the candidate tells its finished picture"
+    );
     let (status, _, _) = rig.bytes(&format!("/api/candidates/{id}/picture")).await;
     assert_eq!(status, 404, "a finished picture is no candidate");
 }
@@ -623,17 +634,29 @@ async fn deleting_a_gacha_takes_its_pictures_and_leaves_its_finished_pictures() 
     assert_eq!(left["recipe"], gacha["recipe"]);
     let picture = format!("/api/finals/{}/picture", finished["id"]);
     assert_eq!(rig.bytes(&picture).await.0, 200);
+    // the small one is there without its candidate, and made again from the PNG when lost
+    let small = format!("/api/finals/{}/small", finished["id"]);
+    let kept = rig.pictures().join(format!("{}.webp", finished["id"]));
+    let (status, _, first) = rig.bytes(&small).await;
+    assert_eq!(status, 200);
+    std::fs::remove_file(&kept).expect("the small picture was kept");
+    let (status, kind, again) = rig.bytes(&small).await;
+    assert_eq!((status, kind.as_str()), (200, "image/webp"));
+    assert_eq!(webp_size(&again), webp_size(&first));
+    assert!(kept.is_file(), "made again and kept");
 
     assert_eq!(
         rig.delete(&format!("/api/finals/{}", finished["id"])).await,
         204
     );
     assert_eq!(rig.bytes(&picture).await.0, 404);
+    assert_eq!(rig.bytes(&small).await.0, 404);
     assert!(
         !rig.pictures()
             .join(format!("{}.png", finished["id"]))
             .exists()
     );
+    assert!(!kept.exists(), "the small picture goes with it");
     assert_eq!(
         rig.delete(&format!("/api/finals/{}", finished["id"])).await,
         404

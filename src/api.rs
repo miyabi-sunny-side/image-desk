@@ -12,7 +12,7 @@ use serde_json::json;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::Desk;
-use crate::jobs::Status;
+use crate::jobs::{Size, Status};
 use crate::orders::{self, Asked};
 use crate::queue::Kind;
 use crate::store::{FinalView, GachaView, Refused};
@@ -33,6 +33,7 @@ pub fn routes() -> Router<Desk> {
         .route("/finals/{id}", get(final_view).delete(delete_final))
         .route("/finals/{id}/cancel", post(cancel_final))
         .route("/finals/{id}/picture", get(final_picture))
+        .route("/finals/{id}/small", get(final_small))
         .route("/queue", get(queue))
 }
 
@@ -171,7 +172,7 @@ async fn delete_gacha(State(desk): State<Desk>, Id(id): Id) -> Result<StatusCode
 }
 
 async fn candidate_picture(State(desk): State<Desk>, Id(id): Id) -> Result<Response, Failure> {
-    let bytes = desk.jobs.picture(Kind::Draft, id)?;
+    let bytes = desk.jobs.picture(Kind::Draft, id, Size::Small)?;
     Ok(picture("image/webp", None, bytes))
 }
 
@@ -245,8 +246,14 @@ async fn delete_final(State(desk): State<Desk>, Id(id): Id) -> Result<StatusCode
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `GET /api/finals/{id}/small`: the finished picture as a small WebP, as a draft is.
+async fn final_small(State(desk): State<Desk>, Id(id): Id) -> Result<Response, Failure> {
+    let bytes = desk.jobs.picture(Kind::Final, id, Size::Small)?;
+    Ok(picture("image/webp", None, bytes))
+}
+
 async fn final_picture(State(desk): State<Desk>, Id(id): Id) -> Result<Response, Failure> {
-    let bytes = desk.jobs.picture(Kind::Final, id)?;
+    let bytes = desk.jobs.picture(Kind::Final, id, Size::Whole)?;
     Ok(picture(
         "image/png",
         Some(format!("image-desk-{id}.png")),

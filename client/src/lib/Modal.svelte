@@ -7,7 +7,14 @@
     title,
     onclose,
     children,
-  }: { title: string; onclose: () => void; children: Snippet } = $props();
+    size = "narrow",
+  }: {
+    title: string;
+    onclose: () => void;
+    children: Snippet;
+    /** How wide it is: a dialog of a few controls, or one that shows a picture. */
+    size?: "narrow" | "wide" | "full";
+  } = $props();
 
   let dialog = $state<HTMLElement | undefined>();
 
@@ -16,7 +23,16 @@
     (autofocus ?? dialog)?.focus();
   });
 
+  /** Whether this is the dialog on top: only that one answers the keys. */
+  function topmost(): boolean {
+    const open = document.querySelectorAll('[aria-modal="true"]');
+    return open[open.length - 1] === dialog;
+  }
+
   function onkeydown(event: KeyboardEvent) {
+    if (!topmost()) {
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       onclose();
@@ -25,9 +41,11 @@
     if (event.key !== "Tab" || !dialog) {
       return;
     }
-    const focusables = dialog.querySelectorAll<HTMLElement>(
-      "button, a[href], input, select, textarea",
-    );
+    const focusables = [
+      ...dialog.querySelectorAll<HTMLElement>(
+        "button, a[href], input, select, textarea, summary",
+      ),
+    ].filter((element) => !element.matches(":disabled"));
     if (focusables.length === 0) {
       return;
     }
@@ -48,7 +66,7 @@
 <button class="scrim" type="button" aria-label="閉じる" onclick={onclose}
 ></button>
 <div
-  class="modal"
+  class="modal {size}"
   role="dialog"
   aria-modal="true"
   aria-label={title}
@@ -94,6 +112,26 @@
     background: var(--c-surface-raised)
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25)
 
+    // the dialog holds the keys when nothing in it does: it is no control to ring
+    &:focus-visible
+      outline: none
+
+    &.wide
+      width: min(760px, calc(100vw - 32px))
+
+    // as wide as what it shows, in a wide window
+    &.full
+      width: calc(100vw - 32px)
+
+      @media (min-width: 761px)
+        // centred between both sides, so that all of the window is there to fit into
+        left: 0
+        right: 0
+        margin-inline: auto
+        transform: translateY(-50%)
+        width: fit-content
+        max-width: min(1240px, calc(100vw - 32px))
+
   .modal-head
     display: flex
     align-items: center
@@ -102,6 +140,9 @@
 
     h2
       margin: 0
+      overflow: hidden
+      text-overflow: ellipsis
+      white-space: nowrap
       font-size: var(--fs-xl)
       font-weight: 600
       line-height: 1.3

@@ -6,8 +6,8 @@
 //! colour of its seed. It answers `GET`/`POST /queue`, `POST /interrupt`, `POST /free` and
 //! `GET /system_stats` as ComfyUI does, and notes what it was asked, in order.
 //!
-//! The test holds the prompt being made until it lets it through, has prompts of a seed fail,
-//! forgets prompts as a ComfyUI that started again would, and takes it down and up again.
+//! The test holds the prompt being made until it lets it through, and has prompts of a seed
+//! fail; what else it can do and tell of it is in `painter_control.rs`.
 use axum::{
     Json, Router,
     body::Bytes,
@@ -42,26 +42,26 @@ pub enum Asked {
 const GIB: u64 = 1 << 30;
 
 #[derive(Default)]
-struct World {
-    lists: Vec<Listed>,
-    asked: Vec<Asked>,
-    graphs: HashMap<String, Value>,
-    pending: VecDeque<String>,
-    running: Option<String>,
-    history: HashMap<String, Value>,
-    pictures: HashMap<String, Vec<u8>>,
+pub(crate) struct World {
+    pub(crate) lists: Vec<Listed>,
+    pub(crate) asked: Vec<Asked>,
+    pub(crate) graphs: HashMap<String, Value>,
+    pub(crate) pending: VecDeque<String>,
+    pub(crate) running: Option<String>,
+    pub(crate) history: HashMap<String, Value>,
+    pub(crate) pictures: HashMap<String, Vec<u8>>,
     /// Whether the prompt being made waits to be let through.
-    held: bool,
+    pub(crate) held: bool,
     /// How many prompts may still be made while held.
-    passes: usize,
+    pub(crate) passes: usize,
     /// Prompts of these seeds fail.
-    failing: HashSet<u64>,
+    pub(crate) failing: HashSet<u64>,
     /// Whether it answers nothing but 503.
-    down: bool,
+    pub(crate) down: bool,
     /// The most of the prompts it was given that it held at once, made or waiting.
-    most_at_once: usize,
+    pub(crate) most_at_once: usize,
     /// What it has free: more once it let go of its models.
-    free_memory: u64,
+    pub(crate) free_memory: u64,
 }
 
 /// The stand-in, serving until the runtime ends.
@@ -101,7 +101,7 @@ impl Painter {
         }
     }
 
-    fn world(&self) -> MutexGuard<'_, World> {
+    pub(crate) fn world(&self) -> MutexGuard<'_, World> {
         self.world.lock().expect("the world of the stand-in")
     }
 
@@ -110,88 +110,9 @@ impl Painter {
         self.world().passes += n;
     }
 
-    /// Makes every prompt as soon as it is its turn from now on.
-    pub fn release(&self) {
-        self.world().held = false;
-    }
-
-    /// Has the prompt being made wait to be let through from now on.
-    pub fn hold(&self) {
-        let mut world = self.world();
-        world.held = true;
-        world.passes = 0;
-    }
-
     /// Has the prompts of `seed` fail.
     pub fn fail(&self, seed: u64) {
         self.world().failing.insert(seed);
-    }
-
-    /// Forgets every prompt, as a ComfyUI that was started again.
-    pub fn forget(&self) {
-        let mut world = self.world();
-        world.pending.clear();
-        world.running = None;
-        world.history.clear();
-    }
-
-    /// Answers nothing but 503 while `down`.
-    pub fn down(&self, down: bool) {
-        self.world().down = down;
-    }
-
-    /// What it was asked, in order.
-    pub fn asked(&self) -> Vec<Asked> {
-        self.world().asked.clone()
-    }
-
-    /// The prompt ids of the graphs it was given, in order.
-    pub fn prompts(&self) -> Vec<String> {
-        self.asked()
-            .into_iter()
-            .filter_map(|asked| match asked {
-                Asked::Prompt(id) => Some(id),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The graph it was given under prompt `id`.
-    pub fn graph(&self, id: &str) -> Value {
-        self.world().graphs.get(id).cloned().expect("such a prompt")
-    }
-
-    /// The prompt being made.
-    pub fn running(&self) -> Option<String> {
-        self.world().running.clone()
-    }
-
-    /// The picture it made for prompt `id`.
-    pub fn picture(&self, id: &str) -> Option<Vec<u8>> {
-        let world = self.world();
-        let name = world.history.get(id)?["outputs"]["picture"]["images"][0]["filename"]
-            .as_str()?
-            .to_owned();
-        world.pictures.get(&name).cloned()
-    }
-
-    /// The most of the prompts it was given that it held at once.
-    pub fn most_at_once(&self) -> usize {
-        self.world().most_at_once
-    }
-
-    /// Waits until `holds` of it, at most ten seconds.
-    pub async fn until(&self, what: &str, holds: impl Fn(&Self) -> bool) {
-        for _ in 0..1000 {
-            if holds(self) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!(
-            "the stand-in never came to: {what}; it was asked {:?}",
-            self.asked()
-        );
     }
 }
 

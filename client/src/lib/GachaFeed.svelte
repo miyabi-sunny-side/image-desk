@@ -1,0 +1,150 @@
+<script lang="ts">
+  import { tick } from "svelte";
+
+  import type { Gacha } from "./api";
+  import ConfirmModal from "./ConfirmModal.svelte";
+  import { feed } from "./feed.svelte";
+  import GachaBlock from "./GachaBlock.svelte";
+
+  let {
+    now,
+    onopen,
+    onreuse,
+  }: {
+    now: number;
+    onopen: (id: number) => void;
+    onreuse: (gacha: Gacha) => void;
+  } = $props();
+
+  /** The gacha asked to be deleted, until it is or that is called off. */
+  let deleting = $state<Gacha | null>(null);
+
+  async function remove(gacha: Gacha) {
+    deleting = null;
+    const done = await feed.attempt(() => feed.remove(gacha.id));
+    await tick();
+    // the keys go on from the cell they act on now, or back to the button
+    const to = done
+      ? document.querySelector<HTMLElement>(
+          '[data-region="candidates"] [data-cell][tabindex="0"]',
+        )
+      : null;
+    (to ?? deleteButton(gacha.id))?.focus();
+  }
+
+  function deleteButton(id: number): HTMLElement | null {
+    return document.querySelector<HTMLElement>(
+      `[data-gacha="${id}"] button[aria-label="削除"]`,
+    );
+  }
+
+  function keep(gacha: Gacha) {
+    deleting = null;
+    void tick().then(() => deleteButton(gacha.id)?.focus());
+  }
+
+  // the cell the keys act on: the one last in focus while it is shown, else the first
+  const current = $derived(
+    feed.current !== null && feed.find(feed.current) !== null
+      ? feed.current
+      : (feed.gachas[0]?.candidates[0]?.id ?? null),
+  );
+</script>
+
+<section class="feed" data-region="candidates" aria-label="ガチャ">
+  {#if feed.offline}
+    <p class="notice error" role="status">
+      <span class="spinner" aria-hidden="true"></span>サーバーに接続できません
+    </p>
+  {:else if feed.comfyuiError !== null}
+    <div class="notice" role="status">
+      <p class="error">ComfyUI に届かないため、生成を待っています</p>
+      <details>
+        <summary>詳細</summary>
+        <p class="cause">{feed.comfyuiError}</p>
+      </details>
+    </div>
+  {/if}
+  {#if feed.failure !== null}
+    <p class="notice error" role="alert">できませんでした: {feed.failure}</p>
+  {/if}
+  {#if feed.state === "loading"}
+    <p class="state">
+      <span class="spinner" aria-hidden="true"></span>読み込み中…
+    </p>
+  {:else if feed.state === "error"}
+    <div class="state-wrap">
+      <p class="state error">ガチャを読み込めませんでした</p>
+      <button class="btn" type="button" onclick={() => void feed.start()}>
+        再試行
+      </button>
+    </div>
+  {:else if feed.gachas.length === 0}
+    <p class="state">まだありません</p>
+  {:else}
+    {#each feed.gachas as gacha (gacha.id)}
+      <GachaBlock
+        {gacha}
+        {current}
+        {now}
+        {onopen}
+        onfocus={(id) => (feed.current = id)}
+        {onreuse}
+        oncancel={(gacha) => void feed.attempt(() => feed.cancel(gacha.id))}
+        ondelete={(gacha) => (deleting = gacha)}
+      />
+    {/each}
+    {#if feed.moreGachas}
+      <button
+        class="btn more"
+        type="button"
+        onclick={() => void feed.attempt(() => feed.moreOfGachas())}
+      >
+        もっと見る
+      </button>
+    {/if}
+  {/if}
+</section>
+
+{#if deleting !== null}
+  {@const gacha = deleting}
+  <ConfirmModal
+    title="ガチャを削除"
+    message="候補 {gacha.candidates
+      .length} 枚の下書きを削除します。本番は残ります。"
+    action="削除する"
+    onconfirm={() => void remove(gacha)}
+    onclose={() => keep(gacha)}
+  />
+{/if}
+
+<style lang="sass">
+  .feed
+    display: flex
+    flex-direction: column
+    gap: var(--sp-5)
+    min-width: 0
+
+  .notice
+    margin: 0
+    font-size: var(--fs-sm)
+    color: var(--c-muted)
+
+    p
+      margin: 0
+
+  .error
+    color: var(--c-danger)
+
+  .cause
+    overflow-wrap: anywhere
+
+  summary
+    cursor: pointer
+
+  .state
+    margin: 0
+
+  .more
+    align-self: center
+</style>

@@ -6,10 +6,9 @@ work in an SQLite database, and drives a [ComfyUI](https://github.com/comfyanony
 API for the pictures.
 
 The server offers the models of its [catalog](#models) and tells which of them the ComfyUI it is
-set to has installed. Through its [HTTP API](#http-api) it draws a gacha (many quick drafts of
-one prompt, each of its own seed), keeps the drafts as small WebP pictures, and draws the
-finished PNG of a chosen draft. The page lets you choose a model; drawing from the page is not
-part of it yet.
+set to has installed. From its [page](#the-page) or its [HTTP API](#http-api) it draws a gacha
+(many quick drafts of one prompt, each of its own seed), keeps the drafts as small WebP
+pictures, and draws the finished PNG of a chosen draft.
 
 On Windows, the [launcher](#launcher) comes with the server: a window that installs ComfyUI
 with everything it runs in, and starts and stops it. Installing the models and starting the
@@ -55,6 +54,29 @@ answers the [models](#models) with whether each can be drawn with. Stop the serv
 usage: image-desk [--config FILE] [--state DIR]
        image-desk --version | --help
 ```
+
+## The page
+
+On the left are the form and the finished pictures, on the right the gachas, newest first (on a
+narrow screen they follow one another). Choose a model, which sets the size it recommends,
+write the prompt and press 回す. The candidates appear as 128px squares that fill in as each
+is drawn. Open one to see its draft at full size with the settings and seed it was drawn with,
+and ask for its finished picture (本番出力). A candidate whose finished picture was asked for
+shows where it stands. A finished picture opens fitted to the window or at its own size, and
+保存 downloads the PNG.
+
+Each gacha can be cancelled, deleted (its finished pictures stay), or put back into the form to
+draw again. The page follows the server, so what it shows stays as it is after a reload.
+
+| Key | What it does |
+| --- | --- |
+| <kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd>, arrows | Move among the candidates; in an open candidate, go to the one before or after |
+| <kbd>Enter</kbd> | Open the candidate |
+| <kbd>f</kbd> | Ask for the finished picture, or open it once it is drawn |
+| <kbd>i</kbd> | Go to the prompt |
+| <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Draw, from the form |
+| <kbd>Esc</kbd> | Close, or leave the form for the candidates |
+| <kbd>?</kbd> | List the keys |
 
 ### Files
 
@@ -111,7 +133,7 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `GET /api/models` | The models of the catalogs, with whether each can be drawn with. |
 | `POST /api/gachas` | Draws a gacha: `{"model", "positive", "negative"?, "width"?, "height"?, "count", "seed"?}`. Answers 201 with the gacha and its waiting candidates. |
 | `GET /api/gachas?before=&limit=` | The gachas, newest first, each with its candidates (default 20, at most 100). |
-| `GET /api/gachas/{id}` | One gacha with its candidates. |
+| `GET /api/gachas/{id}` | One gacha with its candidates. Each candidate tells the finished picture last asked for from it (`final`: `{"id", "state"}` or `null`). |
 | `POST /api/gachas/{id}/cancel` | Cancels the candidates of the gacha that are still to be drawn. |
 | `DELETE /api/gachas/{id}` | Deletes the gacha, its candidates and their pictures. Finished pictures made from it stay. |
 | `GET /api/candidates/{id}/picture` | The draft of a drawn candidate, as WebP. |
@@ -121,6 +143,7 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `POST /api/finals/{id}/cancel` | Cancels the finished picture if it is still to be drawn. |
 | `DELETE /api/finals/{id}` | Deletes the finished picture and its PNG. |
 | `GET /api/finals/{id}/picture` | The finished picture, as PNG. |
+| `GET /api/finals/{id}/small` | The finished picture shrunk to a WebP whose longest side is 384px, as a draft is. |
 | `GET /api/queue?after=` | Where the queue stands: `revision`, the job being drawn, how many wait, and why ComfyUI cannot be reached while it cannot. |
 
 A gacha takes the settings the catalog recommends for its model when it is asked for (size,

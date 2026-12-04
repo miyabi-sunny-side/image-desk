@@ -114,6 +114,14 @@ class EditDesk {
         : null;
   }
 
+  /** Lets go of finished picture `id`, gone from the shelf, if it is one of the pictures. */
+  forget(id: number): void {
+    if (this.draft.inputs.includes(id)) {
+      this.draft.inputs = this.draft.inputs.filter((one) => one !== id);
+      this.note = null;
+    }
+  }
+
   move(index: number, step: -1 | 1): void {
     this.draft.inputs = moved(this.draft.inputs, index, step);
   }

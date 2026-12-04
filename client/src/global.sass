@@ -123,6 +123,26 @@ a
 .btn:hover
   background: var(--c-hover-1)
 
+.btn:disabled
+  opacity: 0.5
+  cursor: default
+
+// the one thing a screen is for (drawing, editing, drawing again): filled with the accent
+.btn.primary
+  min-height: 44px
+  border-color: var(--c-accent)
+  background: var(--c-accent)
+  color: var(--c-surface-raised)
+  font-weight: 600
+
+  &:hover:not(:disabled)
+    background: var(--c-accent)
+    filter: brightness(1.08)
+
+  .spinner
+    border-color: var(--c-surface-raised)
+    border-right-color: transparent
+
 .icon-btn
   display: inline-flex
   align-items: center

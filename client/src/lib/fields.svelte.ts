@@ -11,10 +11,16 @@ class Fields {
 
   /** Keeps `element` as the field `id` while it is there. */
   register(id: FieldId, element: HTMLTextAreaElement | null): void {
-    if (element === null) {
-      this.#elements.delete(id);
-    } else {
+    if (element !== null) {
       this.#elements.set(id, element);
+    }
+  }
+
+  /** Lets `element` go as the field `id`, unless another of the same name took its place: the
+   * prompt of the desk shown when the desks change over. */
+  release(id: FieldId, element: HTMLTextAreaElement | null): void {
+    if (this.#elements.get(id) === element) {
+      this.#elements.delete(id);
     }
   }
 

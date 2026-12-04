@@ -18,7 +18,9 @@ export type Action =
   | "save"
   | "relay"
   | "select"
-  | "unselect";
+  | "unselect"
+  | "gachas"
+  | "edits";
 
 /** Where a key is pressed: among the cells, in the viewer of a candidate, or in a field. */
 export type Where = "list" | "viewer" | "field";
@@ -49,6 +51,8 @@ const LIST: Record<string, Action> = {
   a: "relay",
   x: "select",
   Escape: "unselect",
+  g: "gachas",
+  e: "edits",
   "?": "help",
 };
 
@@ -344,11 +348,26 @@ export const GROUPS: Record<
   loras: ["履歴", "全般"],
 };
 
-/** The lines of the help, with the keys of macOS when `mac`. */
-export function shortcuts(mac: boolean): Shortcut[] {
+/** The lines of the help, with the keys of macOS when `mac`, for the desk `desk` (the edits
+ * name their prompt the instruction, and their asking an edit). */
+export function shortcuts(
+  mac: boolean,
+  desk: "gacha" | "edit" = "gacha",
+): Shortcut[] {
   const control = mac ? "Control" : "Ctrl";
+  const edits = desk === "edit";
   return [
     ...SHORTCUTS,
+    {
+      keys: ["i"],
+      description: edits ? "指示へ" : "プロンプトへ",
+      group: "入力",
+    },
+    {
+      keys: ["Ctrl+Enter"],
+      description: `${edits ? "加工する" : "回す"}（一覧が出ていても）`,
+      group: "入力",
+    },
     {
       keys: ["↓", `${control}+↓`, `${control}+J`],
       description: "候補へ入る・次の候補へ",
@@ -480,16 +499,12 @@ const SHORTCUTS: readonly Shortcut[] = [
     description: "本番出力を頼む・できた本番を開く",
     group: "拡大中",
   },
-  { keys: ["i"], description: "プロンプトへ", group: "入力" },
+  { keys: ["g"], description: "ガチャへ", group: "全般" },
+  { keys: ["e"], description: "加工へ", group: "全般" },
   {
     keys: ["a"],
     description: "棚の絵を加工の入力へ渡す（加工の画面へ移る）",
     group: "一覧",
-  },
-  {
-    keys: ["Ctrl+Enter"],
-    description: "回す（一覧が出ていても）",
-    group: "入力",
   },
   {
     keys: ["Shift+↑", "Shift+↓", "Shift+K", "Shift+J"],

@@ -16,6 +16,7 @@
     redone,
     stroked,
     undone,
+    withheld,
     type Hands,
     type Point,
     type Stroke,
@@ -23,6 +24,7 @@
   import Modal from "./Modal.svelte";
   import { models } from "./models.svelte";
   import PromptField from "./PromptField.svelte";
+  import { editable } from "./keys";
   import { sizeOf } from "./shelf";
   import { untrack } from "svelte";
 
@@ -65,6 +67,15 @@
         ? "描き直しに使えるSDXLのモデルがありません。"
         : null,
   );
+
+  /** How much of the picture the hands painted. */
+  const painted = $derived(
+    coverage(rasterized(hands.done, size.width, size.height)),
+  );
+  /** Why it cannot be asked for yet, told by the button that asks. */
+  const why = $derived(unable ?? withheld(painted, prompt));
+
+  let holder = $state<HTMLElement | undefined>();
 
   /** Where `event` is on the picture, in its own pixels. */
   function pointOf(event: PointerEvent): Point {
@@ -163,26 +174,12 @@
   }
 
   async function submit() {
-    if (sending || unable !== null || chosen === null) {
+    if (sending || why !== null || chosen === null) {
       return;
     }
     failed = null;
     asked = null;
     const mask = rasterized(hands.done, size.width, size.height);
-    const painted = coverage(mask);
-    if (painted === "none") {
-      failed = "塗った所がありません。描き直す所を塗ってください";
-      return;
-    }
-    if (painted === "all") {
-      failed =
-        "絵の全部を塗ると描き直せません。全体を変えるなら加工を使ってください";
-      return;
-    }
-    if (prompt.trim() === "") {
-      failed = "描くものを入力してください";
-      return;
-    }
     sending = true;
     try {
       const url = maskPng(
@@ -208,20 +205,27 @@
     }
   }
 
-  /** The keys of the dialog: the brush, the hands and the asking; a field keeps its own. */
+  /** The keys of the dialog, wherever the keys are in it: the brush, the hands and the asking;
+   * what is typed into keeps its own. */
   function onkeydown(event: KeyboardEvent) {
     if (event.isComposing || event.defaultPrevented) {
       return;
     }
-    const target = event.target as HTMLElement | null;
-    const typing = target?.closest("input[type=text], textarea") != null;
+    const open = document.querySelectorAll('[aria-modal="true"]');
+    if (
+      holder === undefined ||
+      open[open.length - 1]?.contains(holder) !== true
+    ) {
+      return;
+    }
+    const target = event.target instanceof Element ? event.target : null;
     const control = event.ctrlKey || event.metaKey;
     if (control && event.key === "Enter") {
       event.preventDefault();
       void submit();
       return;
     }
-    if (typing) {
+    if (editable(target)) {
       return;
     }
     const key = event.key.toLowerCase();
@@ -264,22 +268,30 @@
   }
 </script>
 
+<svelte:window {onkeydown} />
+
 <Modal title="一部を描き直す" size="full" {onclose}>
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="inpaint" {onkeydown}>
-    <div class="stage" style:--ratio="{size.width} / {size.height}">
-      <img src={finalPicture(picture.id)} alt="描き直す絵" />
-      <canvas
-        width={size.width}
-        height={size.height}
-        class:hidden={!shown}
-        aria-label="塗る面"
-        bind:this={canvas}
-        {onpointerdown}
-        {onpointermove}
-        {onpointerup}
-        onpointercancel={onpointerup}
-      ></canvas>
+  <div class="inpaint" bind:this={holder}>
+    <!-- the picture as large as what is left of the dialog lets it be -->
+    <div class="room">
+      <div class="stage" style:--ratio={size.width / size.height}>
+        <img src={finalPicture(picture.id)} alt="描き直す絵" />
+        <!-- the keys begin on it: the brush's keys work from it at once -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <canvas
+          width={size.width}
+          height={size.height}
+          class:hidden={!shown}
+          aria-label="塗る面"
+          tabindex="0"
+          data-autofocus
+          bind:this={canvas}
+          {onpointerdown}
+          {onpointermove}
+          {onpointerup}
+          onpointercancel={onpointerup}
+        ></canvas>
+      </div>
     </div>
     <div class="controls">
       <div class="tools" role="group" aria-label="塗る道具">
@@ -306,42 +318,45 @@
           <Icon name="undo-2" />
         </button>
         <button
+          class="icon-btn"
           type="button"
-          class="tool"
+          aria-label="やり直し"
+          title="やり直し（Ctrl+Shift+Z）"
           disabled={hands.undone.length === 0}
-          onclick={redo}>やり直し</button
+          onclick={redo}
         >
+          <Icon name="redo-2" />
+        </button>
         <button
+          class="icon-btn"
           type="button"
-          class="tool"
+          aria-label="全部消す"
+          title="全部消す"
           disabled={hands.done.length === 0}
-          onclick={clear}>全部消す</button
+          onclick={clear}
         >
+          <Icon name="trash" />
+        </button>
         <button
+          class="icon-btn"
           type="button"
-          class="tool"
+          aria-label="塗りを隠す"
+          title="塗りを隠す（v）"
           aria-pressed={!shown}
-          onclick={() => (shown = !shown)}>塗りを隠す</button
+          onclick={() => (shown = !shown)}
         >
+          <Icon name="eye-off" />
+        </button>
       </div>
-      <label class="range">
+      <label class="range inline">
         <span>筆の太さ <span class="value">{brush * 2}px</span></span>
         <input
           type="range"
           min={LEAST}
           max={MOST}
           step="1"
+          aria-valuetext="{brush * 2}px"
           bind:value={brush}
-        />
-      </label>
-      <label class="range">
-        <span>縁のぼかし <span class="value">{feather}px</span></span>
-        <input
-          type="range"
-          min="0"
-          max={Math.round(short * 0.05)}
-          step="1"
-          bind:value={feather}
         />
       </label>
       <PromptField
@@ -351,77 +366,107 @@
         bind:value={prompt}
         model={chosen}
       />
-      <label class="field">
-        <span class="label">モデル（SDXL）</span>
-        <select
-          value={chosen ?? ""}
-          disabled={sdxl.length === 0}
-          onchange={(event) => (model = event.currentTarget.value)}
+      <div class="ask">
+        <button
+          class="btn primary"
+          type="button"
+          disabled={why !== null || sending}
+          aria-busy={sending}
+          aria-describedby={why === null ? undefined : "inpaint-why"}
+          onclick={() => void submit()}
         >
-          {#if chosen === null}
-            <option value="" disabled>使えるモデルがありません</option>
-          {/if}
-          {#each sdxl as one (one.id)}
-            <option value={one.id}>{one.name}</option>
-          {/each}
-        </select>
-      </label>
-      <label class="range">
-        <span>描き直しの強さ <span class="value">{strength}</span></span>
-        <input
-          type="range"
-          min="0.05"
-          max="1"
-          step="0.05"
-          bind:value={strength}
-        />
-      </label>
-      <div class="more">
-        <label class="field">
-          <span class="label">枚数</span>
-          <input type="number" min="1" max="16" bind:value={count} />
-        </label>
-        <label class="field">
-          <span class="label">seed</span>
-          <input type="number" placeholder="自動" bind:value={seed} />
-        </label>
+          {#if sending}<span class="spinner" aria-hidden="true"
+            ></span>{/if}描き直す
+        </button>
+        {#if why !== null}
+          <p class="muted" id="inpaint-why" role="status">{why}</p>
+        {/if}
+        {#if failed !== null}
+          <p class="error" role="alert">{failed}</p>
+        {/if}
+        {#if asked !== null}
+          <p class="done" role="status">{asked}</p>
+        {/if}
       </div>
-      {#if unable !== null}
-        <p class="muted" role="status">{unable}</p>
-      {/if}
-      <button
-        class="btn primary"
-        type="button"
-        disabled={unable !== null || sending}
-        aria-busy={sending}
-        onclick={() => void submit()}
-      >
-        {#if sending}<span class="spinner" aria-hidden="true"
-          ></span>{/if}描き直す
-      </button>
-      {#if failed !== null}
-        <p class="error" role="alert">{failed}</p>
-      {/if}
-      {#if asked !== null}
-        <p class="done" role="status">{asked}</p>
-      {/if}
+      <details class="settings">
+        <summary>モデル・強さ・枚数など</summary>
+        <div class="inside">
+          <label class="range">
+            <span>縁のぼかし <span class="value">{feather}px</span></span>
+            <input
+              type="range"
+              min="0"
+              max={Math.round(short * 0.05)}
+              step="1"
+              aria-valuetext="{feather}px"
+              bind:value={feather}
+            />
+          </label>
+          <label class="field">
+            <span class="label">モデル（SDXL）</span>
+            <select
+              value={chosen ?? ""}
+              disabled={sdxl.length === 0}
+              onchange={(event) => (model = event.currentTarget.value)}
+            >
+              {#if chosen === null}
+                <option value="" disabled>使えるモデルがありません</option>
+              {/if}
+              {#each sdxl as one (one.id)}
+                <option value={one.id}>{one.name}</option>
+              {/each}
+            </select>
+          </label>
+          <label class="range">
+            <span>描き直しの強さ <span class="value">{strength}</span></span>
+            <input
+              type="range"
+              min="0.05"
+              max="1"
+              step="0.05"
+              bind:value={strength}
+            />
+          </label>
+          <div class="more">
+            <label class="field">
+              <span class="label">枚数</span>
+              <input type="number" min="1" max="16" bind:value={count} />
+            </label>
+            <label class="field">
+              <span class="label">seed</span>
+              <input type="number" placeholder="自動" bind:value={seed} />
+            </label>
+          </div>
+        </div>
+      </details>
     </div>
   </div>
 </Modal>
 
 <style lang="sass">
+  // the whole of the dialog below its head: the picture takes what the controls leave, so that
+  // it is seen whole with the button that asks, in any window (Modal: 80dvh, its head and edges)
   .inpaint
-    display: grid
-    gap: var(--sp-4)
+    display: flex
+    flex-direction: column
+    gap: var(--sp-3)
+    height: calc(80dvh - 84px)
+    min-height: 0
 
     @media (min-width: 1024px)
+      display: grid
       grid-template-columns: minmax(0, 1fr) 320px
-      align-items: start
+      grid-template-rows: minmax(0, 1fr)
 
-  // the picture whole within the dialog, the mask over it at the same place
+  // where the picture is fitted: as wide and high as it is left
+  .room
+    flex: 1 1 0
+    min-height: 120px
+    container-type: size
+
   .stage
     position: relative
-    width: min(100%, calc(70dvh * var(--ratio)))
+    width: min(100cqw, 100cqh * var(--ratio))
     aspect-ratio: var(--ratio)
     margin: 0 auto
 
@@ -445,11 +490,19 @@
       &.hidden
         opacity: 0
 
+      // the ring of the keys within the picture's edge
+      &:focus-visible
+        outline-offset: -2px
+
   .controls
     display: flex
     flex-direction: column
-    gap: var(--sp-3)
+    gap: var(--sp-2)
     min-width: 0
+
+    @media (min-width: 1024px)
+      gap: var(--sp-3)
+      overflow-y: auto
 
   .tools
     display: flex
@@ -471,13 +524,12 @@
       background: var(--c-accent-subtle)
       font-weight: 600
 
-    &:disabled
-      opacity: 0.5
-      cursor: default
-
   .icon-btn:disabled
     opacity: 0.5
     cursor: default
+
+  .icon-btn[aria-pressed="true"]
+    background: var(--c-accent-subtle)
 
   .range
     display: flex
@@ -487,6 +539,15 @@
 
     input
       width: 100%
+
+    // its name and the slider on one line
+    &.inline
+      flex-direction: row
+      align-items: center
+      gap: var(--sp-2)
+
+      > span
+        flex-shrink: 0
 
   .value
     margin-left: var(--sp-1)
@@ -519,8 +580,23 @@
     .field
       flex: 1
 
-  .primary
-    min-height: 44px
+  .ask
+    display: flex
+    flex-direction: column
+    gap: var(--sp-1)
+
+  .settings
+    font-size: var(--fs-sm)
+
+    summary
+      color: var(--c-muted)
+      cursor: pointer
+
+    .inside
+      display: flex
+      flex-direction: column
+      gap: var(--sp-3)
+      padding-top: var(--sp-2)
 
   p
     margin: 0

@@ -101,6 +101,10 @@ const TESTS: &[Test] = &[
         mask_painted
     ),
     test!(
+        "the picture drawn again is seen whole with the button that asks, without scrolling, in a narrow, a tall and a low window",
+        inpaint_in_the_windows
+    ),
+    test!(
         "the panel of the words leaves nothing under it, lets the menu open over it, and at 375 lets the end of the page and a cell the keys are on come above it",
         nothing_under_the_panel
     ),
@@ -1301,9 +1305,16 @@ async fn mask_painted(page: Arc<Page>, server: Arc<Server>) {
            return sent(url, init); \
          }; \
          const field = document.querySelector('#inpaint-prompt'); field.value = 'a blue bucket'; \
-         field.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertFromPaste'})); \
-         [...document.querySelectorAll('button')] \
-           .find((one) => one.textContent.trim() === '描き直す').click();",
+         field.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertFromPaste'}));",
+        Value::Null,
+    )
+    .await;
+    // the button waits for what is drawn there
+    page.until(
+        "the button can ask",
+        "const ask = [...document.querySelectorAll('button')] \
+           .find((one) => one.textContent.trim() === '描き直す'); \
+         if (!ask || ask.disabled) return false; ask.click(); return true;",
         Value::Null,
     )
     .await;
@@ -1317,6 +1328,62 @@ async fn mask_painted(page: Arc<Page>, server: Arc<Server>) {
     assert_eq!(mask["on"], 255, "the line is not white in the mask: {mask}");
     assert_eq!(mask["off"], 0, "the mask paints past the line: {mask}");
     page.forget(told).await;
+}
+
+/// Where the dialog of drawing again, its picture and the button that asks lie.
+const INPAINT_JS: &str = "
+const dialog = document.querySelector('[role=dialog]');
+const surface = dialog?.querySelector('canvas[aria-label=塗る面]');
+const ask = [...(dialog?.querySelectorAll('button') ?? [])].find((one) => one.textContent.trim() === '描き直す');
+if (!surface || !ask || surface.getBoundingClientRect().width === 0) return null;
+const box = (element) => { const at = element.getBoundingClientRect(); return [at.left, at.top, at.right, at.bottom]; };
+return { dialog: box(dialog), surface: box(surface), ask: box(ask),
+  scrolls: dialog.scrollHeight - dialog.clientHeight,
+  pageWidth: document.documentElement.scrollWidth };";
+
+async fn inpaint_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
+    for (width, height, least) in [(375, 812, 200.0), (768, 1024, 400.0), (1280, 720, 380.0)] {
+        let look = format!("{width}x{height}");
+        page.look("light", width, height).await;
+        open(&page, &server).await;
+        page.js(
+            "document.querySelector('[data-region=finals] [data-cell][data-state=done]').click();",
+            Value::Null,
+        )
+        .await;
+        page.until(
+            "the viewer opens",
+            "return document.querySelector('[data-inpaint]') !== null;",
+            Value::Null,
+        )
+        .await;
+        page.js(
+            "document.querySelector('[data-inpaint]').click();",
+            Value::Null,
+        )
+        .await;
+        let at = page
+            .until("the dialog is laid out", INPAINT_JS, Value::Null)
+            .await;
+        let dialog = numbers(&at["dialog"]);
+        let surface = numbers(&at["surface"]);
+        let ask = numbers(&at["ask"]);
+        assert_eq!(at["scrolls"], 0, "{look}: the dialog scrolls: {at}");
+        assert!(
+            surface[1] >= dialog[1] && surface[3] <= dialog[3] + 0.5,
+            "{look}: the picture is not whole in the dialog: {at}"
+        );
+        assert!(
+            ask[3] <= dialog[3] + 0.5 && ask[3] <= f64::from(height),
+            "{look}: the button that asks is out of view: {at}"
+        );
+        assert!(
+            (surface[2] - surface[0]).max(surface[3] - surface[1]) >= least,
+            "{look}: the picture is shown smaller than {least}px: {at}"
+        );
+        assert_eq!(at["pageWidth"], width, "{look}: {at}");
+        page.keys(&[ESCAPE]).await;
+    }
 }
 
 /// What lies under the panel of the words: the cells and the buttons of the pictures whose

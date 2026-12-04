@@ -10,6 +10,7 @@
   } from "./api";
   import { bundling } from "./bundling.svelte";
   import { heldBy, holders } from "./characters";
+  import { edit } from "./edit.svelte";
   import { feed } from "./feed.svelte";
   import Icon from "./Icon.svelte";
   import { action, editable } from "./keys";
@@ -142,8 +143,8 @@
     }
   }
 
-  const PREVIOUS = 'button[aria-label="前の本番"]';
-  const NEXT = 'button[aria-label="次の本番"]';
+  const PREVIOUS = 'button[aria-label="前の絵"]';
+  const NEXT = 'button[aria-label="次の絵"]';
   const DELETE = "button[data-delete]";
 
   function neighbour(step: -1 | 1): number | null {
@@ -187,14 +188,18 @@
   /** Deletes the picture; one a character holds is refused, and who holds it told. */
   async function remove() {
     failed = null;
+    // read before the deleting: the viewer may close meanwhile, its picture gone
+    const gone = id;
     try {
-      await feed.removeFinal(id);
+      await feed.removeFinal(gone);
+      // a picture gone from the shelf is no picture of the edit either
+      edit.forget(gone);
       onclose();
     } catch (error) {
       const names =
         error instanceof Refused && error.status === 409
           ? await fetchCharacters().then(
-              (all) => holders(all, id),
+              (all) => holders(all, gone),
               () => [],
             )
           : [];
@@ -251,7 +256,7 @@
             <button
               class="icon-btn"
               type="button"
-              aria-label="前の本番"
+              aria-label="前の絵"
               disabled={neighbour(-1) === null}
               onclick={() => move(-1)}
             >
@@ -260,7 +265,7 @@
             <button
               class="icon-btn"
               type="button"
-              aria-label="次の本番"
+              aria-label="次の絵"
               disabled={neighbour(1) === null}
               onclick={() => move(1)}
             >
@@ -351,8 +356,8 @@
           <div class="confirm" role="group" aria-label="削除の確認">
             <p>
               {final.state === "done"
-                ? "この本番の PNG を削除します。"
-                : "この本番を一覧から削除します。"}
+                ? "この絵の PNG を削除します。"
+                : "この絵を一覧から削除します。"}
             </p>
             <button class="btn" type="button" data-keep onclick={keep}>
               キャンセル
@@ -386,7 +391,7 @@
           class:whole
           style:width={whole ? undefined : `${layout.width + 2}px`}
           tabindex={whole ? 0 : -1}
-          aria-label={whole ? "原寸の本番" : undefined}
+          aria-label={whole ? "原寸の絵" : undefined}
           role={whole ? "region" : undefined}
         >
           <img
@@ -403,7 +408,8 @@
           {#if final.state === "running"}
             <span class="spinner" aria-hidden="true"></span>
           {/if}
-          本番 {stateName(final.state)}{#if final.error !== null}: {final.error}{/if}
+          {KIND_NAMES[kindOf(final)]}
+          {stateName(final.state)}{#if final.error !== null}: {final.error}{/if}
         </p>
       {/if}
       <div class="recipe">

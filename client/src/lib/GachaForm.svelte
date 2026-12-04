@@ -218,21 +218,6 @@
     grid-template-columns: minmax(0, 1fr) minmax(0, 2fr)
     gap: var(--sp-2)
 
-  .primary
-    min-height: 44px
-    border-color: var(--c-accent)
-    background: var(--c-accent)
-    color: var(--c-surface-raised)
-    font-weight: 600
-
-    &:hover
-      background: var(--c-accent)
-      filter: brightness(1.08)
-
-    .spinner
-      border-color: var(--c-surface-raised)
-      border-right-color: transparent
-
   .error
     margin: 0
     color: var(--c-danger)

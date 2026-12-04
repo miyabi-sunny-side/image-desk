@@ -1,8 +1,12 @@
 <script lang="ts">
   // The pictures of the shelf to take some of, for an edit or a character: each drawn one
   // chosen goes after those `chosen`, its number shown.
+  import { tick } from "svelte";
+
   import { finalSmall } from "./api";
   import { feed } from "./feed.svelte";
+  import { moved } from "./grid";
+  import { action } from "./keys";
   import Modal from "./Modal.svelte";
   import { kindOf, KIND_NAMES } from "./shelf";
 
@@ -25,6 +29,30 @@
 
   const drawn = $derived(feed.finals.filter((final) => final.state === "done"));
   let reading = $state(false);
+  /** The picture the keys are on: the one stop of the keys in the grid. */
+  let at = $state(0);
+  let grid = $state<HTMLElement | undefined>();
+
+  /** How many pictures a row holds, as they are laid out. */
+  function columns(): number {
+    const cells = [...(grid?.querySelectorAll("button") ?? [])];
+    const top = cells[0]?.getBoundingClientRect().top ?? 0;
+    return cells.filter(
+      (cell) => Math.abs(cell.getBoundingClientRect().top - top) < 1,
+    ).length;
+  }
+
+  /** The arrows and h j k l move among the pictures, a row as they are laid out. */
+  async function onkeydown(event: KeyboardEvent) {
+    const way = action(event, "list");
+    if (way !== "left" && way !== "right" && way !== "up" && way !== "down") {
+      return;
+    }
+    event.preventDefault();
+    at = moved([drawn.length], [columns()], { gacha: 0, index: at }, way).index;
+    await tick();
+    grid?.querySelectorAll<HTMLElement>("button")[at]?.focus();
+  }
 
   async function more() {
     reading = true;
@@ -45,25 +73,30 @@
     {#if drawn.length === 0}
       <p class="muted">棚に描き終えた絵がありません</p>
     {:else}
-      <ul class="grid">
-        {#each drawn as final (final.id)}
-          {@const at = chosen.indexOf(final.id)}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <ul class="grid" bind:this={grid} {onkeydown}>
+        {#each drawn as final, index (final.id)}
+          {@const place = chosen.indexOf(final.id)}
           <li>
             <button
               type="button"
-              aria-pressed={at >= 0}
-              aria-label="{KIND_NAMES[kindOf(final)]} {final.id}{at >= 0
-                ? `（${at + 1}枚目）`
+              aria-pressed={place >= 0}
+              aria-label="{KIND_NAMES[kindOf(final)]} {final.id}{place >= 0
+                ? `（${place + 1}枚目）`
                 : ''}"
-              data-autofocus={final === drawn[0] ? true : undefined}
+              tabindex={index === Math.min(at, drawn.length - 1) ? 0 : -1}
+              data-autofocus={index === Math.min(at, drawn.length - 1)
+                ? true
+                : undefined}
+              onfocus={() => (at = index)}
               onclick={() => {
-                if (at < 0) {
+                if (place < 0) {
                   onpick(final.id);
                 }
               }}
             >
               <img src={finalSmall(final.id)} alt="" loading="lazy" />
-              {#if at >= 0}<span class="number">{at + 1}</span>{/if}
+              {#if place >= 0}<span class="number">{place + 1}</span>{/if}
               {#if kindOf(final) !== "gacha"}<span class="kind"
                   >{KIND_NAMES[kindOf(final)]}</span
                 >{/if}

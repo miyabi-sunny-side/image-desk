@@ -130,20 +130,27 @@ describe("a part drawn again", () => {
       "the viewer closes",
     ).toBeNull();
     const surface = within(dialog).getByLabelText("塗る面");
-
-    await fireEvent.click(
-      within(dialog).getByRole("button", { name: "描き直す" }),
-    );
-    expect(
-      await within(dialog).findByText(
-        "塗った所がありません。描き直す所を塗ってください",
+    await waitFor(() =>
+      expect(document.activeElement, "the keys begin on the surface").toBe(
+        surface,
       ),
-    ).toBeTruthy();
+    );
+    const ask = within(dialog).getByRole("button", {
+      name: "描き直す",
+    }) as HTMLButtonElement;
+    // what is missing is told by the button, which waits for it
+    const why = () => within(dialog).getByRole("status").textContent?.trim();
+    expect(ask.disabled).toBe(true);
+    expect(why()).toBe("塗った所がありません。描き直す所を塗ってください");
 
     await hand(surface, [100, 100], [400, 100]);
+    expect(ask.disabled).toBe(true);
+    expect(why()).toBe("描くものを入力してください");
     await fireEvent.input(within(dialog).getByLabelText("描くもの"), {
       target: { value: "a blue bucket" },
     });
+    expect(ask.disabled).toBe(false);
+    expect(within(dialog).queryByRole("status")).toBeNull();
     await fireEvent.click(
       within(dialog).getByRole("button", { name: "描き直す" }),
     );
@@ -223,10 +230,24 @@ describe("a part drawn again", () => {
     const before = width();
     await fireEvent.keyDown(surface, { key: "]" });
     expect(width()).not.toBe(before);
+    // the slider tells the width it shows
+    const slider = within(dialog).getByRole("slider", { name: /筆の太さ/ });
+    expect(width()).toContain(slider.getAttribute("aria-valuetext"));
+    // the keys work wherever they are in the dialog, but in what is typed into
     const eraser = within(dialog).getByRole("button", { name: "消しゴム" });
-    await fireEvent.keyDown(surface, { key: "e" });
+    const closing = within(dialog).getAllByRole("button", {
+      name: "閉じる",
+    })[0];
+    closing.focus();
+    await fireEvent.keyDown(closing, { key: "e" });
     expect(eraser.getAttribute("aria-pressed")).toBe("true");
-    await fireEvent.keyDown(surface, { key: "v" });
+    await fireEvent.keyDown(within(dialog).getByLabelText("描くもの"), {
+      key: "e",
+    });
+    expect(eraser.getAttribute("aria-pressed"), "typed, not switched").toBe(
+      "true",
+    );
+    await fireEvent.keyDown(slider, { key: "v" });
     expect(
       within(dialog)
         .getByRole("button", { name: "塗りを隠す" })
@@ -242,9 +263,11 @@ describe("a part drawn again", () => {
     await fireEvent.click(screen.getByRole("link", { name: "加工" }));
     await screen.findByRole("form", { name: "加工" });
     edit.draft.inputs = [picture.id];
-    await fireEvent.click(
-      await screen.findByRole("button", { name: "一部を描き直す" }),
-    );
+    const opener = await screen.findByRole("button", {
+      name: "一部を描き直す",
+    });
+    opener.focus();
+    await fireEvent.click(opener);
     const dialog = await screen.findByRole("dialog", {
       name: "一部を描き直す",
     });
@@ -258,6 +281,30 @@ describe("a part drawn again", () => {
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(true);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(dialog).getByLabelText("塗る面"),
+      ),
+    );
+    // closed, the keys go back to where it was opened from
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+
+  it("goes back to the cell of the shelf it was opened from, through the viewer", async () => {
+    const desk = new FakeDesk();
+    const picture = desk.shelved("gacha");
+    await opened(desk);
+    const dialog = await painting(desk, picture.id);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(dialog).getByLabelText("塗る面"),
+      ),
+    );
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(cell(picture.id)));
   });
 
   it("shows the picture a result was drawn from in the result's place, to compare", async () => {

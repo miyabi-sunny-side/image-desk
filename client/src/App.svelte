@@ -16,7 +16,7 @@
   import GachaFeed from "./lib/GachaFeed.svelte";
   import GachaForm from "./lib/GachaForm.svelte";
   import { dictionary } from "./lib/dictionary.svelte";
-  import { follow, go, onDesk, router } from "./lib/router.svelte";
+  import { follow, go, onDesk, router, TITLES } from "./lib/router.svelte";
   import Settings from "./lib/Settings.svelte";
   import { stageName } from "./lib/tagwords";
   import { moved, type Way } from "./lib/grid";
@@ -98,6 +98,20 @@
     void focusCell("candidates", feed.current);
   }
 
+  /** Goes to the desk `to`; the keys go on from its prompt, else from the cell they act on. */
+  function toDesk(to: "gacha" | "edit") {
+    if (router.screen === to) {
+      return;
+    }
+    const fromDesk = onDesk(router.screen);
+    go(to);
+    if (fromDesk) {
+      // the strip and the gachas stay as they were beside the form
+      return;
+    }
+    void focusCell("candidates", feed.current);
+  }
+
   // the times of the gachas are told against a clock that moves
   $effect(() => {
     const timer = setInterval(() => (now = Date.now()), 60_000);
@@ -152,9 +166,16 @@
 
   /** The picture a part of which is drawn again, while it is. */
   let inpainting = $state<Final | null>(null);
+  /** Where the keys go back to once the drawing again is closed. */
+  let beforeInpaint: { region: Region; id: number } | HTMLElement | null = null;
 
-  /** Opens finished picture `target` to draw a part of it again, over what was shown. */
+  /** Opens finished picture `target` to draw a part of it again, over what was shown: the
+   * keys go into it, and back to where it was opened from once it closes. */
   async function inpaint(target: Final | number) {
+    const opener =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     const final =
       typeof target === "number"
         ? (feed.finals.find((one) => one.id === target) ??
@@ -164,9 +185,31 @@
       return;
     }
     if (viewing !== null) {
-      closeViewer();
+      // from a viewer, back to the cell it was opened from, once the drawing again is closed
+      viewing = null;
+      beforeInpaint = back;
+      back = null;
+    } else {
+      beforeInpaint = opener;
     }
     inpainting = final;
+  }
+
+  function closeInpaint() {
+    inpainting = null;
+    const to = beforeInpaint;
+    beforeInpaint = null;
+    if (to instanceof HTMLElement) {
+      void tick().then(() => {
+        if (to.isConnected && !(to as HTMLButtonElement).disabled) {
+          to.focus();
+        } else {
+          fields.element("positive")?.focus();
+        }
+      });
+    } else if (to !== null) {
+      void focusCell(to.region, to.id);
+    }
   }
 
   /** Pictures dropped on the desks or the shelf are brought onto it. */
@@ -177,6 +220,22 @@
     );
   }
 
+  /** How deep a drag of files is in the page, as it went into and out of its parts: while
+   * it is, the page shows that they can be dropped. */
+  let dragged = $state(0);
+
+  function ondragenter(event: DragEvent) {
+    if (dropping(event)) {
+      dragged += 1;
+    }
+  }
+
+  function ondragleave(event: DragEvent) {
+    if (dropping(event)) {
+      dragged = Math.max(0, dragged - 1);
+    }
+  }
+
   function ondragover(event: DragEvent) {
     if (dropping(event)) {
       event.preventDefault();
@@ -184,6 +243,7 @@
   }
 
   function ondrop(event: DragEvent) {
+    dragged = 0;
     if (dropping(event)) {
       event.preventDefault();
       void imports.bring(event.dataTransfer?.files ?? []);
@@ -320,6 +380,19 @@
       openKeys();
       return;
     }
+    // the desks are gone to from any screen, but from a field, a dialog, the menu or the panel
+    // of the words, whose keys are theirs
+    const desk = action(event, "list");
+    if (
+      (desk === "gachas" || desk === "edits") &&
+      !editable(target) &&
+      target?.closest(".tag-browser") == null &&
+      document.querySelector('[aria-modal="true"], nav.menu') === null
+    ) {
+      event.preventDefault();
+      toDesk(desk === "edits" ? "edit" : "gacha");
+      return;
+    }
     // dialogs and the menu answer their own keys; the keys of the list are the desks' and the
     // shelf's
     if (
@@ -385,8 +458,9 @@
         }
         return;
       case "prompt":
+        // the prompt of the desk shown: the gachas' or the instruction of the edits
         event.preventDefault();
-        form.focus();
+        (fields.element("positive") ?? form.prompt)?.focus();
         return;
       case "relay":
         if (cell !== null && region === "finals") {
@@ -513,10 +587,18 @@
   }
 </script>
 
-<svelte:window {onkeydown} {ondragover} {ondrop} {onpaste} />
+<svelte:window
+  {onkeydown}
+  {ondragenter}
+  {ondragleave}
+  {ondragover}
+  {ondrop}
+  ondragend={() => (dragged = 0)}
+  {onpaste}
+/>
 
 <svelte:head>
-  <title>image-desk</title>
+  <title>{TITLES[router.screen]} - image-desk</title>
 </svelte:head>
 
 <Header
@@ -524,6 +606,18 @@
   onhome={home}
   {activity}
   screens={[
+    {
+      label: "ガチャ",
+      current: router.screen === "gacha",
+      onopen: () => toDesk("gacha"),
+      group: "desks",
+    },
+    {
+      label: "加工",
+      current: router.screen === "edit",
+      onopen: () => toDesk("edit"),
+      group: "desks",
+    },
     {
       label: "棚",
       current: router.screen === "shelf",
@@ -658,11 +752,17 @@
 {/if}
 
 {#if inpainting !== null}
-  <InpaintDialog picture={inpainting} onclose={() => (inpainting = null)} />
+  <InpaintDialog picture={inpainting} onclose={closeInpaint} />
 {/if}
 
 {#if panels.saving !== null}
   <SetEditor body={panels.saving.body} onclose={saved} />
+{/if}
+
+{#if dragged > 0}
+  <div class="drop" role="status">
+    <p>ここに落とすと棚に取り込みます（PNG・JPEG・WebP）</p>
+  </div>
 {/if}
 
 {#if keysOpen}
@@ -693,6 +793,27 @@
     // fewer columns, and nothing lies under it
     .desk.gacha.beside
       margin-right: var(--panel-w)
+
+  // files dragged over the page: where they go, over all of it, taking nothing from it
+  .drop
+    position: fixed
+    inset: var(--sp-2)
+    z-index: 30
+    display: flex
+    align-items: center
+    justify-content: center
+    border: 2px dashed var(--c-accent)
+    border-radius: var(--radius-lg)
+    background: color-mix(in srgb, var(--c-surface-raised) 70%, transparent)
+    pointer-events: none
+
+    p
+      margin: 0
+      padding: var(--sp-2) var(--sp-3)
+      border-radius: var(--radius-sm)
+      background: var(--c-surface-raised)
+      color: var(--c-on-surface)
+      font-weight: 600
 
   // a narrow window lets the end of the page come above the panel at the bottom
   @media (max-width: 1023px)

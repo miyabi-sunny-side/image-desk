@@ -116,6 +116,9 @@ edits pictures, the pictures of the shelf in the order its instruction counts th
 (`<Picture 1>`, ...), the instruction, written as a prompt is, how many and the seed. A picture
 is handed on to an edit from its viewer (加工へ渡す), by <kbd>a</kbd> on its cell, or chosen from
 the shelf in the edit; what an edit makes goes onto the shelf, and can be handed on to the next.
+The menu leads to both desks as well, and <kbd>g</kbd> and <kbd>e</kbd> go to them; the button that
+asks for an edit waits for its instruction, and says so. A picture deleted from the shelf leaves
+the edit too. Files dragged over the page are shown where they go.
 With an LLM in the settings, the prompt can be converted into words or tags (文章に, タグに), and
 the browser's undo takes it back.
 
@@ -138,7 +141,9 @@ A part of a picture of the shelf is drawn again by painting a mask over it (一�
 its viewer or the edit): a brush and an eraser of any width, by mouse, touch or pen, each hand
 undone and done again, and all cleared. The mask is sent at the picture's own size, its edges
 blurred inward by a width of the picture's shorter side (1.5% unless changed), with what is drawn
-there, a model of SDXL, how strongly and how many. The mask stays, to ask again on other terms;
+there, a model of SDXL, how strongly and how many. The button that asks waits for something painted, not the whole, and for what is drawn
+there, saying which is missing; the picture is seen whole with it in any window, the other terms
+folded below it. The mask stays, to ask again on other terms;
 the viewer of a picture drawn again shows the original in its place on asking. Without the
 nodes an inpaint needs, the dialog tells what to bring.
 
@@ -171,7 +176,9 @@ to the dictionary. The page works the same without a dictionary.
 | <kbd>Alt</kbd>+<kbd>S</kbd> (<kbd>⌥</kbd>+<kbd>S</kbd> on macOS) | In them: narrow within the slot or the whole dictionary |
 | <kbd>j</kbd> <kbd>k</kbd> (<kbd>↓</kbd> <kbd>↑</kbd>), <kbd>l</kbd> <kbd>h</kbd> (<kbd>→</kbd> <kbd>←</kbd>) | In them: move among the slots or the words, into the words and back |
 | <kbd>Enter</kbd> or <kbd>Space</kbd>, <kbd>e</kbd>, <kbd>/</kbd>, <kbd>Esc</kbd> | In them: put a word in or take it out, open its override, go to the filter, close them |
+| <kbd>g</kbd>, <kbd>e</kbd> | Go to the gachas, or to the edits, from any screen (but from a field or a dialog) |
 | <kbd>a</kbd> | On a picture of the shelf: hand it on to the edit |
+| <kbd>Shift</kbd>+<kbd>←</kbd> <kbd>→</kbd> (or <kbd>H</kbd> <kbd>L</kbd>), <kbd>Delete</kbd>, <kbd>Enter</kbd> | On a picture of the edit: move it one before or after, take it off, name it in the instruction |
 | <kbd>x</kbd>, <kbd>Esc</kbd> | On the shelf's own screen: choose a picture or let it go, stop choosing |
 | <kbd>Shift</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> (or <kbd>K</kbd> <kbd>J</kbd>), <kbd>Delete</kbd> | On a picture of a character: move it one before or after, take it off |
 | <kbd>[</kbd> <kbd>]</kbd>, <kbd>e</kbd>, <kbd>v</kbd>, <kbd>Ctrl</kbd>+<kbd>Z</kbd> (with <kbd>Shift</kbd>, or <kbd>Ctrl</kbd>+<kbd>Y</kbd>), <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Painting a mask: a thinner or thicker brush, the eraser, the paint hidden, a hand undone or done again, ask |

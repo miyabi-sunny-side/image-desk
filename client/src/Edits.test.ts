@@ -204,6 +204,129 @@ describe("the shelf and the edits", () => {
     ).toBe("true");
   });
 
+  it("keeps one stop of the keys for each picture, whose keys move it, take it off and name it, and never drops the keys", async () => {
+    const desk = new FakeDesk();
+    const [a, b, c] = [
+      desk.shelved("gacha"),
+      desk.shelved("gacha"),
+      desk.shelved("gacha"),
+    ];
+    await opened(desk);
+    await toEdits();
+    await fireEvent.change(screen.getByLabelText("加工のモデル"), {
+      target: { value: "many-edit" },
+    });
+    edit.add(a.id);
+    edit.add(b.id);
+    await waitFor(() => expect(inputs()).toHaveLength(2));
+    const stops = [
+      ...document.querySelectorAll<HTMLElement>("[data-input] *"),
+    ].filter((element) => element.tabIndex >= 0);
+    expect(stops.map((one) => one.getAttribute("aria-label"))).toEqual([
+      "1枚目の絵",
+      "2枚目の絵",
+    ]);
+    const picture = (n: number) =>
+      screen.getByRole("img", { name: `${n}枚目の絵` });
+    picture(1).focus();
+    await fireEvent.keyDown(picture(1), { key: "ArrowRight", shiftKey: true });
+    expect(inputs()).toEqual([String(b.id), String(a.id)]);
+    await waitFor(() => expect(document.activeElement).toBe(picture(2)));
+    await fireEvent.keyDown(picture(2), { key: "H", shiftKey: true });
+    expect(inputs()).toEqual([String(a.id), String(b.id)]);
+    await waitFor(() => expect(document.activeElement).toBe(picture(1)));
+    // the buttons, for the mouse, leave the keys on the picture as well
+    await fireEvent.click(screen.getByRole("button", { name: "1枚目を後へ" }));
+    await waitFor(() => expect(document.activeElement).toBe(picture(2)));
+    await fireEvent.click(screen.getByRole("button", { name: "2枚目を外す" }));
+    expect(inputs()).toEqual([String(b.id)]);
+    await waitFor(() => expect(document.activeElement).toBe(picture(1)));
+    edit.add(a.id);
+    await waitFor(() => expect(inputs()).toHaveLength(2));
+    picture(2).focus();
+    await fireEvent.keyDown(picture(2), { key: "Delete" });
+    expect(inputs()).toEqual([String(b.id)]);
+    await waitFor(() => expect(document.activeElement).toBe(picture(1)));
+    // Enter names it in the instruction, where the keys go on
+    await fireEvent.keyDown(picture(1), { key: "Enter" });
+    const instruction = screen.getByLabelText("指示") as HTMLTextAreaElement;
+    expect(instruction.value).toBe("<Picture 1>");
+    expect(document.activeElement).toBe(instruction);
+    // the last taken off: the keys go to the button that picks from the shelf
+    picture(1).focus();
+    await fireEvent.keyDown(picture(1), { key: "Backspace" });
+    await waitFor(() =>
+      expect(document.activeElement?.textContent?.trim()).toBe("棚から選ぶ"),
+    );
+
+    // the shelf is moved through by the keys of the cells, and closing goes back to its button
+    await fireEvent.click(screen.getByRole("button", { name: "棚から選ぶ" }));
+    const picker = await screen.findByRole("dialog", { name: "棚から選ぶ" });
+    const names = () => document.activeElement?.getAttribute("aria-label");
+    await waitFor(() => expect(names()).toBe(`本番 ${c.id}`));
+    await fireEvent.keyDown(document.activeElement!, { key: "l" });
+    expect(names()).toBe(`本番 ${b.id}`);
+    await fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(names()).toBe(`本番 ${a.id}`);
+    await fireEvent.keyDown(document.activeElement!, { key: "h" });
+    expect(names()).toBe(`本番 ${b.id}`);
+    expect(
+      [...picker.querySelectorAll<HTMLElement>(".grid button")].filter(
+        (one) => one.tabIndex >= 0,
+      ),
+      "one stop for the grid",
+    ).toHaveLength(1);
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement?.textContent?.trim()).toBe("棚から選ぶ"),
+    );
+  });
+
+  it("waits for an instruction, saying so by the button, and not for pictures", async () => {
+    const desk = new FakeDesk();
+    await opened(desk);
+    await toEdits();
+    const ask = screen.getByRole("button", {
+      name: "加工する",
+    }) as HTMLButtonElement;
+    expect(ask.disabled).toBe(true);
+    expect(ask.classList.contains("primary")).toBe(true);
+    expect(screen.getByText("指示を書くと加工できます")).toBeTruthy();
+    await fireEvent.input(screen.getByLabelText("指示"), {
+      target: { value: "a lighthouse at night" },
+    });
+    expect(ask.disabled, "no picture is needed").toBe(false);
+    expect(screen.queryByText("指示を書くと加工できます")).toBeNull();
+  });
+
+  it("lets a picture deleted from the shelf go from the pictures", async () => {
+    const desk = new FakeDesk();
+    const [a, b] = [desk.shelved("gacha"), desk.shelved("gacha")];
+    await opened(desk);
+    await toEdits();
+    edit.add(a.id);
+    edit.add(b.id);
+    await fireEvent.click(cell(a.id));
+    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    await fireEvent.click(within(viewer).getByRole("button", { name: "削除" }));
+    await fireEvent.click(
+      within(viewer).getByRole("button", { name: "削除する" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(inputs()).toEqual([String(b.id)]));
+  });
+
+  it("puts the keys in the instruction by i on the edits, also after the gachas were shown", async () => {
+    const desk = new FakeDesk();
+    const a = desk.shelved("gacha");
+    await opened(desk);
+    await toEdits();
+    cell(a.id).focus();
+    await fireEvent.keyDown(cell(a.id), { key: "i" });
+    expect(document.activeElement).toBe(screen.getByLabelText("指示"));
+  });
+
   it("asks for the edit, whose pictures wait on the shelf, and tells why one is refused", async () => {
     const desk = new FakeDesk();
     const source = desk.shelved("gacha");

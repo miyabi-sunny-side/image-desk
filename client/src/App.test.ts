@@ -525,7 +525,7 @@ describe("App", () => {
     const dialog = screen.getByRole("dialog");
     await fireEvent.click(within(dialog).getByRole("button", { name: "削除" }));
     expect(
-      within(dialog).getByText("この本番を一覧から削除します。"),
+      within(dialog).getByText("この絵を一覧から削除します。"),
     ).toBeTruthy();
     await fireEvent.click(
       within(dialog).getByRole("button", { name: "キャンセル" }),
@@ -538,7 +538,7 @@ describe("App", () => {
     await within(dialog).findByRole("button", { name: "原寸" });
     await fireEvent.click(within(dialog).getByRole("button", { name: "削除" }));
     expect(
-      within(dialog).getByText("この本番の PNG を削除します。"),
+      within(dialog).getByText("この絵の PNG を削除します。"),
     ).toBeTruthy();
   });
 
@@ -562,7 +562,7 @@ describe("App", () => {
     expect(title()).toBe("本番 3/3");
     await key("l");
     expect(title(), "it stays at the end").toBe("本番 3/3");
-    await fireEvent.click(screen.getByRole("button", { name: "前の本番" }));
+    await fireEvent.click(screen.getByRole("button", { name: "前の絵" }));
     expect(title()).toBe("本番 2/3");
     await key("Escape");
     await waitFor(() => expect(document.activeElement).toBe(finalCells()[1]));

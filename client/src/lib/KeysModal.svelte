@@ -9,7 +9,9 @@
   }: { screen?: keyof typeof GROUPS; onclose: () => void } = $props();
 
   // the keys of the screen shown, of the system the page runs on
-  const all = shortcuts(onMac());
+  const all = $derived(
+    shortcuts(onMac(), screen === "edit" ? "edit" : "gacha"),
+  );
   const groups = $derived(
     GROUPS[screen].map((group) => ({
       group,

@@ -212,3 +212,17 @@ export function maskPng(
   context.putImageData(image, 0, 0);
   return canvas.toDataURL("image/png");
 }
+
+/** Why a mask `painted` so, with what is drawn there `prompt`, cannot be asked with yet. */
+export function withheld(
+  painted: "none" | "some" | "all",
+  prompt: string,
+): string | null {
+  if (painted === "none") {
+    return "塗った所がありません。描き直す所を塗ってください";
+  }
+  if (painted === "all") {
+    return "絵の全部を塗ると描き直せません。全体を変えるなら加工を使ってください";
+  }
+  return prompt.trim() === "" ? "描くものを入力してください" : null;
+}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  withheld,
   coverage,
   feathered,
   featherOf,
@@ -106,5 +107,18 @@ describe("the hands", () => {
     expect(redone(hands)).toEqual({ done: [a, b], undone: [] });
     expect(undone(undone(undone(hands)))).toEqual({ done: [], undone: [b, a] });
     expect(stroked(hands, b).undone).toEqual([]);
+  });
+});
+
+describe("why the mask cannot be asked with yet", () => {
+  it("tells what is missing before asking, and nothing once it can be asked", () => {
+    expect(withheld("none", "a bucket")).toBe(
+      "塗った所がありません。描き直す所を塗ってください",
+    );
+    expect(withheld("all", "a bucket")).toBe(
+      "絵の全部を塗ると描き直せません。全体を変えるなら加工を使ってください",
+    );
+    expect(withheld("some", "  ")).toBe("描くものを入力してください");
+    expect(withheld("some", "a bucket")).toBeNull();
   });
 });

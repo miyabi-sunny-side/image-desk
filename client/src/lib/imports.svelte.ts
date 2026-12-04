@@ -23,6 +23,40 @@ export function refusal(file: {
   return null;
 }
 
+/** Why the desk refused a picture, `told` as it says it: in short Japanese where it is known,
+ * else as it came. */
+export function refused(told: string): string {
+  const broken = /^the (PNG|JPEG|WebP) is broken/.exec(told);
+  if (broken !== null) {
+    return `${broken[1]}が壊れています`;
+  }
+  if (told.startsWith("the picture is no PNG it can read")) {
+    return "PNGが読めません";
+  }
+  if (told === "the picture is no PNG, JPEG or WebP") {
+    return "PNG・JPEG・WebPではありません";
+  }
+  const sides =
+    /^the picture is (\d+)x(\d+): its sides are (\d+) pixels at most/.exec(
+      told,
+    );
+  if (sides !== null) {
+    return `大きすぎます（${sides[1]}×${sides[2]}。1辺は${sides[3]}pxまで）`;
+  }
+  const pixels = /^the picture is (\d+)x(\d+): it is (\d+) pixels at most/.exec(
+    told,
+  );
+  if (pixels !== null) {
+    const most = Number(pixels[3]);
+    const much = most % 10_000 === 0 ? `${most / 10_000}万` : String(most);
+    return `大きすぎます（${pixels[1]}×${pixels[2]}。${much}画素まで）`;
+  }
+  if (told === "the picture is too large") {
+    return "大きすぎます";
+  }
+  return told;
+}
+
 class Imports {
   /** How many are being sent. */
   sending = $state(0);
@@ -49,7 +83,7 @@ class Imports {
         kept += 1;
       } catch (error) {
         const told = error instanceof Error ? error.message : String(error);
-        this.failures = [...this.failures, `${file.name}: ${told}`];
+        this.failures = [...this.failures, `${file.name}: ${refused(told)}`];
       } finally {
         this.sending -= 1;
       }

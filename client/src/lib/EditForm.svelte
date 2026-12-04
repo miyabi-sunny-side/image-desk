@@ -14,6 +14,7 @@
   import { bundled, fitting, pictureTag } from "./edits";
   import { fields, type FieldId } from "./fields.svelte";
   import Icon from "./Icon.svelte";
+  import { arranging } from "./keys";
   import { familyLabel, loadModels } from "./models.svelte";
   import PromptField from "./PromptField.svelte";
   import PromptTools from "./PromptTools.svelte";
@@ -44,18 +45,74 @@
     void edit.submit();
   }
 
-  /** The characters closed: the keys go back to the button that opened them, else, the model
-   * taking no more, on to the instruction. */
-  async function chosen() {
-    choosing = false;
+  /** Why the edit cannot be asked for yet, told by the button that asks: pictures it may do
+   * without, an instruction it may not. */
+  const why = $derived(
+    model === null
+      ? null
+      : edit.draft.prompt.trim() === ""
+        ? "指示を書くと加工できます"
+        : null,
+  );
+
+  /** A dialog that `selector` opened closed: the keys go back to that button, else, it being
+   * of no use now (the model takes no more), on to the instruction. */
+  async function backTo(selector: string) {
     await tick();
-    const opener = document.querySelector<HTMLButtonElement>(
-      "[data-from-character]",
-    );
+    const opener = document.querySelector<HTMLButtonElement>(selector);
     if (opener !== null && !opener.disabled) {
       opener.focus();
     } else {
       fields.element("positive")?.focus();
+    }
+  }
+
+  async function chosen() {
+    choosing = false;
+    await backTo("[data-from-character]");
+  }
+
+  /** Puts the keys on the picture at `index` of the pictures, else on the button that picks
+   * pictures from the shelf. */
+  async function focusInput(index: number) {
+    await tick();
+    const pictures = document.querySelectorAll<HTMLElement>(
+      ".edit-form [data-input] [data-picture]",
+    );
+    (
+      pictures[Math.min(index, pictures.length - 1)] ??
+      document.querySelector<HTMLElement>("[data-pick]")
+    )?.focus();
+  }
+
+  function move(index: number, step: -1 | 1) {
+    edit.move(index, step);
+    const to = index + step;
+    void focusInput(to < 0 || to >= edit.draft.inputs.length ? index : to);
+  }
+
+  function remove(index: number) {
+    edit.remove(index);
+    void focusInput(index);
+  }
+
+  /** The keys of the picture they are on, one stop for each: Shift and an arrow move it,
+   * Delete takes it off, Enter writes its name into the instruction. */
+  function onpicturekey(event: KeyboardEvent, index: number) {
+    if (event.key === "Enter" && !event.isComposing && !event.repeat) {
+      event.preventDefault();
+      name(index + 1);
+      return;
+    }
+    const act = arranging(event);
+    if (act === null) {
+      return;
+    }
+    event.preventDefault();
+    if (act === "remove") {
+      remove(index);
+    } else {
+      move(index, act === "earlier" ? -1 : 1);
     }
   }
 
@@ -113,6 +170,7 @@
           <button
             class="btn small"
             type="button"
+            data-inpaint-first
             disabled={edit.draft.inputs.length === 0}
             title="1枚目の絵の一部を描き直す"
             onclick={() => oninpaint?.(edit.draft.inputs[0])}
@@ -123,6 +181,7 @@
         <button
           class="btn small"
           type="button"
+          data-pick
           disabled={edit.draft.inputs.length >= edit.limit}
           onclick={() => (picking = true)}
         >
@@ -148,34 +207,48 @@
         {#each edit.draft.inputs as input, index (input)}
           {@const n = index + 1}
           <li data-input={input}>
-            <span class="picture">
-              <span class="number">{n}</span>
-              <img src={finalSmall(input)} alt="入力 {n}" loading="lazy" />
+            <!-- one stop for each picture: its keys do what its buttons do -->
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+            <span
+              class="picture"
+              tabindex="0"
+              role="img"
+              aria-label="{n}枚目の絵"
+              aria-keyshortcuts="Shift+ArrowLeft Shift+ArrowRight Delete Enter"
+              title="Shift+←→で並べ替え、Deleteで外す、Enterで指示に札を入れる"
+              data-picture
+              onkeydown={(event) => onpicturekey(event, index)}
+            >
+              <span class="number" aria-hidden="true">{n}</span>
+              <img src={finalSmall(input)} alt="" loading="lazy" />
             </span>
             <span class="actions">
               <button
                 class="icon-btn"
                 type="button"
+                tabindex="-1"
                 aria-label="{n}枚目を前へ"
                 title="前へ"
                 disabled={index === 0}
-                onclick={() => edit.move(index, -1)}
+                onclick={() => move(index, -1)}
               >
                 <Icon name="chevron-left" />
               </button>
               <button
                 class="icon-btn"
                 type="button"
+                tabindex="-1"
                 aria-label="{n}枚目を後へ"
                 title="後へ"
                 disabled={index === edit.draft.inputs.length - 1}
-                onclick={() => edit.move(index, 1)}
+                onclick={() => move(index, 1)}
               >
                 <Icon name="chevron-right" />
               </button>
               <button
                 class="tag"
                 type="button"
+                tabindex="-1"
                 aria-label="指示に{n}枚目の札を入れる"
                 title="指示に札を入れる"
                 onclick={() => name(n)}>札</button
@@ -183,9 +256,10 @@
               <button
                 class="icon-btn"
                 type="button"
+                tabindex="-1"
                 aria-label="{n}枚目を外す"
                 title="外す"
-                onclick={() => edit.remove(index)}
+                onclick={() => remove(index)}
               >
                 <Icon name="x" />
               </button>
@@ -249,12 +323,16 @@
   <button
     class="btn primary"
     type="submit"
-    disabled={model === null}
+    disabled={model === null || why !== null}
     aria-busy={edit.sending}
+    aria-describedby={why === null ? undefined : "edit-why"}
   >
     {#if edit.sending}<span class="spinner" aria-hidden="true"
       ></span>{/if}加工する
   </button>
+  {#if why !== null}
+    <p class="muted" id="edit-why" role="status">{why}</p>
+  {/if}
   {#if edit.refused !== null}
     <p class="error" role="alert">頼めませんでした: {edit.refused}</p>
   {/if}
@@ -267,7 +345,10 @@
     chosen={edit.draft.inputs}
     note={edit.note}
     onpick={(id) => edit.add(id)}
-    onclose={() => (picking = false)}
+    onclose={() => {
+      picking = false;
+      void backTo("[data-pick]");
+    }}
   />
 {/if}
 
@@ -402,6 +483,7 @@
 
   .picture
     position: relative
+    border-radius: var(--radius-sm)
 
     img
       display: block
@@ -470,6 +552,4 @@
       flex: 1
       min-width: 0
 
-  .primary
-    min-height: 44px
 </style>

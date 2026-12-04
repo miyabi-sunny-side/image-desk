@@ -32,7 +32,7 @@
     removed,
     removedLora,
   } from "./prompting";
-  import { go } from "./router.svelte";
+  import { go, router } from "./router.svelte";
   import { categoryName, slotName } from "./slots";
   import { postCount } from "./words";
 
@@ -473,7 +473,9 @@
     <h2 class="title">語を選ぶ</h2>
     <span class="target"
       >{onLoras || fields.last === "positive"
-        ? "プロンプト"
+        ? router.screen === "edit"
+          ? "指示"
+          : "プロンプト"
         : "ネガティブ"}へ</span
     >
     <button

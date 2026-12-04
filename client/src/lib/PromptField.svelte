@@ -87,8 +87,9 @@
     if (which === null) {
       return;
     }
-    fields.register(which, element);
-    return () => fields.register(which, null);
+    const held = element;
+    fields.register(which, held);
+    return () => fields.release(which, held);
   });
 
   function close() {

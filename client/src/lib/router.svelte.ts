@@ -14,6 +14,17 @@ export const PATHS: Record<Screen, string> = {
   loras: "/loras",
 };
 
+/** The name of each screen, as the browser's title tells it. */
+export const TITLES: Record<Screen, string> = {
+  gacha: "ガチャ",
+  edit: "加工",
+  shelf: "棚",
+  characters: "キャラクター",
+  settings: "設定",
+  sets: "プロンプトセット",
+  loras: "LoRA",
+};
+
 /** The screen at `path`: the gachas for any path no other screen has. */
 export function screenOf(path: string): Screen {
   const trimmed = path.length > 1 ? path.replace(/\/+$/, "") : path;

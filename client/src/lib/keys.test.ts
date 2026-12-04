@@ -39,6 +39,8 @@ describe("the keys of the page", () => {
       ["i", "prompt"],
       ["?", "help"],
       ["x", "select"],
+      ["g", "gachas"],
+      ["e", "edits"],
     ];
     for (const [name, wanted] of moves) {
       expect(action(key(name), "list"), name).toBe(wanted);
@@ -111,6 +113,17 @@ describe("the keys of the page", () => {
       expect(editable(made(html)), html).toBe(false);
     }
     expect(editable(null)).toBe(false);
+  });
+
+  it("tells the keys of the desk shown: the edits name their instruction and their asking", () => {
+    const told = (desk: "gacha" | "edit", key: string) =>
+      shortcuts(false, desk).find(
+        (shortcut) => shortcut.group === "入力" && shortcut.keys.includes(key),
+      )?.description;
+    expect(told("gacha", "i")).toBe("プロンプトへ");
+    expect(told("edit", "i")).toBe("指示へ");
+    expect(told("gacha", "Ctrl+Enter")).toBe("回す（一覧が出ていても）");
+    expect(told("edit", "Ctrl+Enter")).toBe("加工する（一覧が出ていても）");
   });
 
   it("lists every key it acts on for the help, each once where it acts", () => {

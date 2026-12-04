@@ -643,6 +643,8 @@ describe("the characters", () => {
     expect(items).toEqual([
       "テーマ設定",
       "キー操作",
+      "ガチャ",
+      "加工",
       "棚",
       "キャラクター",
       "プロンプトセット",

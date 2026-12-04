@@ -730,7 +730,7 @@ work whose files ComfyUI has.
 | Does | Built-in tool (`kind`) | Nodes | Files |
 | --- | --- | --- | --- |
 | `upscale` | Kandinsky ImageSR 2.0 (`kandinsky-imagesr`) | `KandinskySRModelLoader`, `KandinskySRUpscale` of [ComfyUI-KSR-Unofficial](https://github.com/the-aSak/ComfyUI-KSR-Unofficial) (commit `d4d6038c91edf41ce6785ab36b848fe557d4c55e`) | `diffusion_models/kandinsky_imagesr_2.0.safetensors` (10.3 GB, [Kandinsky Lab's model](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0) as one file, MIT), the FLUX.1 VAE `vae/ae.safetensors` (335 MB, Apache-2.0) |
-| `cutout` | BEN3 (`ben3`) | `BEN3RemoveBackground` of image-desk's own node ([`crates/launcher/nodes/image-desk-ben3`](crates/launcher/nodes/image-desk-ben3)) | `ben3/ben3.pth` (465 MB, [PramaLLC/BEN3](https://huggingface.co/PramaLLC/BEN3): the MIT License, "subject to applicable third-party licensing terms", as its model card releases it; the file holds the whole state of its DINOv3 ViT-B/16 encoder) |
+| `cutout` | BEN3 (`ben3`) | `BEN3RemoveBackground` of image-desk's own node ([`nodes/image-desk-ben3`](nodes/image-desk-ben3)) | `ben3/ben3.pth` (465 MB, [PramaLLC/BEN3](https://huggingface.co/PramaLLC/BEN3): the MIT License, "subject to applicable third-party licensing terms", as its model card releases it; the file holds the whole state of its DINOv3 ViT-B/16 encoder) |
 
 An upscale is run as its makers' reference runs it: twice, at creativity 4 of 8, its tiles
 overlapping by a quarter, one tile at a time, its weights as they are (bf16). It is refused when
@@ -748,7 +748,7 @@ tool it is given to (uploaded as it is).
 lacks either is refused with the reason. `BEN3RemoveBackground` takes `image`, `model_name` (a
 file of `models/ben3/`), `background` (`transparent`, `white`, `black` or `green`), `batch_size`
 and `precision` (`fp16` or `fp32`), and answers the picture and its mask. Its node is
-image-desk's own, in [`crates/launcher/nodes/image-desk-ben3`](crates/launcher/nodes/image-desk-ben3):
+image-desk's own, in [`nodes/image-desk-ben3`](nodes/image-desk-ben3):
 BEN3's network (a DINOv3 ViT-B/16 encoder of transformers and its DPT head, following
 [BEN3's code](https://github.com/PramaLLC/BEN3), released under the MIT License "subject to
 applicable third-party licensing terms") run in ComfyUI's own memory management.
@@ -757,7 +757,7 @@ copy the folder into `ComfyUI/custom_nodes/` and install what its `requirements.
 (transformers 4.56 or later and OpenCV) with ComfyUI's Python, then start ComfyUI again:
 
 ```sh
-cp -r crates/launcher/nodes/image-desk-ben3 /path/to/ComfyUI/custom_nodes/
+cp -r nodes/image-desk-ben3 /path/to/ComfyUI/custom_nodes/
 /path/to/ComfyUI/venv/bin/python -m pip install -r /path/to/ComfyUI/custom_nodes/image-desk-ben3/requirements.txt
 ```
 
@@ -1348,9 +1348,10 @@ a GitHub Release.
 ├── crates/catalog/     # The model catalog: the built-in one, its types, reading and checking
 ├── crates/config/      # The settings file of the server, read by it and written by the launcher
 ├── crates/launcher/    # The launcher: its GPUI window, settings, the install of ComfyUI, the
-│                       #   download of the models and the start of the server; nodes/ holds
-│                       #   the ComfyUI node of the cutout it installs
+│                       #   download of the models and the start of the server
+├── crates/nodes/       # The files of the ComfyUI node of the cutout, built in for an installer
 ├── crates/paths/       # Where the server and the launcher keep their files on each system
+├── nodes/              # The ComfyUI node of the cutout (image-desk-ben3) and its tests
 ├── src/                # The server: HTTP routes, the queue and its worker, settings, database,
 │                       #   the edits, the tag dictionary (src/tags/), the LoRAs (src/loras/)
 ├── tests/              # Integration tests against the real executable
@@ -1367,6 +1368,6 @@ programs join it under `crates/`.
 
 [MIT](LICENSE). The ComfyUI node of the cutout follows BEN3's architecture, which its model card
 releases under the MIT License, "subject to applicable third-party licensing terms": both
-notices are in [its folder](crates/launcher/nodes/image-desk-ben3/LICENSE). The model file it
+notices are in [its folder](nodes/image-desk-ben3/LICENSE). The model file it
 loads (`ben3.pth`, fetched from BEN3's page under its terms) holds the whole state of BEN3's
 DINOv3 encoder.

@@ -24,8 +24,8 @@ LOCK = ["client/package.json", "client/package-lock.json"]
 # What the page is built from, and what the formatter and the type check read.
 CLIENT = ["client"]
 # The server, its example (examples/), the crates beside it in the workspace (crates/), and the
-# files built into them: the model catalog and the pins of the tag dictionary.
-RUST = ["src", "tests", "examples", "crates", "build.rs", "Cargo.toml", "Cargo.lock", "clippy.toml", "rust-toolchain.toml", "catalog.yaml", "tags.yaml"]
+# files built into them: the model catalog, the pins of the tag dictionary and the ComfyUI node.
+RUST = ["src", "tests", "examples", "crates", "nodes", "build.rs", "Cargo.toml", "Cargo.lock", "clippy.toml", "rust-toolchain.toml", "catalog.yaml", "tags.yaml"]
 # What fetches the browser the page tests (tests/page.rs) drive, and pins its version.
 BROWSER = ["bin/browser"]
 # What builds the page, leaving the files that did not change as they are.
@@ -47,9 +47,9 @@ STAGES = {
     "build": (["python3", "-B", "bin/page-build"], ["deps"], CLIENT + PAGE_BUILD, True),
     "fmt": (["cargo", "fmt", "--all", "--check"], [], RUST, True),
     "self": (["python3", "-B", "-m", "unittest", "discover", "-s", "bin", "-p", "test_*.py"], [], ["bin"], True),
-    # the tests of the ComfyUI node the launcher carries; those that need PyTorch are skipped
-    # where the Python that runs them has none (ComfyUI's Python runs them all)
-    "nodes": (["python3", "-B", "-m", "unittest", "discover", "-s", "crates/launcher/nodes/image-desk-ben3", "-p", "test_*.py"], [], ["crates/launcher/nodes"], True),
+    # the tests of image-desk's own ComfyUI node; those that need PyTorch are skipped where the
+    # Python that runs them has none (ComfyUI's Python runs them all)
+    "nodes": (["python3", "-B", "-m", "unittest", "discover", "-s", "nodes/image-desk-ben3", "-p", "test_*.py"], [], ["nodes"], True),
     "compile": (CARGO_TEST + ["--no-run"], ["build"], None, True),
     "clippy": (CLIPPY, ["compile"], RUST, True),
     # the unit tests, of the server too, which holds the page

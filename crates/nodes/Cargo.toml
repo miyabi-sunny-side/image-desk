@@ -1,0 +1,12 @@
+[package]
+name = "image-desk-nodes"
+version = "0.1.0"
+description = "The custom nodes of ComfyUI that image-desk owns, as they are installed into ComfyUI"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# Text only: the files of the nodes are built in, and nothing is read or written.
+[lints]
+workspace = true

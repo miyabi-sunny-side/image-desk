@@ -252,6 +252,8 @@ class Read(unittest.TestCase):
         "tests/support/server.rs": "",
         "crates/shared/Cargo.toml": "",
         "crates/shared/src/lib.rs": "",
+        "nodes/a-node/__init__.py": "",
+        "nodes/a-node/test_a.py": "",
         "client/package.json": "",
         "client/package-lock.json": "",
         "client/tsconfig.json": "",
@@ -304,6 +306,9 @@ class Read(unittest.TestCase):
             # the crates beside the server, in the same workspace
             "crates/shared/Cargo.toml": rust,
             "crates/shared/src/lib.rs": rust,
+            # a ComfyUI node of the desk, which a crate builds in, and its tests
+            "nodes/a-node/__init__.py": rust | {"nodes"},
+            "nodes/a-node/test_a.py": rust | {"nodes"},
             "build.rs": rust,
             "Cargo.lock": rust,
             "Cargo.toml": rust,

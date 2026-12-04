@@ -3229,6 +3229,7 @@ dependencies = [
  "gpui-pre-platform",
  "image-desk-catalog",
  "image-desk-config",
+ "image-desk-nodes",
  "image-desk-paths",
  "libc",
  "process-wrap",
@@ -3245,6 +3246,10 @@ dependencies = [
  "windows-sys 0.61.2",
  "zip",
 ]
+
+[[package]]
+name = "image-desk-nodes"
+version = "0.1.0"
 
 [[package]]
 name = "image-desk-paths"

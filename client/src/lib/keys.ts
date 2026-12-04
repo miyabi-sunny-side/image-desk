@@ -66,6 +66,7 @@ const VIEWER: Record<string, Action> = {
   ArrowDown: "next",
   j: "next",
   f: "final",
+  a: "relay",
 };
 
 /** What a held key does not repeat. */
@@ -494,6 +495,11 @@ const SHORTCUTS: readonly Shortcut[] = [
   },
   { keys: ["h", "k", "←", "↑"], description: "前の候補へ", group: "拡大中" },
   { keys: ["l", "j", "→", "↓"], description: "次の候補へ", group: "拡大中" },
+  {
+    keys: ["a"],
+    description: "棚の絵を加工へ渡す（ほかの渡す先は「渡す」のボタンから）",
+    group: "拡大中",
+  },
   {
     keys: ["f"],
     description: "本番出力を頼む・できた本番を開く",

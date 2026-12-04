@@ -59,6 +59,7 @@ describe("the keys of the page", () => {
       expect(action(key(name), "viewer"), name).toBe("next");
     }
     expect(action(key("f"), "viewer")).toBe("final");
+    expect(action(key("a"), "viewer")).toBe("relay");
     expect(action(key("i"), "viewer")).toBeNull();
   });
 

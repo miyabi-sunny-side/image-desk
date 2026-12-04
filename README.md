@@ -68,6 +68,9 @@ the shape of the size drawn, and fill in as each is drawn. Open one to see its d
 size with the settings and seed it was drawn with, and ask for its finished picture (本番出力).
 A candidate whose finished picture was asked for shows where it stands. A finished picture
 opens fitted to the window or at its own size, and 保存 downloads the PNG.
+What hands a finished picture on elsewhere (to an edit, to be drawn again in part, to a
+character, to video-desk) is gathered under 渡す in its viewer, whose choices open below it and
+are gone through with the arrows; <kbd>Esc</kbd> closes them.
 
 Each gacha can be cancelled, deleted (its finished pictures stay), or put back into the form to
 draw again. The page follows the server, so what it shows stays as it is after a reload.
@@ -114,7 +117,7 @@ its own screen (棚, from the menu, at `/shelf`). Pictures are brought onto it b
 head of the form switch between the gachas and the edits (`/edit`): an edit takes a model that
 edits pictures, the pictures of the shelf in the order its instruction counts them
 (`<Picture 1>`, ...), the instruction, written as a prompt is, how many and the seed. A picture
-is handed on to an edit from its viewer (加工へ渡す), by <kbd>a</kbd> on its cell, or chosen from
+is handed on to an edit from its viewer (渡す, then 加工へ渡す, or <kbd>a</kbd> there), by <kbd>a</kbd> on its cell, or chosen from
 the shelf in the edit; what an edit makes goes onto the shelf, and can be handed on to the next.
 The menu leads to both desks as well, and <kbd>g</kbd> and <kbd>e</kbd> go to them; the button that
 asks for an edit waits for its instruction, and says so. A picture deleted from the shelf leaves
@@ -185,7 +188,7 @@ to the dictionary. The page works the same without a dictionary.
 | <kbd>j</kbd> <kbd>k</kbd> (<kbd>↓</kbd> <kbd>↑</kbd>), <kbd>l</kbd> <kbd>h</kbd> (<kbd>→</kbd> <kbd>←</kbd>) | In them: move among the slots or the words, into the words and back |
 | <kbd>Enter</kbd> or <kbd>Space</kbd>, <kbd>e</kbd>, <kbd>/</kbd>, <kbd>Esc</kbd> | In them: put a word in or take it out, open its override, go to the filter, close them |
 | <kbd>g</kbd>, <kbd>e</kbd> | Go to the gachas, or to the edits, from any screen (but from a field or a dialog) |
-| <kbd>a</kbd> | On a picture of the shelf: hand it on to the edit |
+| <kbd>a</kbd> | On a picture of the shelf, or in its viewer: hand it on to the edit |
 | <kbd>Shift</kbd>+<kbd>←</kbd> <kbd>→</kbd> (or <kbd>H</kbd> <kbd>L</kbd>), <kbd>Delete</kbd>, <kbd>Enter</kbd> | On a picture of the edit: move it one before or after, take it off, name it in the instruction |
 | <kbd>x</kbd>, <kbd>Esc</kbd> | On the shelf's own screen: choose a picture or let it go, stop choosing |
 | <kbd>Shift</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> (or <kbd>K</kbd> <kbd>J</kbd>), <kbd>Delete</kbd> | On a picture of a character: move it one before or after, take it off |

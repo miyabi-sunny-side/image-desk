@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App.svelte";
 import { FakeDesk } from "./fakeDesk";
+import { handOn } from "./viewing";
 import { bundling } from "./lib/bundling.svelte";
 import { dictionary } from "./lib/dictionary.svelte";
 import { form } from "./lib/draft.svelte";
@@ -441,12 +442,8 @@ describe("the characters", () => {
     // from the viewer of one
     await fireEvent.click(shelfCell(c.id));
     const viewer = await screen.findByRole("dialog", { name: /^本番/ });
-    // pressed from the keys, which go back to it
-    const adding = within(viewer).getByRole("button", {
-      name: "キャラクターへ足す",
-    });
-    adding.focus();
-    await fireEvent.click(adding);
+    // pressed from the keys, which go back to the button of the choices
+    await handOn(viewer, "キャラクターへ足す");
     const again = await screen.findByRole("dialog", {
       name: "キャラクターへ足す",
     });
@@ -464,12 +461,10 @@ describe("the characters", () => {
     expect(
       document.activeElement?.textContent?.trim(),
       "the keys go back to the viewer",
-    ).toBe("キャラクターへ足す");
+    ).toBe("渡す");
 
     // or to a new one, from the chooser
-    await fireEvent.click(
-      within(viewer).getByRole("button", { name: "キャラクターへ足す" }),
-    );
+    await handOn(viewer, "キャラクターへ足す");
     const third = await screen.findByRole("dialog", {
       name: "キャラクターへ足す",
     });

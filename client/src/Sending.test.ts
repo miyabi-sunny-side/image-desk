@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App.svelte";
 import { FakeDesk } from "./fakeDesk";
+import { handOn } from "./viewing";
 import { bundling } from "./lib/bundling.svelte";
 import { dictionary } from "./lib/dictionary.svelte";
 import { form } from "./lib/draft.svelte";
@@ -119,11 +120,8 @@ describe("handing pictures on to video-desk", () => {
     await screen.findByRole("heading", { name: "棚" });
     await fireEvent.click(shelfCell(a.id));
     const viewer = await screen.findByRole("dialog", { name: /^本番/ });
-    const opener = within(viewer).getByRole("button", {
-      name: "video-desk へ送る",
-    });
-    opener.focus();
-    await fireEvent.click(opener);
+    await handOn(viewer, "video-desk へ送る");
+    const opener = within(viewer).getByRole("button", { name: "渡す" });
     const dialog = await screen.findByRole("dialog", {
       name: "video-desk へ送る",
     });
@@ -156,7 +154,7 @@ describe("handing pictures on to video-desk", () => {
     await waitFor(() => expect(document.activeElement).toBe(opener));
 
     // the label chosen last is chosen at first, and one there already is told so
-    await fireEvent.click(opener);
+    await handOn(viewer, "video-desk へ送る");
     const again = await screen.findByRole("dialog", {
       name: "video-desk へ送る",
     });
@@ -280,9 +278,7 @@ describe("handing pictures on to video-desk", () => {
     await screen.findByRole("heading", { name: "棚" });
     await fireEvent.click(shelfCell(a.id));
     const viewer = await screen.findByRole("dialog", { name: /^本番/ });
-    await fireEvent.click(
-      within(viewer).getByRole("button", { name: "video-desk へ送る" }),
-    );
+    await handOn(viewer, "video-desk へ送る");
     const dialog = await screen.findByRole("dialog", {
       name: "video-desk へ送る",
     });

@@ -756,6 +756,10 @@ return {
   beside: document.querySelector('[role=dialog] .final-viewer').classList.contains('beside'),
   scrolls: holder.scrollHeight - holder.clientHeight,
   pageWidth: document.documentElement.scrollWidth,
+  // the rows the controls above the picture take
+  rows: new Set([...document.querySelectorAll('[role=dialog] .actions :is(button, a)')]
+    .filter((one) => one.offsetParent !== null && !one.closest('#hand-choices'))
+    .map((one) => Math.round(box(one).top))).size,
 };";
 
 async fn final_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
@@ -768,8 +772,8 @@ async fn final_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
         (1440, 900, FINALS - 1, true, 0.6),
         (768, 1024, FINALS - 1, false, 0.5),
         (375, 812, 0, false, 0.29),
-        // a low one, where the rows of the controls leave the picture less room
-        (375, 640, 0, false, 0.2),
+        // a low one: the controls, in two rows, leave the picture as wide as the dialog
+        (375, 640, 0, false, 0.29),
     ] {
         let look = format!("{width}x{height} picture {which}");
         page.look("dark", width, height).await;
@@ -798,6 +802,10 @@ async fn final_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
         assert!(
             picture[0] / own >= share,
             "{look}: the picture is shown at less than {share} of its size: {at}"
+        );
+        assert!(
+            at["rows"].as_u64().is_some_and(|rows| rows <= 2),
+            "{look}: the controls take more than two rows: {at}"
         );
         let dialog = numbers(&at["dialog"]);
         assert!(
@@ -1254,17 +1262,7 @@ async fn mask_painted(page: Arc<Page>, server: Arc<Server>) {
         Value::Null,
     )
     .await;
-    page.until(
-        "the viewer opens",
-        "return document.querySelector('[data-inpaint]') !== null;",
-        Value::Null,
-    )
-    .await;
-    page.js(
-        "document.querySelector('[data-inpaint]').click();",
-        Value::Null,
-    )
-    .await;
+    draw_again(&page).await;
     let at = page
         .until("the surface is laid out", SURFACE_JS, Value::Null)
         .await;
@@ -1331,6 +1329,28 @@ async fn mask_painted(page: Arc<Page>, server: Arc<Server>) {
     page.forget(told).await;
 }
 
+/// Opens the drawing again of the picture of the viewer, by the choices of its button.
+async fn draw_again(page: &Page) {
+    page.until(
+        "the viewer opens",
+        "return document.querySelector('[data-hand]') !== null;",
+        Value::Null,
+    )
+    .await;
+    page.js(
+        "document.querySelector('[data-hand]').click();",
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "the choices open",
+        "const one = document.querySelector('[data-inpaint]'); \
+         if (!one) return false; one.click(); return true;",
+        Value::Null,
+    )
+    .await;
+}
+
 /// Where the dialog of drawing again, its picture and the button that asks lie.
 const INPAINT_JS: &str = "
 const dialog = document.querySelector('[role=dialog]');
@@ -1352,17 +1372,7 @@ async fn inpaint_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
             Value::Null,
         )
         .await;
-        page.until(
-            "the viewer opens",
-            "return document.querySelector('[data-inpaint]') !== null;",
-            Value::Null,
-        )
-        .await;
-        page.js(
-            "document.querySelector('[data-inpaint]').click();",
-            Value::Null,
-        )
-        .await;
+        draw_again(&page).await;
         let at = page
             .until("the dialog is laid out", INPAINT_JS, Value::Null)
             .await;

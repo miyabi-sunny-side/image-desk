@@ -164,10 +164,14 @@ describe("the shelf and the edits", () => {
     });
     expect(inputs()).toEqual([String(first.id)]);
 
-    // from the viewer
+    // from the viewer, by a
     await fireEvent.click(cell(second.id));
-    await fireEvent.click(
-      await screen.findByRole("button", { name: "加工へ渡す" }),
+    const viewer = await screen.findByRole("dialog", { name: /^取り込み/ });
+    await fireEvent.keyDown(
+      within(viewer).getByRole("button", { name: "原寸" }),
+      {
+        key: "a",
+      },
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(inputs()).toEqual([String(first.id), String(second.id)]);

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App.svelte";
 import { FakeDesk } from "./fakeDesk";
+import { bundling } from "./lib/bundling.svelte";
 import { dictionary } from "./lib/dictionary.svelte";
 import { form } from "./lib/draft.svelte";
 import { edit } from "./lib/edit.svelte";
@@ -56,6 +57,7 @@ describe("the desks and their words", () => {
     dictionary.stop();
     loras.stop();
     panels.tags = false;
+    bundling.asked = null;
     go("gacha");
     vi.unstubAllGlobals();
   });
@@ -94,6 +96,53 @@ describe("the desks and their words", () => {
     ).toBe("page");
     await fireEvent.click(within(menu).getByRole("button", { name: "ガチャ" }));
     expect(router.screen).toBe("gacha");
+  });
+
+  it("gather what is done with a picture elsewhere under one button of its viewer, opened and chosen by the keys", async () => {
+    const desk = new FakeDesk();
+    const a = desk.shelved("gacha");
+    await opened(desk);
+    await fireEvent.click(cell(a.id));
+    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    const hand = within(viewer).getByRole("button", { name: "渡す" });
+    expect(hand.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      within(viewer).queryByRole("button", { name: "加工へ渡す" }),
+    ).toBeNull();
+    hand.focus();
+    await fireEvent.keyDown(hand, { key: "ArrowDown" });
+    expect(hand.getAttribute("aria-expanded")).toBe("true");
+    const choices = () =>
+      [...viewer.querySelectorAll("#hand-choices button")].map((one) =>
+        one.textContent?.trim(),
+      );
+    expect(choices(), "video-desk only where it is set").toEqual([
+      "加工へ渡す",
+      "一部を描き直す",
+      "キャラクターへ足す",
+    ]);
+    const on = () => document.activeElement?.textContent?.trim();
+    await waitFor(() => expect(on()).toBe("加工へ渡す"));
+    await fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(on()).toBe("一部を描き直す");
+    await fireEvent.keyDown(document.activeElement!, { key: "j" });
+    expect(on()).toBe("キャラクターへ足す");
+    await fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(on(), "no going round").toBe("キャラクターへ足す");
+    await fireEvent.keyDown(document.activeElement!, { key: "Home" });
+    expect(on()).toBe("加工へ渡す");
+    // Esc closes the choices alone, the viewer staying
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(hand.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(hand);
+    expect(screen.getByRole("dialog", { name: /^本番/ })).toBe(viewer);
+    // ↑ opens on the last; a choice pressed does its work
+    await fireEvent.keyDown(hand, { key: "ArrowUp" });
+    await waitFor(() => expect(on()).toBe("キャラクターへ足す"));
+    await fireEvent.click(document.activeElement!);
+    expect(
+      await screen.findByRole("dialog", { name: "キャラクターへ足す" }),
+    ).toBeTruthy();
   });
 
   it("show where files dragged over the page go, until they are dropped or leave", async () => {

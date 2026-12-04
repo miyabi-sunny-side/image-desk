@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App.svelte";
 import { FakeDesk } from "./fakeDesk";
+import { handOn } from "./viewing";
 import { dictionary } from "./lib/dictionary.svelte";
 import { edit } from "./lib/edit.svelte";
 import { form } from "./lib/draft.svelte";
@@ -76,8 +77,9 @@ function cell(id: number): HTMLElement {
 async function painting(desk: FakeDesk, id: number) {
   await waitFor(() => expect(cell(id)).toBeTruthy());
   await fireEvent.click(cell(id));
-  await fireEvent.click(
-    await screen.findByRole("button", { name: "一部を描き直す" }),
+  await handOn(
+    await screen.findByRole("dialog", { name: /^本番/ }),
+    "一部を描き直す",
   );
   return screen.findByRole("dialog", { name: "一部を描き直す" });
 }

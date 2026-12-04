@@ -98,7 +98,9 @@
       </button>
     </div>
   {:else if feed.gachas.length === 0}
-    <p class="empty">まだありません</p>
+    <p class="empty">
+      ガチャはまだありません。プロンプトを書いて回すと、ここに候補が並びます
+    </p>
   {:else}
     {#each feed.gachas as gacha (gacha.id)}
       <GachaBlock

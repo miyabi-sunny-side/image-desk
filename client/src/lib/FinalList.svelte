@@ -16,6 +16,13 @@
       : (feed.finals[0]?.id ?? null),
   );
 
+  /** The keys are on finished picture `id`: it is brought whole into the strip, with its ring
+   * (a cell partly shown is not brought in by the focus itself). */
+  function focused(id: number, cell: HTMLElement) {
+    feed.currentFinal = id;
+    cell.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }
+
   function wide(final: Final): number {
     const { width, height } = final.recipe.settings;
     return Math.round((HIGH * width) / height);
@@ -41,7 +48,7 @@
 >
   <h2 id="finals-title">本番</h2>
   {#if feed.state === "ready" && feed.finals.length === 0}
-    <p class="empty">まだありません</p>
+    <p class="empty">本番はまだありません</p>
   {:else if feed.finals.length > 0}
     <!-- the cells scroll it as the keys move among them: it is no stop of Tab itself -->
     <ul class="cells strip" tabindex="-1">
@@ -57,7 +64,7 @@
             tabindex={final.id === current ? 0 : -1}
             aria-label="本番 seed {final.seed} {stateName(final.state)}"
             onclick={() => onopen(final.id)}
-            onfocus={() => (feed.currentFinal = final.id)}
+            onfocus={(event) => focused(final.id, event.currentTarget)}
           >
             {#if final.state === "done"}
               <img

@@ -91,9 +91,13 @@ describe("App", () => {
     );
     expect((screen.getByLabelText("seed") as HTMLInputElement).value).toBe("");
     expect(screen.getByRole("heading", { name: "本番" })).toBeTruthy();
-    await waitFor(() =>
-      expect(screen.getAllByText("まだありません")).toHaveLength(2),
-    );
+    // each empty list tells what it is the list of
+    expect(await screen.findByText("本番はまだありません")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "ガチャはまだありません。プロンプトを書いて回すと、ここに候補が並びます",
+      ),
+    ).toBeTruthy();
   });
 
   it("tells a desk that does not answer and asks it again on retry", async () => {

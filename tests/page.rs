@@ -71,7 +71,7 @@ const TESTS: &[Test] = &[
         final_in_the_windows
     ),
     test!(
-        "a gacha drawn from a narrow window is brought into view",
+        "a gacha drawn from a narrow window is brought into view, with the keys on its first cell",
         drawn_in_a_narrow_window
     ),
 ];
@@ -505,6 +505,29 @@ async fn finals_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
             }
         }
     }
+    // the keys bring a cell the strip shows in part into it whole, with its ring
+    page.look("dark", 375, 812).await;
+    open(&page, &server).await;
+    page.js(
+        "document.querySelector('[data-region=finals] [data-cell]').focus();",
+        Value::Null,
+    )
+    .await;
+    page.keys(&["l", "l"]).await;
+    let at = page
+        .js(
+            "const list = document.querySelector('[data-region=finals] .cells'); \
+             const shown = list.getBoundingClientRect(); \
+             const cell = document.activeElement.getBoundingClientRect(); \
+             return {scrolled: list.scrollLeft, ring: [cell.left - 4 - shown.left, shown.right - cell.right - 4]};",
+            Value::Null,
+        )
+        .await;
+    let ring = numbers(&at["ring"]);
+    assert!(
+        at["scrolled"].as_f64().unwrap() > 0.0 && ring[0] >= -0.5 && ring[1] >= -0.5,
+        "the cell the keys are on is not whole in the strip: {at}"
+    );
 }
 
 /// The cell in focus: its region, and its index among the cells of its grid; where the dialog
@@ -680,7 +703,8 @@ async fn held_enter(page: Arc<Page>, server: Arc<Server>) {
 /// Where the finished picture, its frame and its controls lie in the window.
 const FINAL_JS: &str = "
 const box = (element) => element.getBoundingClientRect();
-const dialog = box(document.querySelector('[role=dialog]'));
+const holder = document.querySelector('[role=dialog]');
+const dialog = box(holder);
 const frame = document.querySelector('[role=dialog] .frame');
 const picture = box(frame.querySelector('img'));
 const controls = box(document.querySelector('[role=dialog] .controls'));
@@ -692,6 +716,7 @@ return {
   whole: [box(whole).top, innerHeight - box(whole).bottom],
   frame: [frame.scrollWidth, frame.clientWidth, frame.scrollHeight, frame.clientHeight],
   beside: document.querySelector('[role=dialog] .final-viewer').classList.contains('beside'),
+  scrolls: holder.scrollHeight - holder.clientHeight,
   pageWidth: document.documentElement.scrollWidth,
 };";
 
@@ -701,6 +726,8 @@ async fn final_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
     for (width, height, which, beside, share) in [
         (1280, 720, 0, true, (720.0 * 0.8 - 84.0) / 1024.0 - 0.01),
         (1280, 720, FINALS - 1, true, 0.6),
+        (1280, 800, 0, true, 0.5),
+        (1440, 900, FINALS - 1, true, 0.6),
         (768, 1024, FINALS - 1, false, 0.5),
         (375, 812, 0, false, 0.29),
     ] {
@@ -736,6 +763,12 @@ async fn final_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
             near(dialog[0], dialog[1]) && dialog[0] >= 16.0 && dialog[2] >= 0.0 && dialog[3] >= 0.0,
             "{look}: the viewer is not in the middle of the window: {at}"
         );
+        if beside {
+            assert_eq!(
+                at["scrolls"], 0,
+                "{look}: the viewer scrolls a picture fitted to it: {at}"
+            );
+        }
         let controls = numbers(&at["controls"]);
         if !beside {
             assert!(
@@ -776,7 +809,8 @@ async fn drawn_in_a_narrow_window(page: Arc<Page>, server: Arc<Server>) {
          if (gachas.length !== 3) return false; \
          const at = gachas[0].getBoundingClientRect(); \
          const header = document.querySelector('header').getBoundingClientRect(); \
-         return at.top >= header.bottom && at.top < innerHeight / 2;",
+         return at.top >= header.bottom && at.top < innerHeight / 2 \
+             && document.activeElement === gachas[0].querySelector('[data-cell]');",
         Value::Null,
     )
     .await;

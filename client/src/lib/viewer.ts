@@ -16,11 +16,14 @@ const CONTROLS = 92;
 const FRAME = 2;
 /** The narrowest window the picture is put beside anything in. */
 const BESIDE_FROM = 761;
+/** How much larger a picture above its conditions is to be, for them to go below it and the
+ * dialog to scroll to them. */
+const ABOVE_GAIN = 1.15;
 
 export interface Layout {
   /** Whether the picture is beside what it was drawn from, or above it. */
   beside: boolean;
-  /** The size it is shown at, fitted: at most its own. */
+  /** The size it is shown at, fitted, in whole pixels: at most its own. */
   width: number;
   height: number;
   /** The most its frame is high, as it is shown at its own size. */
@@ -36,18 +39,22 @@ export function finalLayout(
 ): Layout {
   const content = Math.min(DIALOG, innerWidth - MARGINS) - EDGES;
   const tall = innerHeight * 0.8 - HEAD;
-  const fit = (across: number, high: number) => ({
-    scale: Math.min(across / width, high / height, 1),
-    high: Math.floor(high),
-  });
+  const fit = (across: number, room: number) => {
+    const high = Math.floor(room);
+    return { scale: Math.min(across / width, high / height, 1), high };
+  };
   const beside = fit(content - SIDE - FRAME, tall);
   const above = fit(content - FRAME, tall - CONTROLS);
   const chosen =
-    innerWidth >= BESIDE_FROM && beside.scale >= above.scale ? beside : above;
+    innerWidth >= BESIDE_FROM && beside.scale * ABOVE_GAIN >= above.scale
+      ? beside
+      : above;
+  // down to whole pixels: a picture a fraction too high would have the dialog scroll
+  const shown = Math.floor(width * chosen.scale);
   return {
     beside: chosen === beside,
-    width: Math.round(width * chosen.scale),
-    height: Math.round(height * chosen.scale),
+    width: shown,
+    height: Math.floor((shown * height) / width),
     high: chosen.high,
   };
 }

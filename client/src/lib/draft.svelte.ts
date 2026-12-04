@@ -103,13 +103,16 @@ class Form {
   }
 }
 
-/** Brings gacha `id` into the window where it lies below the form: in one column. */
+/** Brings gacha `id` into the window where it lies below the form, in one column, and puts the
+ * keys on its first cell there: they are not left out of view. */
 async function reveal(id: number): Promise<void> {
   await tick();
   if (window.matchMedia?.("(max-width: 1023px)").matches) {
-    document
-      .querySelector(`[data-gacha="${id}"]`)
-      ?.scrollIntoView?.({ block: "start" });
+    const gacha = document.querySelector(`[data-gacha="${id}"]`);
+    gacha?.scrollIntoView?.({ block: "start" });
+    gacha
+      ?.querySelector<HTMLElement>("[data-cell]")
+      ?.focus({ preventScroll: true });
   }
 }
 

@@ -137,9 +137,10 @@ a
 .cells.strip
   display: flex
   gap: var(--sp-2)
-  // room for the ring of the focus within what scrolls sideways
+  // room for the ring of the focus within what scrolls sideways, also when a cell is brought in
   margin: calc(-1 * var(--sp-1))
   padding: var(--sp-1)
+  scroll-padding-inline: var(--sp-1)
   overflow-x: auto
 
   > li

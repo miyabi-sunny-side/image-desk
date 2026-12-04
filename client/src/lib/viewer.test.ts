@@ -25,8 +25,9 @@ describe("the viewer of a finished picture", () => {
   });
 
   it("never puts it beside in a narrow window, and never draws it larger than it is", () => {
-    // a short window: a landscape picture is larger above, a portrait one beside
-    expect(finalLayout(1000, 700, 1344, 768).beside).toBe(false);
+    // a picture a little larger above it stays beside its conditions: they need no scrolling
+    expect(finalLayout(1000, 700, 1344, 768).beside).toBe(true);
+    expect(finalLayout(1440, 900, 1344, 768).beside).toBe(true);
     expect(finalLayout(1000, 700, 1024, 1344).beside).toBe(true);
     for (const [width, height] of [
       [375, 812],
@@ -44,5 +45,31 @@ describe("the viewer of a finished picture", () => {
     // the height of the window the dialog takes, less its head, its controls and its edges
     expect(layout.high).toBe(Math.floor(812 * 0.8 - 176));
     expect(layout.height).toBeLessThanOrEqual(layout.high);
+  });
+
+  it("never shows the picture higher than the room it fits in, however the pixels round", () => {
+    for (const [innerWidth, innerHeight] of [
+      [1280, 800],
+      [1440, 900],
+      [1280, 720],
+      [1024, 768],
+      [768, 1024],
+      [375, 812],
+    ]) {
+      for (const [width, height] of [
+        [1024, 1344],
+        [832, 1216],
+        [1344, 768],
+        [1024, 1024],
+      ]) {
+        const layout = finalLayout(innerWidth, innerHeight, width, height);
+        const drawn = (layout.width * height) / width;
+        expect(
+          drawn,
+          `${innerWidth}x${innerHeight} ${width}x${height}: ${JSON.stringify(layout)}`,
+        ).toBeLessThanOrEqual(layout.high);
+        expect(layout.height).toBeLessThanOrEqual(layout.high);
+      }
+    }
   });
 });

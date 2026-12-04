@@ -307,7 +307,17 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `GET /api/finals?before=&limit=&kind=` | The finished pictures of the shelf, newest first, of one `kind` when it is told: `gacha`, `edit` or `import`. Each has its `id`, `kind`, `state`, `width` and `height`, and its `recipe` (the edit's has its `inputs`, and the work of a tool its `tool`), or, for a picture brought, its `name` and no recipe. |
 | `GET /api/finals/{id}` | One finished picture. |
 | `POST /api/finals/{id}/cancel` | Cancels the finished picture if it is still to be drawn. |
-| `DELETE /api/finals/{id}` | Deletes the finished picture and its PNG. Answers 409, naming them, while an edit still to be made takes it, characters hold it, [templates](#templates-and-flows) take it as a reference, or a step of a run still going will. |
+| `DELETE /api/finals/{id}` | Deletes the finished picture and its PNG. Answers 409 while anything keeps it, telling everything that does at once, each with how to let it go (`picture 5 cannot be deleted while it is in the album (take it out of the album); and while it is a picture of the characters Mira (take it off them)`): the [album](#album), characters, [templates](#templates-and-flows) that take it as a reference, an edit still to be made of it, a step of a run still going that will. |
+| `GET /api/album?labels=&kind=&offset=&limit=` | The pictures of the [album](#album), the last put in first: of every label of `labels` (their ids, separated by commas) and of one `kind` (`gacha`, `edit` or `import`) when they are told, from `offset` on (0 when not told), `limit` of them (default 50, at most 200). Answers `{"pictures", "total", "offset", "limit"}`, `total` being how many there are of what was asked for; each picture is told as `GET /api/finals/{id}` tells it, with when it was put in the album (`added`), its `labels` (each `id` and `name`) and where it is fetched whole (`picture`) and small (`small`). |
+| `GET /api/album/{id}` | One picture of the album; 404 when it is not in it. |
+| `PUT /api/album/{id}` | Puts a finished picture in the album (once: putting it again changes nothing). Answers it as `GET` does; 404 when it is no finished picture, 409 when it is not drawn yet. |
+| `DELETE /api/album/{id}` | Takes a picture out of the album, with its labels; it stays on the shelf. |
+| `PUT /api/album/{id}/labels/{label}` | Puts a label on a picture, and the picture in the album when it is not in it. Answers it as `GET` does; 404 when there is no such label. |
+| `DELETE /api/album/{id}/labels/{label}` | Takes a label off a picture, which stays in the album. |
+| `GET /api/labels` | The labels by their names, each with its `id`, `name`, `reading`, how many pictures bear it (`count`), `created` and `updated`; and how many pictures the album holds (`album`). |
+| `POST /api/labels` | Names a label: `{"name", "reading"?}`. Answers 201, 400 when the name is empty or longer than 100 characters, and 409 when another label has the name (as names are told apart). |
+| `PUT /api/labels/{id}` | Renames a label, as `POST` names one. |
+| `DELETE /api/labels/{id}` | Lets a label go: it is taken off its pictures, which stay in the album. |
 | `POST /api/edits` | Has a model that [edits pictures](#edits) make finished pictures: `{"model", "inputs"?, "prompt", "width"?, "height"?, "count", "seed"?}`, `inputs` being ids of the shelf in the order the prompt counts them. Answers 201 with the edit (`id`, `created`, `recipe`, `finals`), 404 when an input is not on the shelf, 409 when one is not drawn yet. |
 | `GET /api/edits/{id}` | One edit with its finished pictures. |
 | `POST /api/edits/many` | Has several models that edit pictures each make the same edit, to be laid side by side: `{"models", "inputs"?, "prompt", "width"?, "height"?, "count", "seed"?}`, `models` being 1 to 8 ids, each once; every edit takes the same pictures, prompt and seeds (one chosen for all when not told). Every model is checked before any edit is asked for. Answers 201 with `{"edits": [...]}`, each as `POST /api/edits` answers it, in the order of `models`. |
@@ -705,6 +715,24 @@ cp -r crates/launcher/nodes/image-desk-ben3 /path/to/ComfyUI/custom_nodes/
 
 When ComfyUI's Python imports `cv2` already (from `opencv-python`), install
 `"transformers>=4.56.0"` alone instead, so that two builds of OpenCV do not lie side by side.
+
+## Album
+
+The album holds the finished pictures the user keeps, of gachas, of edits and brought alike: it
+is a mark on a picture of the shelf, not a copy of it. Labels, each named once (and read in
+kana, if the user gives a reading), are put on pictures of the album, any number on one: a
+picture with a label is in the album, and one may be in it without any. A label renamed is
+renamed on every picture; a label let go of is taken off them, and they stay in the album. A
+picture of the album cannot be deleted until it is taken out of it, and the refusal says so, as
+it says what else keeps it (characters, templates, an edit or a run still going).
+
+The album is listed the last put in first, a page at a time, by its labels (every one asked
+for) and by what made the pictures; each picture is told with its labels and where its whole
+picture and its small one (a WebP of 384 pixels at most) are fetched. Another tool chooses
+pictures this way, and fetches the ones it wants, as the page does: by the labels with their
+counts (`GET /api/labels`), the pages of the album (`GET /api/album`) and the pictures
+themselves (`GET /api/finals/{id}/small` and `/picture`). The desk knows nothing of who asks.
+What another kind of work is not to see is kept by another server of its own, not by labels.
 
 ## Templates and flows
 

@@ -665,6 +665,45 @@ pub fn finals(
     )
 }
 
+/// The finished pictures of the album that bear every label of `labels` and were made as `kind`
+/// tells (all when not told), the last put in first, from `offset` on, at most `limit`; and
+/// how many there are in all.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn album_finals(
+    conn: &Connection,
+    labels: &[i64],
+    kind: Option<Made>,
+    offset: u32,
+    limit: u32,
+) -> Result<(Vec<FinalView>, u64)> {
+    let ids = serde_json::to_string(labels).unwrap_or_else(|_| "[]".to_owned());
+    let chosen = format!(
+        "j.id IN (SELECT a.picture FROM album a WHERE (SELECT count(*) FROM album_labels l \
+         WHERE l.picture = a.picture AND l.label_id IN (SELECT value FROM json_each(?1))) \
+         = json_array_length(?1)) AND (?2 IS NULL OR {MADE} = ?2)"
+    );
+    let total: i64 = conn.query_row(
+        &format!(
+            "SELECT count(*) FROM jobs j LEFT JOIN orders o ON o.id = j.order_id \
+             WHERE j.kind = 'final' AND {chosen}"
+        ),
+        params![ids, kind.map(word)],
+        |row| row.get(0),
+    )?;
+    let finals = finals_where(
+        conn,
+        &format!(
+            "{chosen} ORDER BY (SELECT added FROM album WHERE picture = j.id) DESC, j.id DESC \
+             LIMIT ?3 OFFSET ?4"
+        ),
+        params![ids, kind.map(word), limit, offset],
+    )?;
+    Ok((finals, total.cast_unsigned()))
+}
+
 /// The finished pictures `condition` (on the job `j` and its order `o`) chooses, with
 /// `values` for its parameters.
 fn finals_where(

@@ -480,28 +480,11 @@ impl Jobs {
             let mut db = self.db();
             let ids = Self::ids(&db, kind, id)?;
             if kind == Kind::Final {
-                if let Some(edit) = store::needed(&db, id)? {
+                let kept = kept_by(&db, id)?;
+                if !kept.is_empty() {
                     return Err(Refused::Conflict(format!(
-                        "picture {id} is an input of edit {edit}, which is still being made"
-                    )));
-                }
-                let holders = store::holders(&db, id)?;
-                if !holders.is_empty() {
-                    return Err(Refused::Conflict(format!(
-                        "picture {id} is held by the characters {}",
-                        holders.join(", ")
-                    )));
-                }
-                let templates = crate::templates::holders(&db, id)?;
-                if !templates.is_empty() {
-                    return Err(Refused::Conflict(format!(
-                        "picture {id} is a reference of the templates {}",
-                        templates.join(", ")
-                    )));
-                }
-                if let Some(run) = crate::flows::holding(&db, id)?.first() {
-                    return Err(Refused::Conflict(format!(
-                        "picture {id} is a reference of a step of run {run}, which is still going"
+                        "picture {id} cannot be deleted while it is {}",
+                        kept.join("; and while it is ")
                     )));
                 }
             }
@@ -892,6 +875,40 @@ impl Jobs {
     pub async fn pause(&self, longest: Duration) {
         let _ = tokio::time::timeout(longest, self.woken()).await;
     }
+}
+
+/// What keeps finished picture `picture` on the shelf, each told as what it is, with how to
+/// let it go: the album, characters, templates, an edit still to be made, a run still going.
+fn kept_by(conn: &Connection, picture: i64) -> Result<Vec<String>, Refused> {
+    let mut kept = Vec::new();
+    if crate::album::holds(conn, picture)? {
+        kept.push("in the album (take it out of the album)".to_owned());
+    }
+    let characters = store::holders(conn, picture)?;
+    if !characters.is_empty() {
+        kept.push(format!(
+            "a picture of the characters {} (take it off them)",
+            characters.join(", ")
+        ));
+    }
+    let templates = crate::templates::holders(conn, picture)?;
+    if !templates.is_empty() {
+        kept.push(format!(
+            "a reference of the templates {} (take it off them)",
+            templates.join(", ")
+        ));
+    }
+    if let Some(edit) = store::needed(conn, picture)? {
+        kept.push(format!(
+            "an input of edit {edit}, which is still being made (wait for it, or cancel it)"
+        ));
+    }
+    for run in crate::flows::holding(conn, picture)? {
+        kept.push(format!(
+            "a reference of a step of run {run}, which is still going (wait for it, or cancel it)"
+        ));
+    }
+    Ok(kept)
 }
 
 /// Writes `bytes` to the file at `path` whole or not at all: to a file beside it first, which

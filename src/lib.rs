@@ -1,3 +1,5 @@
+pub mod album;
+mod album_routes;
 mod api;
 pub mod catalog;
 pub mod cli;
@@ -87,6 +89,7 @@ pub fn app(desk: Desk) -> Router {
         .route("/models", get(models))
         .merge(api::routes())
         .merge(flow_routes::routes())
+        .merge(album_routes::routes())
         .merge(tags::routes::routes())
         .merge(loras::routes::routes())
         .merge(video_desk::routes())

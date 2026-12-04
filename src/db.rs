@@ -353,6 +353,30 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX flow_run_steps_of ON flow_run_steps(order_id);
     ",
+    // 12: the album: finished pictures of the shelf the user keeps, each since when, which are
+    // not deleted while they are in it; and the labels, each on any of them
+    "
+    CREATE TABLE album (
+        picture INTEGER PRIMARY KEY REFERENCES jobs(id),
+        added INTEGER NOT NULL
+    );
+    CREATE INDEX album_by_added ON album(added DESC, picture DESC);
+    CREATE TABLE labels (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        -- the name as names are told apart: no two labels have the same
+        folded TEXT NOT NULL UNIQUE,
+        reading TEXT,
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL
+    );
+    CREATE TABLE album_labels (
+        picture INTEGER NOT NULL REFERENCES album(picture) ON DELETE CASCADE,
+        label_id INTEGER NOT NULL REFERENCES labels(id) ON DELETE CASCADE,
+        PRIMARY KEY (picture, label_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX album_labels_of ON album_labels(label_id);
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the

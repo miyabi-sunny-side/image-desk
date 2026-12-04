@@ -327,12 +327,13 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `DELETE /api/tags/dictionary` | Removes the tag dictionary. The user's overrides stay. Answers 409 while a fetch runs. |
 | `GET /api/tags/suggest?q=&limit=&model=` | The candidates for what is typed: the [prompt sets](#prompt-sets) it finds (`kind` `set`, with `id`, `label`, `reading`, what `matched` and the prompt to write as `insert`), the [characters](#characters) it finds (`kind` `character`, with `id`, `name`, `reading`, what `matched` and `insert`: its tags for a model prompted with tags, its description for one prompted with words, as the `model` tells), with a `model` the fetched [LoRAs](#loras) of its family whose name or title begins with it (`kind` `lora`, with `id`, `name`, `title`, `strength` and `insert`, five at most), and the tags (default 20, at most 100), each with `kind` (`tag`), `name`, `type`, `category`, `slot`, `posts`, `ja`, `reading`, whether it is `overridden`, what of it `matched` (`name`, `alias`, `ja` or `reading`), and what to write in a prompt when it is chosen (`insert`, such as `red hair`). |
 | `GET /api/loras?family=` | The [LoRAs](#loras), the last added first, of one family when it is given, and whether LoRAs can be installed (`installs`). Each has its `id`, `name`, `title`, `version`, the `site`, `model_id` and `version_id` it came from and the `page` that shows it, its `base_model`, `family` (`null` while undecided), `trained_words`, `strength`, `size`, the fetch's `state` (`waiting`, `fetching`, `ready`, `failed` or `stopped`), `error` and `progress` (`done` and `total` bytes while it is fetched), a `preview` image (`url` and age `level`, or `null`), `created` and `updated`, and what a prompt is written with when it is chosen (`insert`), as `GET /api/tags/suggest` gives it. |
-| `POST /api/loras` | Installs a LoRA: `{"source", "version"?, "name"?}`. Answers 201 with it waiting to be fetched, 409 when it is installed already, its name is taken or no `comfyui_models` is set, and 400 when the source names no LoRA. |
+| `POST /api/loras` | Installs a LoRA: `{"source", "version"?, "name"?}`. Answers 201 with it waiting to be fetched, 409 when it is installed already, its name is taken or no `comfyui_models` is set, and 400 when the source names no LoRA or no address of Civitai. |
 | `GET /api/loras/{id}` | One LoRA. |
 | `PATCH /api/loras/{id}` | Changes a LoRA: `{"name"?, "strength"?, "trained_words"?, "family"?}`; a `family` of `null` leaves it undecided. |
 | `DELETE /api/loras/{id}` | Stops the fetch of a LoRA and removes it with its file. |
 | `POST /api/loras/{id}/cancel` | Stops the fetch of a LoRA. What came is kept. |
 | `POST /api/loras/{id}/fetch` | Fetches a stopped or failed LoRA again, from where it was. |
+| `GET /api/loras/{id}/preview` | The preview of a LoRA, fetched from Civitai by the server. 404 when it has none. |
 | `GET /api/civitai` | Whether the key of Civitai is kept: `{"key": true}`. The key itself is never answered. |
 | `PUT /api/civitai/key` | Keeps the key of Civitai: `{"key"}`. Answers 204. |
 | `DELETE /api/civitai/key` | Lets the key of Civitai go. |
@@ -472,6 +473,14 @@ or as `<model>@<version>`. A `version` given beside it takes the place of the on
 without one, the latest version of the model is installed. Only its SafeTensors file is fetched,
 and its SHA-256 is checked against what Civitai tells.
 
+The server asks Civitai alone: an address of another site, of another scheme than https or of
+another port is refused, as is a version whose file is not at `https://civitai.com` or
+`https://civitai.red` (from where Civitai may send the fetch on to where it keeps the file).
+An answer of Civitai's API is read to 8 MiB at most, and the file of a LoRA is 4 GiB at most.
+A build with debug assertions, as the tests are, also takes the origin
+`IMAGE_DESK_CIVITAI_STAND_IN` names as Civitai, where the tests stand in for it; a release
+build reads no such variable.
+
 The fetches run in the background, one after another, in the order they were asked for. A fetch
 stopped, cut off on the way or by a stop of the server keeps what came, and takes up from there;
 a file that does not match what Civitai tells is thrown away. The fetch the server was running
@@ -518,7 +527,9 @@ whether a key is kept, and the key is not written to the log or to an error.
 
 The `preview` of a LoRA is the first of its images for all ages while the
 [restricted categories](#restricted-categories) are off, and the first of its images while they
-are on.
+are on. Its `url` is the server's own (`/api/loras/{id}/preview`): the server fetches the image
+from Civitai's host of images (`https://image.civitai.com`, 16 MiB at most) and gives it if it
+is a PNG, JPEG, WebP or GIF, so that the page asks no other site.
 
 ## Edits
 

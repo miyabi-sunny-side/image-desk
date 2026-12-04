@@ -3,7 +3,8 @@
 use axum::{
     Json, Router,
     extract::{State, rejection::JsonRejection},
-    http::StatusCode,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
     routing::{get, post, put},
 };
 use image_desk_catalog::Family;
@@ -23,8 +24,23 @@ pub fn routes() -> Router<Desk> {
         .route("/loras/{id}", get(lora).patch(change).delete(delete))
         .route("/loras/{id}/cancel", post(cancel))
         .route("/loras/{id}/fetch", post(resume))
+        .route("/loras/{id}/preview", get(preview))
         .route("/civitai", get(civitai))
         .route("/civitai/key", put(set_key).delete(delete_key))
+}
+
+/// `GET /api/loras/{id}/preview`: the preview of a LoRA, fetched from Civitai by the desk, so
+/// that the page asks no other site.
+async fn preview(State(desk): State<Desk>, Id(id): Id) -> Result<Response, Failure> {
+    let (kind, bytes) = desk.loras.preview(id).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, kind),
+            (header::CACHE_CONTROL, "private, max-age=86400".to_owned()),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 #[derive(Debug, Deserialize)]

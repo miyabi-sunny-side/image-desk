@@ -152,8 +152,13 @@ impl Rig {
     fn restart(&mut self) {
         self.server = None;
         let settings = self.home.path().join("config.yaml");
+        let civitai = self.civitai.base.clone();
         self.server = Some(Server::start(self.home.path(), |command| {
-            command.arg("--config").arg(&settings);
+            // where a build for tests takes the stand-in for Civitai as Civitai
+            command
+                .arg("--config")
+                .arg(&settings)
+                .env("IMAGE_DESK_CIVITAI_STAND_IN", &civitai);
         }));
     }
 
@@ -192,6 +197,18 @@ impl Rig {
 
     async fn post(&self, path: &str, body: &Value) -> (u16, Value) {
         self.answer(self.http.post(self.url(path)).json(body)).await
+    }
+
+    /// The status and the bytes of what the desk answers at `path`.
+    async fn bytes(&self, path: &str) -> (u16, Vec<u8>) {
+        let answer = self
+            .http
+            .get(self.url(path))
+            .send()
+            .await
+            .expect("an answer");
+        let status = answer.status().as_u16();
+        (status, answer.bytes().await.expect("a body").to_vec())
     }
 
     async fn patch(&self, path: &str, body: &Value) -> (u16, Value) {
@@ -326,6 +343,14 @@ async fn a_lora_is_fetched_stopped_kept_over_a_restart_taken_up_again_and_remove
         )
     );
     assert_eq!(lora["preview"]["level"], 1, "for all ages");
+    // the page asks the desk for the preview, which the desk fetches from Civitai
+    let picture = b"\xff\xd8\xff\xe0 a preview".to_vec();
+    rig.civitai
+        .set("/images/b.jpeg", Route::Body(picture.clone()));
+    let url = lora["preview"]["url"].as_str().unwrap();
+    assert_eq!(url, format!("/api/loras/{}/preview", lora["id"]));
+    let (status, given) = rig.bytes(url).await;
+    assert_eq!((status, given), (200, picture));
     assert!(
         lora["insert"]
             .as_str()
@@ -524,6 +549,50 @@ async fn a_lora_of_no_family_known_waits_for_the_user_to_choose_one() {
         .patch(&format!("/api/loras/{id}"), &json!({"name": "two words"}))
         .await;
     assert_eq!(status, 400);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lora_is_asked_of_civitai_alone_and_its_answers_are_bounded() {
+    let rig = Rig::start(true).await;
+    // another site, or this machine
+    for source in [
+        "http://127.0.0.1:9/models/2001".to_owned(),
+        "https://evil.example/models/2001".to_owned(),
+    ] {
+        let (status, refused) = rig.post("/api/loras", &json!({"source": source})).await;
+        assert_eq!(status, 400, "{source}: {refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains("civitai.com"),
+            "{refused}"
+        );
+    }
+    let base = rig.civitai.base.clone();
+    // a version whose file is elsewhere
+    let mut elsewhere: Value =
+        serde_json::from_slice(&version(&base, ANIMA, "Anima", &lora_file(1))).unwrap();
+    elsewhere["files"][0]["downloadUrl"] = json!("http://127.0.0.1:9/files/1");
+    rig.civitai.set(
+        &format!("/api/v1/model-versions/{ANIMA}"),
+        Route::Body(elsewhere.to_string().into_bytes()),
+    );
+    let source = format!("{base}/models/2001?modelVersionId={ANIMA}");
+    let (status, refused) = rig.post("/api/loras", &json!({"source": source})).await;
+    assert_eq!(status, 400, "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("Civitai"),
+        "{refused}"
+    );
+    // an answer larger than any version is told of
+    rig.civitai.set(
+        &format!("/api/v1/model-versions/{ANIMA}"),
+        Route::Body(vec![b' '; 9 << 20]),
+    );
+    let (status, refused) = rig.post("/api/loras", &json!({"source": source})).await;
+    assert_ne!(status, 201, "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("MiB"),
+        "{refused}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

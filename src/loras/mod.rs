@@ -53,6 +53,54 @@ struct Shared {
     stop: AtomicBool,
     /// There is a fetch to begin.
     wake: Notify,
+    /// Where Civitai is asked.
+    sites: civitai::Sites,
+}
+
+/// The most bytes of an answer of the API of Civitai the desk reads.
+const MOST_ANSWER: usize = 8 << 20;
+/// The most bytes of a preview.
+const MOST_PREVIEW: usize = 16 << 20;
+
+/// The type of the picture `bytes` are, by how they begin: PNG, JPEG, WebP or GIF.
+fn picture_kind(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.get(..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else {
+        None
+    }
+}
+
+/// The body of `answer`, `what` it is, when it is `most` bytes at most: read no further.
+async fn read_most(mut answer: reqwest::Response, most: usize, what: &str) -> Result<Vec<u8>> {
+    let larger = || {
+        Refused::Failed(format!(
+            "{what}: the answer is larger than {} MiB",
+            most >> 20
+        ))
+    };
+    if answer
+        .content_length()
+        .is_some_and(|length| length > u64::try_from(most).unwrap_or(u64::MAX))
+    {
+        return Err(larger());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = answer.chunk().await.map_err(|error| {
+        Refused::Failed(format!("{what}: {}", crate::whole(&error.without_url())))
+    })? {
+        if body.len() + chunk.len() > most {
+            return Err(larger());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 impl std::fmt::Debug for Loras {
@@ -143,6 +191,7 @@ impl Loras {
                 fetching: Mutex::new(None),
                 stop: AtomicBool::new(false),
                 wake: Notify::new(),
+                sites: civitai::Sites::here(),
             }),
         })
     }
@@ -190,7 +239,11 @@ impl Loras {
                 "{}/models/{}?modelVersionId={}",
                 lora.site, lora.model_id, lora.version_id
             ),
-            preview: civitai::preview(&lora.images, self.shared.on).cloned(),
+            // fetched by the desk and given from its own address: the page asks no other site
+            preview: civitai::preview(&lora.images, self.shared.on).map(|image| Image {
+                url: format!("/api/loras/{}/preview", lora.id),
+                level: image.level,
+            }),
             id: lora.id,
             name: lora.name,
             title: lora.title,
@@ -254,7 +307,8 @@ impl Loras {
                     .to_owned(),
             ));
         }
-        let wanted = civitai::asked(&asked.source, asked.version).map_err(Refused::Bad)?;
+        let wanted = civitai::asked(&asked.source, asked.version, &self.shared.sites)
+            .map_err(Refused::Bad)?;
         let name = asked
             .name
             .as_deref()
@@ -280,7 +334,7 @@ impl Loras {
                 key.as_deref(),
             )
             .await?;
-        let version = civitai::version(&text).map_err(Refused::Bad)?;
+        let version = civitai::version(&text, &self.shared.sites).map_err(Refused::Bad)?;
         let lora = {
             let db = self.db();
             let name = match name {
@@ -294,6 +348,44 @@ impl Loras {
         };
         self.shared.wake.notify_one();
         Ok(self.view(lora))
+    }
+
+    /// The preview of LoRA `id`, fetched from Civitai: its type and its bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] when there is no such LoRA or it has no preview, and
+    /// [`Refused::Failed`] when Civitai does not give it.
+    pub async fn preview(&self, id: i64) -> Result<(String, Vec<u8>)> {
+        let lora = self.found(id)?;
+        let image = civitai::preview(&lora.images, self.shared.on)
+            .filter(|image| self.shared.sites.image(&image.url))
+            .ok_or_else(|| Refused::NotFound(format!("LoRA {id} has no preview")))?;
+        let failed = |error: reqwest::Error| {
+            Refused::Failed(format!(
+                "the preview: {}",
+                crate::whole(&error.without_url())
+            ))
+        };
+        let answer = self
+            .shared
+            .http
+            .get(&image.url)
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(failed)?;
+        if !answer.status().is_success() {
+            return Err(Refused::Failed(format!(
+                "the preview: HTTP {}",
+                answer.status()
+            )));
+        }
+        let bytes = read_most(answer, MOST_PREVIEW, "the preview").await?;
+        // told by what it is, not by what Civitai says it is
+        let kind = picture_kind(&bytes)
+            .ok_or_else(|| Refused::Failed("the preview is no picture".to_owned()))?;
+        Ok((kind.to_owned(), bytes))
     }
 
     /// What Civitai answers at `url`.
@@ -315,7 +407,9 @@ impl Loras {
         if !status.is_success() {
             return Err(Refused::Failed(format!("{url}: HTTP {status}")));
         }
-        answer.text().await.map_err(failed)
+        let bytes = read_most(answer, MOST_ANSWER, url).await?;
+        String::from_utf8(bytes)
+            .map_err(|_| Refused::Failed(format!("{url}: the answer is no text")))
     }
 
     /// Keeps `changes` of LoRA `id`.
@@ -521,6 +615,7 @@ impl Loras {
         }
         self.set_fetching(Some((lora.id, 0)));
         let to = models.join(&lora.file);
+
         let key = if civitai::takes_key(&lora.url) {
             store::key(&self.db()).ok().flatten()
         } else {
@@ -537,6 +632,10 @@ impl Loras {
             None => Ok(()),
         };
         let result = match made {
+            // a LoRA kept by an earlier version may name another site
+            Ok(()) if self.shared.sites.site(&lora.url).is_none() => {
+                Err("its file is not at Civitai".to_owned())
+            }
             Ok(()) => {
                 fetch::fetch(
                     &self.shared.http,
@@ -875,5 +974,15 @@ mod tests {
         assert!(!told.contains("secret"));
         loras.set_key(None).unwrap();
         assert!(!loras.has_key().unwrap());
+    }
+
+    #[test]
+    fn a_preview_is_told_by_how_its_bytes_begin() {
+        assert_eq!(picture_kind(b"\x89PNG\r\n\x1a\nrest"), Some("image/png"));
+        assert_eq!(picture_kind(b"\xff\xd8\xff\xe0rest"), Some("image/jpeg"));
+        assert_eq!(picture_kind(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+        assert_eq!(picture_kind(b"GIF89a"), Some("image/gif"));
+        assert_eq!(picture_kind(b"<html>not a picture</html>"), None);
+        assert_eq!(picture_kind(b"\0\0\0\x18ftypmp42"), None, "a video");
     }
 }

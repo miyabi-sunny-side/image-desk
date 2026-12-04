@@ -11,6 +11,78 @@ pub const CIVITAI: &str = "https://civitai.com";
 /// The level of an image of Civitai that is for all ages: the lowest.
 pub const ALL_AGES: u32 = 1;
 
+/// Where the desk asks Civitai: the origins of its sites (`https://civitai.com`), and of the
+/// hosts of its images.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sites {
+    sites: Vec<String>,
+    images: Vec<String>,
+}
+
+impl Sites {
+    /// Civitai and Civitai.red, and the host of their images, over https.
+    #[must_use]
+    pub fn civitai() -> Self {
+        Self {
+            sites: vec![CIVITAI.to_owned(), "https://civitai.red".to_owned()],
+            images: vec!["https://image.civitai.com".to_owned()],
+        }
+    }
+
+    /// These, and the origin `more` for all, which stands in for Civitai in the tests.
+    #[must_use]
+    pub fn and(mut self, more: &str) -> Self {
+        let more = more.trim().trim_end_matches('/').to_lowercase();
+        self.sites.push(more.clone());
+        self.images.push(more);
+        self
+    }
+
+    /// The site of Civitai `url` is at (its origin), if it is at one.
+    #[must_use]
+    pub fn site(&self, url: &str) -> Option<String> {
+        origin(url).filter(|origin| self.sites.contains(origin))
+    }
+
+    /// Whether `url` is of an image of Civitai.
+    #[must_use]
+    pub fn image(&self, url: &str) -> bool {
+        origin(url).is_some_and(|origin| self.images.contains(&origin))
+    }
+
+    /// The sites of this build: those of Civitai, and in a build for tests (with debug
+    /// assertions) the origin [`STAND_IN`] gives, where the tests stand in for Civitai.
+    #[must_use]
+    pub fn here() -> Self {
+        #[cfg(debug_assertions)]
+        if let Ok(more) = std::env::var(STAND_IN) {
+            return Self::civitai().and(&more);
+        }
+        Self::civitai()
+    }
+}
+
+/// The origin of `url` (`https://civitai.com`, the port only when one is written), in lower
+/// case; none for an address with a user, or of no web.
+fn origin(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() {
+        return None;
+    }
+    let host = url.host_str()?.to_lowercase();
+    Some(match url.port() {
+        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+        None => format!("{}://{host}", url.scheme()),
+    })
+}
+
+/// The most bytes of the file of a LoRA: none of them is near.
+pub const MOST_FILE: u64 = 4 << 30;
+
+/// The variable of the environment that names where the tests stand in for Civitai, which only a
+/// build for tests reads.
+pub const STAND_IN: &str = "IMAGE_DESK_CIVITAI_STAND_IN";
+
 /// A LoRA as it is asked for: the site that publishes it, its model, and its version when one
 /// is named (the latest otherwise).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,7 +100,7 @@ pub struct Asked {
 /// # Errors
 ///
 /// Tells what of `source` names no model.
-pub fn asked(source: &str, version: Option<u64>) -> Result<Asked, String> {
+pub fn asked(source: &str, version: Option<u64>, sites: &Sites) -> Result<Asked, String> {
     let source = source.trim();
     let number = |text: &str| text.parse::<u64>().ok().filter(|number| *number > 0);
     let refused = || format!("source: {source:?} names no model of Civitai");
@@ -49,11 +121,12 @@ pub fn asked(source: &str, version: Option<u64>) -> Result<Asked, String> {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(refused());
         }
-        let host = url.host_str().ok_or_else(refused)?;
-        let site = match url.port() {
-            Some(port) => format!("{}://{host}:{port}", url.scheme()),
-            None => format!("{}://{host}", url.scheme()),
-        };
+        let site = sites.site(source).ok_or_else(|| {
+            format!(
+                "source: {source:?} is no address of Civitai (https://civitai.com or \
+                 https://civitai.red)"
+            )
+        })?;
         let parts: Vec<&str> = url
             .path_segments()
             .map(Iterator::collect)
@@ -132,7 +205,7 @@ pub struct Version {
 /// # Errors
 ///
 /// When it is no version, not of a LoRA, or has no SafeTensors file with its SHA-256.
-pub fn version(text: &str) -> Result<Version, String> {
+pub fn version(text: &str, sites: &Sites) -> Result<Version, String> {
     let told: Told = serde_json::from_str(text)
         .map_err(|error| format!("the version is not of the form Civitai answers: {error}"))?;
     lora(&told.model.kind)?;
@@ -152,10 +225,19 @@ pub fn version(text: &str) -> Result<Version, String> {
         .map(|sum| sum.to_lowercase())
         .filter(|sum| sum.len() == 64 && sum.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .ok_or("its file has no SHA-256 to check it by")?;
+    if sites.site(&file.download_url).is_none() {
+        return Err("its file is not at Civitai".to_owned());
+    }
     // Civitai tells the size in KiB, of whole bytes
-    let size = format!("{:.0}", file.size_kb * 1024.0)
+    let size: u64 = format!("{:.0}", file.size_kb * 1024.0)
         .parse()
         .map_err(|_| "its file has no size".to_owned())?;
+    if size > MOST_FILE {
+        return Err(format!(
+            "its file is {size} bytes, and a LoRA is {} GiB at most",
+            MOST_FILE >> 30
+        ));
+    }
     Ok(Version {
         model: told.model_id,
         id: told.id,
@@ -177,6 +259,7 @@ pub fn version(text: &str) -> Result<Version, String> {
         images: told
             .images
             .into_iter()
+            .filter(|image| sites.image(&image.url))
             .filter_map(|image| {
                 image.level.map(|level| Image {
                     url: image.url,
@@ -372,6 +455,16 @@ pub fn takes_key(url: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// What `source` asks for at the sites of Civitai.
+    fn asked_at(source: &str, version: Option<u64>) -> Result<Asked, String> {
+        asked(source, version, &Sites::civitai())
+    }
+
+    /// The version `text` tells of, of the sites of Civitai.
+    fn version_at(text: &str) -> Result<Version, String> {
+        version(text, &Sites::civitai())
+    }
+
     fn civitai(model: Option<u64>, version: Option<u64>) -> Asked {
         Asked {
             site: CIVITAI.into(),
@@ -382,19 +475,22 @@ mod tests {
 
     #[test]
     fn a_model_is_asked_for_by_its_number_or_its_address() {
-        assert_eq!(asked("12345", None), Ok(civitai(Some(12345), None)));
+        assert_eq!(asked_at("12345", None), Ok(civitai(Some(12345), None)));
         assert_eq!(
-            asked(" 12345@678 ", None),
+            asked_at(" 12345@678 ", None),
             Ok(civitai(Some(12345), Some(678)))
         );
-        assert_eq!(asked("12345", Some(9)), Ok(civitai(Some(12345), Some(9))));
+        assert_eq!(
+            asked_at("12345", Some(9)),
+            Ok(civitai(Some(12345), Some(9)))
+        );
         for address in [
             "https://civitai.com/models/12345",
             "https://civitai.com/models/12345/some-title",
             "https://civitai.com/models/12345?modelVersionId=678",
             "https://civitai.com/models/12345/some-title?modelVersionId=678&x=1",
         ] {
-            let found = asked(address, None).unwrap();
+            let found = asked_at(address, None).unwrap();
             assert_eq!(
                 (found.site.as_str(), found.model),
                 (CIVITAI, Some(12345)),
@@ -402,26 +498,45 @@ mod tests {
             );
         }
         assert_eq!(
-            asked(
+            asked_at(
                 "https://civitai.com/models/12345/x?modelVersionId=678",
                 None
             ),
             Ok(civitai(Some(12345), Some(678)))
         );
         assert_eq!(
-            asked("https://civitai.com/api/download/models/678", None),
+            asked_at("https://civitai.com/api/download/models/678", None),
             Ok(civitai(None, Some(678)))
         );
     }
 
     #[test]
-    fn civitai_red_and_other_sites_are_asked_at_themselves() {
-        let red = asked("https://civitai.red/models/12345", None).unwrap();
+    fn civitai_red_is_asked_at_itself_and_no_other_site_is_asked() {
+        let red = asked_at("https://civitai.red/models/12345", None).unwrap();
         assert_eq!(
             (red.site.as_str(), red.model),
             ("https://civitai.red", Some(12345))
         );
-        let local = asked("http://127.0.0.1:8080/models/5?modelVersionId=6", None).unwrap();
+        for elsewhere in [
+            "http://127.0.0.1:8080/models/5",
+            "http://civitai.com/models/5",
+            "https://civitai.com:8443/models/5",
+            "https://civitai.com.evil.example/models/5",
+            "https://evil.example/models/5",
+            "https://192.168.1.10/models/5",
+            "https://user@civitai.com.evil.example/models/5",
+        ] {
+            let told = asked_at(elsewhere, None).unwrap_err();
+            assert!(told.contains("civitai.com"), "{elsewhere}: {told}");
+        }
+        // a site the tests stand in with, which a build for tests alone takes
+        let sites = Sites::civitai().and("http://127.0.0.1:8080");
+        let local = asked(
+            "http://127.0.0.1:8080/models/5?modelVersionId=6",
+            None,
+            &sites,
+        )
+        .unwrap();
         assert_eq!(
             local,
             Asked {
@@ -443,7 +558,7 @@ mod tests {
             "ftp://civitai.com/models/5",
             "0",
         ] {
-            assert!(asked(source, None).is_err(), "{source:?}");
+            assert!(asked_at(source, None).is_err(), "{source:?}");
         }
     }
 
@@ -486,16 +601,18 @@ mod tests {
                  "downloadUrl": "https://civitai.com/api/download/models/678"}
             ],
             "images": [
-                {"url": "https://image.example/a.jpeg", "nsfwLevel": 4},
-                {"url": "https://image.example/b.jpeg", "nsfwLevel": 1},
-                {"url": "https://image.example/c.jpeg"}
+                {"url": "https://image.civitai.com/x/a.jpeg", "nsfwLevel": 4},
+                {"url": "https://image.civitai.com/x/b.jpeg", "nsfwLevel": 1},
+                {"url": "https://image.civitai.com/x/c.jpeg"},
+                {"url": "http://127.0.0.1:8080/d.jpeg", "nsfwLevel": 1},
+                {"url": "https://image.example/e.jpeg", "nsfwLevel": 1}
             ]
         })
     }
 
     #[test]
     fn a_version_tells_its_model_names_words_file_and_images() {
-        let found = version(&sample().to_string()).unwrap();
+        let found = version_at(&sample().to_string()).unwrap();
         assert_eq!(
             found,
             Version {
@@ -514,17 +631,31 @@ mod tests {
                 },
                 images: vec![
                     Image {
-                        url: "https://image.example/a.jpeg".into(),
+                        url: "https://image.civitai.com/x/a.jpeg".into(),
                         level: 4
                     },
                     Image {
-                        url: "https://image.example/b.jpeg".into(),
+                        url: "https://image.civitai.com/x/b.jpeg".into(),
                         level: 1
                     },
                 ],
             },
-            "an image without a level is left out"
+            "an image without a level, or of another host, is left out"
         );
+    }
+
+    #[test]
+    fn a_version_whose_file_is_elsewhere_or_too_large_is_refused() {
+        let mut elsewhere = sample();
+        elsewhere["files"][1]["downloadUrl"] = "http://127.0.0.1:8080/files/1".into();
+        assert!(
+            version_at(&elsewhere.to_string())
+                .unwrap_err()
+                .contains("Civitai")
+        );
+        let mut large = sample();
+        large["files"][1]["sizeKB"] = serde_json::json!(5.0 * 1024.0 * 1024.0);
+        assert!(version_at(&large.to_string()).unwrap_err().contains("GiB"));
     }
 
     #[test]
@@ -532,31 +663,31 @@ mod tests {
         let mut checkpoint = sample();
         checkpoint["model"]["type"] = "Checkpoint".into();
         assert!(
-            version(&checkpoint.to_string())
+            version_at(&checkpoint.to_string())
                 .unwrap_err()
                 .contains("LoRA")
         );
         let mut locon = sample();
         locon["model"]["type"] = "LoCon".into();
         assert!(
-            version(&locon.to_string()).is_ok(),
+            version_at(&locon.to_string()).is_ok(),
             "a LyCORIS is loaded as a LoRA"
         );
         let mut pickled = sample();
         pickled["files"].as_array_mut().unwrap().remove(1);
         assert!(
-            version(&pickled.to_string())
+            version_at(&pickled.to_string())
                 .unwrap_err()
                 .contains("SafeTensors")
         );
         let mut unhashed = sample();
         unhashed["files"][1]["hashes"] = serde_json::json!({});
         assert!(
-            version(&unhashed.to_string())
+            version_at(&unhashed.to_string())
                 .unwrap_err()
                 .contains("SHA-256")
         );
-        assert!(version("<html>").is_err());
+        assert!(version_at("<html>").is_err());
     }
 
     #[test]
@@ -572,7 +703,7 @@ mod tests {
 
     #[test]
     fn the_preview_is_for_all_ages_while_the_restricted_categories_are_off() {
-        let images = version(&sample().to_string()).unwrap().images;
+        let images = version_at(&sample().to_string()).unwrap().images;
         assert_eq!(
             preview(&images, false).map(|image| image.level),
             Some(ALL_AGES)

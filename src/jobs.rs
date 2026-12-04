@@ -23,7 +23,7 @@ use crate::history::{self, Entry};
 use crate::orders::Recipe;
 use crate::picture;
 use crate::queue::{self, Kind, State};
-use crate::store::{self, FinalView, GachaView, Job, Refused};
+use crate::store::{self, EditView, FinalView, GachaView, Job, Made, Refused};
 
 /// The folder of the state directory the pictures are kept in.
 pub const PICTURES: &str = image_desk_paths::in_state::PICTURES;
@@ -207,11 +207,102 @@ impl Jobs {
             .ok_or_else(|| Refused::NotFound(format!("no finished picture {id}")))
     }
 
+    /// The finished pictures before `before` (or all), the last first, at most `limit`, of
+    /// `kind` alone when it is given.
+    ///
     /// # Errors
     ///
     /// [`Refused`] when the database failed.
-    pub fn finals(&self, before: Option<i64>, limit: u32) -> Result<Vec<FinalView>, Refused> {
-        store::finals(&self.db(), before, limit)
+    pub fn finals(
+        &self,
+        before: Option<i64>,
+        limit: u32,
+        kind: Option<Made>,
+    ) -> Result<Vec<FinalView>, Refused> {
+        store::finals(&self.db(), before, limit, kind)
+    }
+
+    /// Adds an edit of `recipe` with a finished picture to make for each of `seeds`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when an input is no finished picture drawn, or the database failed.
+    pub fn add_edit(&self, recipe: &Recipe, seeds: &[u64]) -> Result<EditView, Refused> {
+        let view = {
+            let mut db = self.db();
+            let id = store::add_edit(&mut db, recipe, seeds, now())?;
+            store::edit_view(&db, id)?.ok_or_else(|| Refused::Failed("the edit is gone".into()))?
+        };
+        self.changed();
+        Ok(view)
+    }
+
+    /// Edit `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when it is not there.
+    pub fn edit(&self, id: i64) -> Result<EditView, Refused> {
+        store::edit_view(&self.db(), id)?.ok_or_else(|| Refused::NotFound(format!("no edit {id}")))
+    }
+
+    /// Keeps `kept`, a picture the user brought named `name`, on the shelf as a finished
+    /// picture.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] when it could not be written, or the database failed.
+    pub fn import(&self, name: &str, kept: &picture::Imported) -> Result<FinalView, Refused> {
+        let view = {
+            let mut db = self.db();
+            let id = store::import(&mut db, name, kept.size, now())?;
+            let written = [(Size::Whole, &kept.png), (Size::Small, &kept.small)]
+                .into_iter()
+                .try_for_each(|(size, bytes)| {
+                    let path = self.path(id, size);
+                    write(&path, bytes)
+                        .map_err(|error| Refused::Failed(format!("{}: {error}", path.display())))
+                });
+            if let Err(error) = written {
+                store::delete(&mut db, &[id])?;
+                for size in [Size::Whole, Size::Small] {
+                    let _ = std::fs::remove_file(self.path(id, size));
+                }
+                return Err(error);
+            }
+            store::final_view(&db, id)?
+                .ok_or_else(|| Refused::Failed("the picture brought is gone".into()))?
+        };
+        self.changed();
+        Ok(view)
+    }
+
+    /// The size of finished picture `id`, read from its PNG, once it is drawn.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when it is not there or not drawn, or its file cannot be read.
+    pub fn size(&self, id: i64) -> Result<(u32, u32), Refused> {
+        match store::kind(&self.db(), id)? {
+            Some((Kind::Final, State::Done)) => {}
+            Some((Kind::Final, state)) => {
+                return Err(Refused::Conflict(format!(
+                    "inputs: picture {id} is not drawn: it is {state:?}"
+                )));
+            }
+            _ => {
+                return Err(Refused::NotFound(format!(
+                    "inputs: there is no finished picture {id}"
+                )));
+            }
+        }
+        let path = self.path(id, Size::Whole);
+        let mut head = [0; 24];
+        std::fs::File::open(&path)
+            .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut head))
+            .map_err(|error| Refused::Failed(format!("{}: {error}", path.display())))?;
+        picture::png_size(&head)
+            .ok_or_else(|| Refused::Failed(format!("{}: no PNG", path.display())))
     }
 
     /// The ids of the jobs of gacha `id` or of finished picture `id`.
@@ -257,11 +348,19 @@ impl Jobs {
     ///
     /// # Errors
     ///
-    /// [`Refused`] when it is not there, or a picture could not be deleted.
+    /// [`Refused`] when it is not there, an edit still to be made takes it, or a picture could
+    /// not be deleted.
     pub fn delete(&self, kind: Kind, id: i64) -> Result<(), Refused> {
         let result = {
             let mut db = self.db();
             let ids = Self::ids(&db, kind, id)?;
+            if kind == Kind::Final
+                && let Some(edit) = store::needed(&db, id)?
+            {
+                return Err(Refused::Conflict(format!(
+                    "picture {id} is an input of edit {edit}, which is still being made"
+                )));
+            }
             let deleted = store::delete(&mut db, &ids)?;
             let mut failed = Vec::new();
             for (id, _) in deleted {

@@ -160,6 +160,112 @@ pub fn small(png: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// The longest side of a picture the user brings, in pixels.
+pub const MOST_SIDE: u32 = 8192;
+/// The most pixels of a picture the user brings.
+pub const MOST_PIXELS: u64 = 40_000_000;
+
+/// A picture the user brought, as it is kept: a PNG, its small picture, and its size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Imported {
+    pub png: Vec<u8>,
+    pub small: Vec<u8>,
+    pub size: (u32, u32),
+}
+
+/// `bytes`, a picture the user brought, as it is kept: a PNG as it is, a JPEG or a WebP made a
+/// PNG, each with its small picture.
+///
+/// # Errors
+///
+/// Tells why it is not kept: it is of another kind, broken, or larger than [`MOST_SIDE`] or
+/// [`MOST_PIXELS`].
+pub fn imported(bytes: &[u8]) -> Result<Imported, String> {
+    imported_within(bytes, MOST_SIDE, MOST_PIXELS)
+}
+
+/// As [`imported`], with sides of at most `most_side` pixels and at most `most_pixels`.
+fn imported_within(bytes: &[u8], most_side: u32, most_pixels: u64) -> Result<Imported, String> {
+    let within = |(width, height): (u32, u32)| {
+        if width.max(height) > most_side {
+            Err(format!(
+                "the picture is {width}x{height}: its sides are {most_side} pixels at most"
+            ))
+        } else if u64::from(width) * u64::from(height) > most_pixels {
+            Err(format!(
+                "the picture is {width}x{height}: it is {most_pixels} pixels at most"
+            ))
+        } else {
+            Ok((width, height))
+        }
+    };
+    let png = if bytes.starts_with(PNG_SIGNATURE) {
+        within(png_size(bytes).ok_or("the PNG is broken: it tells no size")?)?;
+        bytes.to_vec()
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        let told = |error: zune_jpeg::errors::DecodeErrors| format!("the JPEG is broken: {error}");
+        let options = zune_jpeg::zune_core::options::DecoderOptions::default()
+            .jpeg_set_out_colorspace(zune_jpeg::zune_core::colorspace::ColorSpace::RGB);
+        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(bytes), options);
+        decoder.decode_headers().map_err(told)?;
+        let (width, height) = decoder
+            .dimensions()
+            .ok_or("the JPEG is broken: it tells no size")?;
+        let length = |pixels: usize| u32::try_from(pixels).unwrap_or(u32::MAX);
+        let size = within((length(width), length(height)))?;
+        let pixels = decoder.decode().map_err(told)?;
+        encoded(&pixels, size, ::png::ColorType::Rgb)?
+    } else if bytes.get(..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        let told = |error: image_webp::DecodingError| format!("the WebP is broken: {error}");
+        let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes)).map_err(told)?;
+        let size = within(decoder.dimensions())?;
+        let length = decoder
+            .output_buffer_size()
+            .ok_or("the WebP is too large")?;
+        let mut pixels = vec![0; length];
+        decoder.read_image(&mut pixels).map_err(told)?;
+        let color = if decoder.has_alpha() {
+            ::png::ColorType::Rgba
+        } else {
+            ::png::ColorType::Rgb
+        };
+        encoded(&pixels, size, color)?
+    } else {
+        return Err("the picture is no PNG, JPEG or WebP".into());
+    };
+    // made of the whole picture: a broken one is refused here
+    let small = small(&png)?;
+    let size = png_size(&png).ok_or("the PNG is broken: it tells no size")?;
+    Ok(Imported { png, small, size })
+}
+
+/// What a PNG starts with.
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// The size of the PNG `head` begins, read from its header.
+#[must_use]
+pub fn png_size(head: &[u8]) -> Option<(u32, u32)> {
+    if !head.starts_with(PNG_SIGNATURE) || head.get(12..16) != Some(b"IHDR") {
+        return None;
+    }
+    let number = |at: usize| Some(u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?));
+    Some((number(16)?, number(20)?))
+}
+
+/// `pixels` of `size` and `color`, eight bits a sample, as a PNG.
+fn encoded(pixels: &[u8], size: (u32, u32), color: ::png::ColorType) -> Result<Vec<u8>, String> {
+    let told =
+        |error: ::png::EncodingError| format!("the picture could not be made a PNG: {error}");
+    let mut out = Vec::new();
+    let mut encoder = ::png::Encoder::new(&mut out, size.0, size.1);
+    encoder.set_color(color);
+    encoder.set_depth(::png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(told)?;
+    writer.write_image_data(pixels).map_err(told)?;
+    writer.finish().map_err(told)?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,5 +461,95 @@ mod tests {
         for bytes in [&b""[..], b"not a picture", &png(4, 4, 3)[..20]] {
             assert!(small(bytes).is_err(), "{bytes:?}");
         }
+    }
+
+    /// The pixels of the PNG `png`, as RGB.
+    fn pixels(png: &[u8]) -> ((u32, u32), Vec<u8>) {
+        let mut decoder = ::png::Decoder::new(Cursor::new(png));
+        decoder.set_transformations(::png::Transformations::normalize_to_color8());
+        let mut reader = decoder.read_info().unwrap();
+        let mut data = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut data).unwrap();
+        let channels = frame.color_type.samples();
+        let rgb = data[..frame.buffer_size()]
+            .chunks(channels)
+            .flat_map(|pixel| pixel[..3].to_vec())
+            .collect();
+        ((frame.width, frame.height), rgb)
+    }
+
+    /// Whether `rgb` is near the colour `wanted`.
+    fn near(rgb: &[u8], wanted: [u8; 3]) -> bool {
+        rgb.iter()
+            .zip(wanted)
+            .all(|(got, wanted)| got.abs_diff(wanted) < 24)
+    }
+
+    /// A lossless WebP of `width` by `height`, red on the left and blue on the right.
+    fn webp(width: u32, height: u32) -> Vec<u8> {
+        let mut data = Vec::new();
+        for _ in 0..height {
+            for x in 0..width {
+                data.extend(if x < width / 2 {
+                    [230, 20, 20]
+                } else {
+                    [20, 20, 230]
+                });
+            }
+        }
+        let mut out = Vec::new();
+        image_webp::WebPEncoder::new(&mut out)
+            .encode(&data, width, height, image_webp::ColorType::Rgb8)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_picture_brought_as_png_jpeg_or_webp_is_kept_as_a_png_with_its_small_picture() {
+        let given = png(64, 48, 4);
+        let kept = imported(&given).unwrap();
+        assert_eq!(kept.size, (64, 48));
+        assert_eq!(kept.png, given, "a PNG is kept as it came");
+        assert_eq!(decoded(&kept.small).0, (64, 48));
+        for (bytes, kind) in [
+            (include_bytes!("testdata/two-colours.jpg").to_vec(), "JPEG"),
+            (webp(64, 48), "WebP"),
+        ] {
+            let kept = imported(&bytes).unwrap_or_else(|error| panic!("{kind}: {error}"));
+            assert_eq!(kept.size, (64, 48), "{kind}");
+            assert_eq!(png_size(&kept.png), Some((64, 48)), "{kind}");
+            let ((width, _), rgb) = pixels(&kept.png);
+            let at = |x: u32, y: u32| {
+                let start = usize::try_from((y * width + x) * 3).unwrap();
+                rgb[start..start + 3].to_vec()
+            };
+            assert!(near(&at(4, 20), [230, 20, 20]), "{kind}: {:?}", at(4, 20));
+            assert!(near(&at(60, 20), [20, 20, 230]), "{kind}: {:?}", at(60, 20));
+            assert_eq!(decoded(&kept.small).0, (64, 48), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_picture_that_is_of_another_kind_broken_or_too_large_is_refused_with_why() {
+        let error = imported(b"GIF89a\x01\x00\x01\x00").unwrap_err();
+        assert!(error.contains("PNG, JPEG or WebP"), "{error}");
+        let given = png(64, 48, 3);
+        assert!(imported(&given[..given.len() - 20]).is_err(), "cut short");
+        let jpeg = include_bytes!("testdata/two-colours.jpg");
+        assert!(imported(&jpeg[..jpeg.len() / 2]).is_err(), "cut short");
+        assert!(imported(&webp(64, 48)[..30]).is_err(), "cut short");
+        for bytes in [given.clone(), jpeg.to_vec(), webp(64, 48)] {
+            let error = imported_within(&bytes, 32, 10_000).unwrap_err();
+            assert!(error.contains("64x48") && error.contains("32"), "{error}");
+            let error = imported_within(&bytes, 100, 1000).unwrap_err();
+            assert!(error.contains("1000"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_size_of_a_png_is_read_from_its_head() {
+        assert_eq!(png_size(&png(64, 48, 3)), Some((64, 48)));
+        assert_eq!(png_size(&png(64, 48, 3)[..24]), Some((64, 48)));
+        assert_eq!(png_size(b"not a png at all, not at all"), None);
     }
 }

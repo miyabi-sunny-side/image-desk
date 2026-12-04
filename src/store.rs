@@ -1,10 +1,12 @@
 //! The gachas, the finished pictures and the jobs that draw them, as the database keeps them.
 //! A gacha is an order with a draft job for each of its seeds; a finished picture is a job of
-//! the order of the candidate it was asked from, so that it is drawn as that was. An order
-//! lasts as long as a job of it does.
+//! the order of the candidate it was asked from, so that it is drawn as that was. An edit is
+//! an order with a finished picture for each of its seeds, made from pictures of the shelf; a
+//! picture the user brought is a finished picture of no order. An order lasts as long as a job
+//! of it does.
 use image_desk_catalog::{Family, Gacha, Settings};
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::orders::{Prompts, Recipe};
 use crate::queue::{Kind, Open, State};
@@ -61,10 +63,23 @@ pub struct GachaView {
     pub candidates: Vec<Candidate>,
 }
 
-/// A finished picture.
+/// What made a finished picture of the shelf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Made {
+    /// A candidate of a gacha, finished.
+    Gacha,
+    /// An edit model, from pictures of the shelf or from words alone.
+    Edit,
+    /// The user, who brought it.
+    Import,
+}
+
+/// A finished picture: of a gacha, made by an edit, or brought.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FinalView {
     pub id: i64,
+    pub kind: Made,
     /// The gacha and the candidate it was asked from, while they are there.
     pub gacha: Option<i64>,
     pub candidate: Option<i64>,
@@ -74,7 +89,23 @@ pub struct FinalView {
     pub created: i64,
     pub started: Option<i64>,
     pub finished: Option<i64>,
+    /// Its size, in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// The name of the file it was brought as.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// What it is drawn from: none for a picture brought.
+    pub recipe: Option<Recipe>,
+}
+
+/// An edit and the finished pictures it makes, in the order of their seeds.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EditView {
+    pub id: i64,
+    pub created: i64,
     pub recipe: Recipe,
+    pub finals: Vec<FinalView>,
 }
 
 /// A job as the worker draws it.
@@ -121,7 +152,18 @@ pub fn instance(conn: &Connection) -> Result<u64> {
 const RECIPE: &str = "o.model, o.family, o.positive, o.negative, \
                       coalesce(o.positive_sent, o.positive) AS positive_sent, \
                       coalesce(o.negative_sent, o.negative) AS negative_sent, o.loras, \
-                      o.width, o.height, o.steps, o.cfg, o.sampler, o.scheduler, o.cut";
+                      o.width, o.height, o.steps, o.cfg, o.sampler, o.scheduler, o.cut, \
+                      o.kind AS order_kind, \
+                      (SELECT json_group_array(picture) FROM (SELECT picture FROM order_inputs \
+                       WHERE order_id = o.id ORDER BY position)) AS inputs";
+
+/// What the JSON in `column` of `row` holds.
+fn json<T: DeserializeOwned>(row: &Row, column: &str) -> rusqlite::Result<T> {
+    let text: String = row.get(column)?;
+    serde_json::from_str(&text).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
+    })
+}
 
 fn recipe(row: &Row) -> rusqlite::Result<Recipe> {
     Ok(Recipe {
@@ -134,13 +176,7 @@ fn recipe(row: &Row) -> rusqlite::Result<Recipe> {
             negative: row.get("negative_sent")?,
         },
         loras: match row.get::<_, Option<String>>("loras")? {
-            Some(text) => serde_json::from_str(&text).map_err(|error| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    0,
-                    rusqlite::types::Type::Text,
-                    Box::new(error),
-                )
-            })?,
+            Some(_) => json(row, "loras")?,
             None => Vec::new(),
         },
         settings: Settings {
@@ -151,9 +187,13 @@ fn recipe(row: &Row) -> rusqlite::Result<Recipe> {
             sampler: row.get("sampler")?,
             scheduler: row.get("scheduler")?,
         },
-        gacha: Gacha {
-            cut: row.get("cut")?,
+        gacha: match row.get::<_, String>("order_kind")?.as_str() {
+            "edit" => None,
+            _ => Some(Gacha {
+                cut: row.get("cut")?,
+            }),
         },
+        inputs: json(row, "inputs")?,
     })
 }
 
@@ -181,7 +221,8 @@ pub fn add_gacha(conn: &mut Connection, recipe: &Recipe, seeds: &[u64], now: i64
             settings.cfg,
             settings.sampler,
             settings.scheduler,
-            recipe.gacha.cut,
+            // an edit runs the whole schedule
+            recipe.gacha.map_or(1.0, |gacha| gacha.cut),
             now,
             recipe.sent.positive,
             recipe.sent.negative,
@@ -440,7 +481,9 @@ pub fn kind(conn: &Connection, id: i64) -> Result<Option<(Kind, State)>> {
 pub fn gacha(conn: &Connection, id: i64) -> Result<Option<GachaView>> {
     let order = conn
         .query_row(
-            &format!("SELECT o.id, o.created, {RECIPE} FROM orders o WHERE o.id = ?1"),
+            &format!(
+                "SELECT o.id, o.created, {RECIPE} FROM orders o WHERE o.id = ?1 AND o.kind = 'gacha'"
+            ),
             [id],
             |row| Ok((row.get::<_, i64>("created")?, recipe(row)?)),
         )
@@ -516,38 +559,50 @@ pub fn final_view(conn: &Connection, id: i64) -> Result<Option<FinalView>> {
     Ok(finals_where(conn, "j.id = ?1", params![id])?.pop())
 }
 
+/// What made a finished picture, as [`finals_where`] tells it of the job `j` and its order `o`.
+const MADE: &str = "CASE WHEN j.order_id IS NULL THEN 'import' ELSE o.kind END";
+
 /// The finished pictures asked for before `before` (or all), the last first, at most `limit`.
 ///
 /// # Errors
 ///
 /// [`Refused::Failed`] when the database fails.
-pub fn finals(conn: &Connection, before: Option<i64>, limit: u32) -> Result<Vec<FinalView>> {
+pub fn finals(
+    conn: &Connection,
+    before: Option<i64>,
+    limit: u32,
+    kind: Option<Made>,
+) -> Result<Vec<FinalView>> {
     finals_where(
         conn,
-        "j.id < ?1 ORDER BY j.id DESC LIMIT ?2",
-        params![before.unwrap_or(i64::MAX), limit],
+        &format!("j.id < ?1 AND (?3 IS NULL OR {MADE} = ?3) ORDER BY j.id DESC LIMIT ?2"),
+        params![before.unwrap_or(i64::MAX), limit, kind.map(word)],
     )
 }
 
-/// The finished pictures `condition` (on the job `j`) chooses, with `values` for its
-/// parameters.
+/// The finished pictures `condition` (on the job `j` and its order `o`) chooses, with
+/// `values` for its parameters.
 fn finals_where(
     conn: &Connection,
     condition: &str,
     values: impl rusqlite::Params,
 ) -> Result<Vec<FinalView>> {
     let mut found = conn.prepare(&format!(
-        "SELECT j.id, j.source, j.seed, j.state, j.error, j.created, j.started, j.finished, \
-         {RECIPE}, \
+        "SELECT j.id, j.order_id, j.source, j.seed, j.state, j.error, j.created, j.started, \
+         j.finished, {RECIPE}, {MADE} AS made, i.name, \
+         coalesce(i.width, o.width) AS picture_width, \
+         coalesce(i.height, o.height) AS picture_height, \
          CASE WHEN EXISTS (SELECT 1 FROM jobs d WHERE d.order_id = o.id AND d.kind = 'draft') \
          THEN o.id END AS gacha \
-         FROM jobs j JOIN orders o ON o.id = j.order_id \
+         FROM jobs j LEFT JOIN orders o ON o.id = j.order_id LEFT JOIN imports i ON i.job = j.id \
          WHERE j.kind = 'final' AND {condition}"
     ))?;
     let finals = found
         .query_map(values, |row| {
+            let ordered = row.get::<_, Option<i64>>("order_id")?.is_some();
             Ok(FinalView {
                 id: row.get("id")?,
+                kind: named(row, "made")?,
                 gacha: row.get("gacha")?,
                 candidate: row.get("source")?,
                 seed: seed(row, "seed")?,
@@ -556,11 +611,153 @@ fn finals_where(
                 created: row.get("created")?,
                 started: row.get("started")?,
                 finished: row.get("finished")?,
-                recipe: recipe(row)?,
+                width: row.get("picture_width")?,
+                height: row.get("picture_height")?,
+                name: row.get("name")?,
+                recipe: if ordered { Some(recipe(row)?) } else { None },
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(finals)
+}
+
+/// Adds an edit of `recipe` with a waiting finished picture for each of `seeds`, asked for at
+/// `now`, and answers with its id.
+///
+/// # Errors
+///
+/// [`Refused::NotFound`] when an input is no finished picture of the shelf,
+/// [`Refused::Conflict`] when one is not drawn, and [`Refused::Failed`] when the database fails.
+pub fn add_edit(conn: &mut Connection, recipe: &Recipe, seeds: &[u64], now: i64) -> Result<i64> {
+    let tx = conn.transaction()?;
+    for input in &recipe.inputs {
+        let found = tx
+            .query_row(
+                "SELECT state FROM jobs WHERE id = ?1 AND kind = 'final'",
+                [input],
+                |row| named::<State>(row, "state"),
+            )
+            .optional()?;
+        match found {
+            None => {
+                return Err(Refused::NotFound(format!(
+                    "inputs: there is no finished picture {input}"
+                )));
+            }
+            Some(State::Done) => {}
+            Some(state) => {
+                return Err(Refused::Conflict(format!(
+                    "inputs: picture {input} is {}, not drawn",
+                    word(state)
+                )));
+            }
+        }
+    }
+    let settings = &recipe.settings;
+    tx.execute(
+        "INSERT INTO orders (model, family, positive, negative, width, height, steps, cfg, \
+         sampler, scheduler, cut, created, positive_sent, negative_sent, loras, kind) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1.0, ?11, ?12, ?13, ?14, 'edit')",
+        params![
+            recipe.model,
+            word(recipe.family),
+            recipe.positive,
+            recipe.negative,
+            settings.width,
+            settings.height,
+            settings.steps,
+            settings.cfg,
+            settings.sampler,
+            settings.scheduler,
+            now,
+            recipe.sent.positive,
+            recipe.sent.negative,
+            serde_json::to_string(&recipe.loras).unwrap_or_default()
+        ],
+    )?;
+    let order = tx.last_insert_rowid();
+    {
+        let mut input = tx.prepare(
+            "INSERT INTO order_inputs (order_id, position, picture) VALUES (?1, ?2, ?3)",
+        )?;
+        for (position, picture) in recipe.inputs.iter().enumerate() {
+            let position = i64::try_from(position).unwrap_or(i64::MAX);
+            input.execute(params![order, position, picture])?;
+        }
+        let mut add = tx.prepare(
+            "INSERT INTO jobs (order_id, kind, seed, state, created) \
+             VALUES (?1, 'final', ?2, 'waiting', ?3)",
+        )?;
+        for seed in seeds {
+            add.execute(params![order, seed.cast_signed(), now])?;
+        }
+    }
+    tx.commit()?;
+    Ok(order)
+}
+
+/// Edit `id` and its finished pictures, if it is there.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn edit_view(conn: &Connection, id: i64) -> Result<Option<EditView>> {
+    let order = conn
+        .query_row(
+            &format!(
+                "SELECT o.id, o.created, {RECIPE} FROM orders o WHERE o.id = ?1 AND o.kind = 'edit'"
+            ),
+            [id],
+            |row| Ok((row.get::<_, i64>("created")?, recipe(row)?)),
+        )
+        .optional()?;
+    let Some((created, recipe)) = order else {
+        return Ok(None);
+    };
+    let finals = finals_where(conn, "j.order_id = ?1 ORDER BY j.id", params![id])?;
+    Ok(Some(EditView {
+        id,
+        created,
+        recipe,
+        finals,
+    }))
+}
+
+/// Keeps a picture the user brought, named `name`, of `size`, at `now`, as a finished picture
+/// of no order, and answers with its id.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn import(conn: &mut Connection, name: &str, size: (u32, u32), now: i64) -> Result<i64> {
+    let tx = conn.transaction()?;
+    tx.execute(
+        "INSERT INTO jobs (kind, seed, state, created, finished) VALUES ('final', 0, 'done', ?1, ?1)",
+        [now],
+    )?;
+    let id = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT INTO imports (job, name, width, height) VALUES (?1, ?2, ?3, ?4)",
+        params![id, name, size.0, size.1],
+    )?;
+    tx.commit()?;
+    Ok(id)
+}
+
+/// The edit still to be made that takes finished picture `picture`, if one does.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn needed(conn: &Connection, picture: i64) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT i.order_id FROM order_inputs i JOIN jobs j ON j.order_id = i.order_id \
+             WHERE i.picture = ?1 AND j.state IN ('waiting', 'running') LIMIT 1",
+            [picture],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 #[cfg(test)]
@@ -591,8 +788,183 @@ mod tests {
                 sampler: "euler".into(),
                 scheduler: "simple".into(),
             },
-            gacha: Gacha { cut: 0.4 },
+            gacha: Some(Gacha { cut: 0.4 }),
+            inputs: Vec::new(),
         }
+    }
+
+    /// The recipe of an edit of `inputs`.
+    fn edit_recipe(inputs: Vec<i64>) -> Recipe {
+        let prompt = "make <Picture 1> a night scene";
+        Recipe {
+            model: "editor".into(),
+            family: Family::PH3Image,
+            positive: prompt.into(),
+            negative: String::new(),
+            sent: Prompts {
+                positive: prompt.into(),
+                negative: String::new(),
+            },
+            loras: Vec::new(),
+            settings: Settings {
+                width: 1024,
+                height: 1344,
+                steps: 8,
+                cfg: 1.0,
+                sampler: "euler".into(),
+                scheduler: "simple".into(),
+            },
+            gacha: None,
+            inputs,
+        }
+    }
+
+    /// A database with a gacha whose first candidate and its finished picture are drawn: the
+    /// gacha, and the finished picture.
+    fn with_final() -> (Connection, i64, i64) {
+        let (mut conn, gacha) = with_gacha();
+        let candidate = candidates(&conn, gacha).unwrap()[0];
+        drawn(&conn, candidate);
+        let (id, _) = add_final(&mut conn, candidate, 400).unwrap();
+        drawn(&conn, id);
+        (conn, gacha, id)
+    }
+
+    #[test]
+    fn a_picture_brought_is_on_the_shelf_as_a_finished_picture_of_no_order() {
+        let mut conn = db::memory();
+        let id = import(&mut conn, "lighthouse.jpg", (640, 480), 50).unwrap();
+        let view = final_view(&conn, id).unwrap().unwrap();
+        assert_eq!(
+            (
+                view.kind,
+                view.state,
+                view.name.as_deref(),
+                view.width,
+                view.height
+            ),
+            (Made::Import, State::Done, Some("lighthouse.jpg"), 640, 480)
+        );
+        assert_eq!(
+            (view.recipe, view.gacha, view.created, view.finished),
+            (None, None, 50, Some(50))
+        );
+        assert!(open_jobs(&conn).unwrap().is_empty());
+        let told = serde_json::to_value(final_view(&conn, id).unwrap().unwrap()).unwrap();
+        assert_eq!(
+            (&told["kind"], &told["recipe"]),
+            (&serde_json::json!("import"), &serde_json::Value::Null)
+        );
+    }
+
+    #[test]
+    fn an_edit_waits_with_a_finished_picture_for_each_seed_drawn_as_one() {
+        let (mut conn, gacha_id, picture) = with_final();
+        let brought = import(&mut conn, "a.png", (512, 512), 500).unwrap();
+        let recipe = edit_recipe(vec![picture, brought]);
+        let edit = add_edit(&mut conn, &recipe, &[5, 6], 600).unwrap();
+        let view = edit_view(&conn, edit).unwrap().unwrap();
+        assert_eq!((view.id, view.created, &view.recipe), (edit, 600, &recipe));
+        let made: Vec<(Made, u64, State, Option<i64>)> = view
+            .finals
+            .iter()
+            .map(|made| (made.kind, made.seed, made.state, made.gacha))
+            .collect();
+        assert_eq!(
+            made,
+            [
+                (Made::Edit, 5, State::Waiting, None),
+                (Made::Edit, 6, State::Waiting, None)
+            ]
+        );
+        assert_eq!((view.finals[0].width, view.finals[0].height), (1024, 1344));
+        let job = job(&conn, view.finals[0].id).unwrap().unwrap();
+        assert_eq!((job.kind, job.recipe), (Kind::Final, recipe));
+        assert_eq!(gacha(&conn, edit).unwrap(), None, "an edit is no gacha");
+        assert_eq!(
+            edit_view(&conn, gacha_id).unwrap(),
+            None,
+            "nor a gacha an edit"
+        );
+        let told = serde_json::to_value(&view).unwrap();
+        assert_eq!(
+            told["recipe"]["inputs"],
+            serde_json::json!([picture, brought])
+        );
+        assert_eq!(told["recipe"]["gacha"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn an_edit_is_made_only_from_finished_pictures_drawn() {
+        let (mut conn, gacha_id, picture) = with_final();
+        let candidate = candidates(&conn, gacha_id).unwrap()[1];
+        let waiting = add_edit(&mut conn, &edit_recipe(vec![picture]), &[5], 600).unwrap();
+        let undrawn = edit_view(&conn, waiting).unwrap().unwrap().finals[0].id;
+        for (inputs, not_there) in [
+            (vec![999], true),
+            (vec![picture, candidate], true),
+            (vec![undrawn], false),
+        ] {
+            let refused = add_edit(&mut conn, &edit_recipe(inputs.clone()), &[1], 700).unwrap_err();
+            match refused {
+                Refused::NotFound(_) if not_there => {}
+                Refused::Conflict(_) if !not_there => {}
+                other => panic!("{inputs:?}: {other:?}"),
+            }
+        }
+        assert_eq!(
+            finals(&conn, None, 10, None).unwrap().len(),
+            2,
+            "nothing was added"
+        );
+    }
+
+    #[test]
+    fn the_shelf_is_listed_the_newest_first_of_every_kind_or_of_one() {
+        let (mut conn, _, picture) = with_final();
+        let brought = import(&mut conn, "a.png", (512, 512), 500).unwrap();
+        let edit = add_edit(&mut conn, &edit_recipe(vec![picture]), &[5], 600).unwrap();
+        let made = edit_view(&conn, edit).unwrap().unwrap().finals[0].id;
+        let listed = |kind| -> Vec<i64> {
+            finals(&conn, None, 10, kind)
+                .unwrap()
+                .iter()
+                .map(|view| view.id)
+                .collect()
+        };
+        assert_eq!(listed(None), [made, brought, picture]);
+        assert_eq!(listed(Some(Made::Gacha)), [picture]);
+        assert_eq!(listed(Some(Made::Edit)), [made]);
+        assert_eq!(listed(Some(Made::Import)), [brought]);
+        let before: Vec<i64> = finals(&conn, Some(made), 1, None)
+            .unwrap()
+            .iter()
+            .map(|view| view.id)
+            .collect();
+        assert_eq!(before, [brought]);
+    }
+
+    #[test]
+    fn a_picture_an_edit_still_to_be_made_takes_is_kept_and_named_by_it_after() {
+        let (mut conn, _, picture) = with_final();
+        let edit = add_edit(&mut conn, &edit_recipe(vec![picture]), &[5], 600).unwrap();
+        assert_eq!(needed(&conn, picture).unwrap(), Some(edit));
+        let made = edit_view(&conn, edit).unwrap().unwrap().finals[0].id;
+        drawn(&conn, made);
+        assert_eq!(needed(&conn, picture).unwrap(), None);
+        delete(&mut conn, &[picture]).unwrap();
+        assert_eq!(final_view(&conn, picture).unwrap(), None);
+        assert_eq!(
+            edit_view(&conn, edit).unwrap().unwrap().recipe.inputs,
+            [picture]
+        );
+        // an edit whose pictures are all deleted is gone with its inputs
+        delete(&mut conn, &[made]).unwrap();
+        assert_eq!(edit_view(&conn, edit).unwrap(), None);
+        let inputs: i64 = conn
+            .query_row("SELECT count(*) FROM order_inputs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(inputs, 0);
     }
 
     /// A database with a gacha of three candidates, seeds 7 to 9, asked for at 100.
@@ -846,7 +1218,7 @@ mod tests {
         assert!(candidates(&conn, id).unwrap().is_empty());
         let view = final_view(&conn, finished).unwrap().unwrap();
         assert_eq!((view.gacha, view.candidate), (None, None));
-        assert_eq!(view.recipe, recipe(Family::Anima));
+        assert_eq!(view.recipe, Some(recipe(Family::Anima)));
         assert_eq!(
             delete(&mut conn, &[finished]).unwrap(),
             [(finished, Kind::Final)]
@@ -883,13 +1255,13 @@ mod tests {
             drawn(&conn, candidate);
             finals_made.push(add_final(&mut conn, candidate, 1).unwrap().0);
         }
-        let listed: Vec<i64> = finals(&conn, None, 10)
+        let listed: Vec<i64> = finals(&conn, None, 10, None)
             .unwrap()
             .iter()
             .map(|f| f.id)
             .collect();
         assert_eq!(listed, [finals_made[2], finals_made[1], finals_made[0]]);
-        let listed: Vec<i64> = finals(&conn, Some(finals_made[2]), 1)
+        let listed: Vec<i64> = finals(&conn, Some(finals_made[2]), 1, None)
             .unwrap()
             .iter()
             .map(|f| f.id)

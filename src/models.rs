@@ -24,7 +24,10 @@ pub struct Listed<'a> {
     /// The files it cannot do without that ComfyUI does not have, by their paths in `models/`.
     pub missing: Vec<&'a str>,
     pub recommended: &'a Settings,
-    pub gacha: Gacha,
+    /// How a draft is drawn: none for a model that edits pictures.
+    pub gacha: Option<Gacha>,
+    /// How many pictures an edit by it takes at most: none for a model that draws gachas.
+    pub pictures: usize,
 }
 
 /// The models of `catalog`, with what `installed` says ComfyUI has, or why it could not say.
@@ -50,6 +53,7 @@ pub fn answer<'a>(catalog: &'a Catalog, installed: &'a Result<Installed, String>
                     missing,
                     recommended: &model.recommended,
                     gacha: model.gacha,
+                    pictures: crate::orders::most_pictures(model.family),
                 }
             })
             .collect(),
@@ -130,6 +134,7 @@ models:
                         "missing": [],
                         "recommended": {"width": 1024, "height": 1024, "steps": 10, "cfg": 1.0, "sampler": "euler", "scheduler": "simple"},
                         "gacha": {"cut": 0.4},
+                        "pictures": 0,
                     },
                     {
                         "id": "two",
@@ -139,6 +144,7 @@ models:
                         "missing": ["diffusion_models/two.safetensors"],
                         "recommended": {"width": 1024, "height": 1024, "steps": 30, "cfg": 4.5, "sampler": "er_sde", "scheduler": "simple"},
                         "gacha": {"cut": 0.3},
+                        "pictures": 0,
                     },
                 ],
             })

@@ -16,8 +16,8 @@ pub struct Order<'a> {
     pub seed: u64,
     /// The size, the steps, the guidance and the sampling of the finished picture.
     pub settings: &'a Settings,
-    /// How much of the schedule of the finished picture a draft runs.
-    pub gacha: Gacha,
+    /// How much of the schedule of the finished picture a draft runs: an edit draws none.
+    pub gacha: Option<Gacha>,
     /// The user's LoRAs, each by its name as `ComfyUI` lists it and its strength, applied after
     /// those of the catalog.
     pub loras: &'a [(String, f64)],
@@ -49,30 +49,18 @@ pub fn graph(
     pass: Pass,
     listed: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Value, String> {
+    if model.family.edits() {
+        return Err(format!(
+            "`{}` edits pictures: it is drawn by an edit, not a gacha",
+            model.id
+        ));
+    }
     let files = Files::of(catalog, model, listed)?;
     let way = Way::of(model.family);
     let mut nodes = Nodes::default();
 
-    let (mut weights, mut text_encoder, vae) = files.load(&way, &mut nodes)?;
-    for (at, (name, strength)) in order.loras.iter().enumerate() {
-        let id = format!("user-lora-{}", at + 1);
-        if way.lora_on_text_encoder {
-            nodes.add(
-                &id,
-                "LoraLoader",
-                json!({"model": weights, "clip": text_encoder, "lora_name": name,
-                       "strength_model": strength, "strength_clip": strength}),
-            );
-            text_encoder = link(&id, 1);
-        } else {
-            nodes.add(
-                &id,
-                "LoraLoaderModelOnly",
-                json!({"model": weights, "lora_name": name, "strength_model": strength}),
-            );
-        }
-        weights = link(&id, 0);
-    }
+    let (weights, text_encoder, vae) = files.load(&way, &mut nodes)?;
+    let (weights, text_encoder) = user_loras(&mut nodes, &way, order.loras, weights, text_encoder);
     let settings = order.settings;
     encode(&mut nodes, order, settings.cfg, &text_encoder);
     nodes.add(
@@ -105,7 +93,11 @@ pub fn graph(
     // estimate of the finished picture there: the same picture, not yet detailed
     let (sigmas, sampled) = match pass {
         Pass::Gacha => {
-            let step = share(order.gacha.cut, settings.steps);
+            let cut = order
+                .gacha
+                .ok_or("a gacha without the share of its drafts")?
+                .cut;
+            let step = share(cut, settings.steps);
             nodes.add(
                 "cut",
                 "SplitSigmas",
@@ -155,6 +147,262 @@ pub fn graph(
     Ok(Value::Object(nodes.0))
 }
 
+/// Applies the user's `loras` after those of the catalog, to the model `weights` and, where
+/// `way` says so, to the `text_encoder`. Answers with where both come out.
+fn user_loras(
+    nodes: &mut Nodes,
+    way: &Way,
+    loras: &[(String, f64)],
+    mut weights: Value,
+    mut text_encoder: Value,
+) -> (Value, Value) {
+    for (at, (name, strength)) in loras.iter().enumerate() {
+        let id = format!("user-lora-{}", at + 1);
+        if way.lora_on_text_encoder {
+            nodes.add(
+                &id,
+                "LoraLoader",
+                json!({"model": weights, "clip": text_encoder, "lora_name": name,
+                       "strength_model": strength, "strength_clip": strength}),
+            );
+            text_encoder = link(&id, 1);
+        } else {
+            nodes.add(
+                &id,
+                "LoraLoaderModelOnly",
+                json!({"model": weights, "lora_name": name, "strength_model": strength}),
+            );
+        }
+        weights = link(&id, 0);
+    }
+    (weights, text_encoder)
+}
+
+/// The graph that makes a finished picture of an edit: `order` with `model`, a model that
+/// edits pictures, from `pictures`, each by the name `LoadImage` loads it by, the first the one
+/// it edits. The size is the order's. Wired as the workflows ComfyUI brings for each family
+/// (`image_minimax_h3_image_edit`, `image_p_h3_image_edit`,
+/// `image_qwen_image_2_1_turbo_image_edit`), without their prompt upsamplers.
+///
+/// # Errors
+///
+/// As [`graph`], and when `model` draws gachas.
+pub fn edit(
+    catalog: &Catalog,
+    model: &Model,
+    order: &Order,
+    pictures: &[String],
+    listed: &dyn Fn(&str) -> Option<String>,
+) -> Result<Value, String> {
+    if !model.family.edits() {
+        return Err(format!(
+            "`{}` draws gachas from the prompts alone, and edits no pictures",
+            model.id
+        ));
+    }
+    let files = Files::of(catalog, model, listed)?;
+    let way = Way::of(model.family);
+    let mut nodes = Nodes::default();
+    let (weights, text_encoder, vae) = files.load(&way, &mut nodes)?;
+    let (weights, text_encoder) = user_loras(&mut nodes, &way, order.loras, weights, text_encoder);
+    let mut loaded = Vec::new();
+    for (at, name) in pictures.iter().enumerate() {
+        let id = format!("picture-{}", at + 1);
+        nodes.add(&id, "LoadImage", json!({"image": name}));
+        loaded.push(link(&id, 0));
+    }
+    let taken = Taken {
+        weights,
+        text_encoder,
+        vae: vae.clone(),
+        pictures: loaded,
+    };
+    let conditioned = if model.family == Family::QwenImage21 {
+        qwen_condition(&mut nodes, order, taken)
+    } else {
+        h3_condition(&mut nodes, model.family, order, taken)
+    };
+    sample(&mut nodes, model, order, &conditioned);
+    nodes.add(
+        "decode",
+        "VAEDecode",
+        json!({"samples": link("sample", 0), "vae": vae}),
+    );
+    let mut picture = link("decode", 0);
+    // the VAE of Qwen-Image 2.1 makes a picture with alpha: a finished picture has none
+    if model.family == Family::QwenImage21 {
+        nodes.add("opaque", "SplitImageWithAlpha", json!({"image": picture}));
+        picture = link("opaque", 0);
+    }
+    nodes.add(PICTURE, "PreviewImage", json!({"images": picture}));
+    Ok(Value::Object(nodes.0))
+}
+
+/// What an edit model takes: the model, its text encoder and its VAE as they come out of their
+/// loaders, and the pictures loaded.
+struct Taken {
+    weights: Value,
+    text_encoder: Value,
+    vae: Value,
+    pictures: Vec<Value>,
+}
+
+/// What an edit model is sampled with: the model as it is sampled, the two conditionings, and
+/// the latent it is sampled in.
+struct Conditioned {
+    weights: Value,
+    positive: Value,
+    negative: Value,
+    latent: Value,
+}
+
+/// The conditioning of Qwen-Image 2.1: its prompt and pictures at the resolution of the size
+/// of the order. With pictures the node makes the latent, of the shape of the first; without,
+/// the latent is of the size of the order.
+fn qwen_condition(nodes: &mut Nodes, order: &Order, taken: Taken) -> Conditioned {
+    let settings = order.settings;
+    nodes.add(
+        "cache",
+        "QwenImage21Cache",
+        json!({"model": taken.weights, "device": "auto", "dtype": "default"}),
+    );
+    // an empty negative would lead away from nothing: the makers of the model write a space
+    // where the guidance is not 1
+    let unguided = (settings.cfg - 1.0).abs() < f64::EPSILON;
+    let side = (u64::from(settings.width) * u64::from(settings.height)).isqrt();
+    let mut text = json!({
+        "clip": taken.text_encoder,
+        "prompt": order.positive,
+        "negative_prompt": if unguided { "" } else { " " },
+        "resolution": side,
+    });
+    let alone = taken.pictures.is_empty();
+    if !alone {
+        text["vae"] = taken.vae;
+    }
+    for (at, picture) in taken.pictures.into_iter().enumerate() {
+        text[format!("images.image_{}", at + 1)] = picture;
+    }
+    nodes.add("condition", "TextEncodeQwenImage21", text);
+    let latent = if alone {
+        nodes.add(
+            "latent",
+            "EmptyLatentImage",
+            json!({"width": settings.width, "height": settings.height, "batch_size": 1}),
+        );
+        link("latent", 0)
+    } else {
+        link("condition", 2)
+    };
+    Conditioned {
+        weights: link("cache", 0),
+        positive: link("condition", 0),
+        negative: link("condition", 1),
+        latent,
+    }
+}
+
+/// The conditioning of `MiniMax` H3-Image and P-Image-OSS: the prompt and the pictures, at the
+/// size of the order, whose latent the node makes, unguided by a negative.
+fn h3_condition(nodes: &mut Nodes, family: Family, order: &Order, taken: Taken) -> Conditioned {
+    let settings = order.settings;
+    let p_image = family == Family::PH3Image;
+    let mut condition = json!({
+        "clip": taken.text_encoder,
+        "vae": taken.vae,
+        "prompt": order.positive,
+        "width": settings.width,
+        "height": settings.height,
+    });
+    for (at, mut picture) in taken.pictures.into_iter().enumerate() {
+        // H3-Image takes each on its grid, as its workflow brings it
+        if !p_image {
+            let id = format!("fit-{}", at + 1);
+            nodes.add(
+                &id,
+                "ResizeImageMaskNode",
+                json!({"input": picture, "resize_type": "scale to multiple",
+                       "resize_type.multiple": 32, "scale_method": "area"}),
+            );
+            picture = link(&id, 0);
+        }
+        condition[format!("images.image_{}", at + 1)] = picture;
+    }
+    let class = if p_image {
+        "PH3ImageConditioning"
+    } else {
+        "MiniMaxH3ImageConditioning"
+    };
+    nodes.add("condition", class, condition);
+    nodes.add(
+        "negative",
+        "ConditioningZeroOut",
+        json!({"conditioning": link("condition", 0)}),
+    );
+    // P-Image-OSS is sampled on the model shifted at 1.0 both ways, as its makers say
+    let weights = if p_image {
+        nodes.add(
+            "shift",
+            "MiniMaxH3SigmaShift",
+            json!({"model": taken.weights, "shift_video": 1.0, "shift_audio": 1.0}),
+        );
+        link("shift", 0)
+    } else {
+        taken.weights
+    };
+    Conditioned {
+        weights,
+        positive: link("condition", 0),
+        negative: link("negative", 0),
+        latent: link("condition", 1),
+    }
+}
+
+/// Samples what `conditioned` says with the seed and the settings of `order`, along the
+/// sigmas `model` writes down or the steps of its scheduler, as `sample`.
+fn sample(nodes: &mut Nodes, model: &Model, order: &Order, conditioned: &Conditioned) {
+    let settings = order.settings;
+    match &model.sigmas {
+        Some(sigmas) => {
+            let written: Vec<String> = sigmas.iter().map(f64::to_string).collect();
+            nodes.add(
+                "sigmas",
+                "ManualSigmas",
+                json!({"sigmas": written.join(", ")}),
+            );
+        }
+        None => nodes.add(
+            "sigmas",
+            "BasicScheduler",
+            json!({"model": conditioned.weights, "scheduler": settings.scheduler,
+                   "steps": settings.steps, "denoise": 1.0}),
+        ),
+    }
+    nodes.add("noise", "RandomNoise", json!({"noise_seed": order.seed}));
+    nodes.add(
+        "sampler",
+        "KSamplerSelect",
+        json!({"sampler_name": settings.sampler}),
+    );
+    nodes.add(
+        "guider",
+        "CFGGuider",
+        json!({"model": conditioned.weights, "positive": conditioned.positive,
+               "negative": conditioned.negative, "cfg": settings.cfg}),
+    );
+    nodes.add(
+        "sample",
+        "SamplerCustomAdvanced",
+        json!({
+            "noise": link("noise", 0),
+            "guider": link("guider", 0),
+            "sampler": link("sampler", 0),
+            "sigmas": link("sigmas", 0),
+            "latent_image": conditioned.latent,
+        }),
+    );
+}
+
 /// What sets a family apart in drawing, besides the files of its model.
 struct Way {
     /// The kind of text encoder `CLIPLoader` loads its text encoder as; `None` for a family
@@ -177,6 +425,11 @@ impl Way {
             Family::Anima => (Some("stable_diffusion"), "EmptyLatentImage", false),
             Family::Krea2 => (Some("krea2"), "EmptyLatentImage", false),
             Family::MossImage => (Some("moss_image"), "EmptyFlux2LatentImage", false),
+            // the edit models, whose latents their conditioning makes
+            Family::MinimaxH3Image | Family::PH3Image => {
+                (Some("minimax"), "EmptyLatentImage", false)
+            }
+            Family::QwenImage21 => (Some("qwen_image"), "EmptyLatentImage", false),
         };
         Self {
             text_encoder,
@@ -399,6 +652,16 @@ files:
   vae/sample-flux2-vae.safetensors: {vae}
   loras/Sample/style.safetensors: {lora}
   loras/Sample/speed.safetensors: {lora}
+  diffusion_models/sample-h3.safetensors: {model}
+  text_encoders/sample-vl-big.safetensors: {te}
+  vae/sample-h3-vae.safetensors: {vae}
+  diffusion_models/sample-p.safetensors: {model}
+  text_encoders/sample-p-te.safetensors: {te}
+  vae/sample-p-vae.safetensors: {vae}
+  diffusion_models/sample-qwen.safetensors: {model}
+  loras/Sample/turbo.safetensors: {lora}
+  text_encoders/sample-vl-small.safetensors: {te}
+  vae/sample-qwen-vae.safetensors: {vae}
 models:
   - id: sample-xl
     family: sdxl
@@ -440,15 +703,54 @@ models:
       - path: vae/sample-flux2-vae.safetensors
     recommended: {{width: 1024, height: 1024, steps: 25, cfg: 2.5, sampler: er_sde, scheduler: simple}}
     gacha: {{cut: 0.3}}
-",
+{edits}",
             model = file("model"),
             te = file("text_encoder"),
             vae = file("vae"),
             lora = file("lora"),
             taesd = file("taesd"),
+            edits = EDIT_MODELS,
         ))
         .expect("the catalog of the tests is whole")
     }
+
+    /// The models of the catalog of the tests that edit pictures.
+    const EDIT_MODELS: &str = "  - id: sample-h3
+    family: minimax-h3-image
+    name: Sample H3
+    files:
+      - path: diffusion_models/sample-h3.safetensors
+      - path: text_encoders/sample-vl-big.safetensors
+      - path: vae/sample-h3-vae.safetensors
+    recommended: {width: 2048, height: 2048, steps: 6, cfg: 1.0, sampler: euler, scheduler: simple}
+  - id: sample-p
+    family: p-h3-image
+    name: Sample P
+    files:
+      - path: diffusion_models/sample-p.safetensors
+      - path: text_encoders/sample-p-te.safetensors
+      - path: vae/sample-p-vae.safetensors
+    sigmas: [1.0, 0.5, 0]
+    recommended: {width: 2048, height: 2048, steps: 2, cfg: 1.0, sampler: euler, scheduler: simple}
+  - id: sample-qwen
+    family: qwen-image-2.1
+    name: Sample Qwen
+    files:
+      - path: diffusion_models/sample-qwen.safetensors
+      - {path: loras/Sample/turbo.safetensors, strength: 0.9}
+      - path: text_encoders/sample-vl-small.safetensors
+      - path: vae/sample-qwen-vae.safetensors
+    recommended: {width: 1024, height: 1024, steps: 30, cfg: 4.0, sampler: euler, scheduler: simple}
+  - id: sample-qwen-turbo
+    family: qwen-image-2.1
+    name: Sample Qwen Turbo
+    files:
+      - path: diffusion_models/sample-qwen.safetensors
+      - path: text_encoders/sample-vl-small.safetensors
+      - path: vae/sample-qwen-vae.safetensors
+    sigmas: [1.0, 0.8, 0.4, 0]
+    recommended: {width: 1024, height: 1024, steps: 3, cfg: 1.0, sampler: euler, scheduler: simple}
+";
 
     /// Lists every file of the catalog by its path inside its folder, as ComfyUI on Linux
     /// does, and a pair of tiny autoencoder files by the name they share.
@@ -465,8 +767,287 @@ models:
     const NEGATIVE: &str = "blurry";
     const SEED: u64 = 1_234_567_890_123;
 
+    /// The pictures of the edits of the tests, as `LoadImage` loads them.
+    const PICTURES: [&str; 2] = ["image-desk/aa.png", "image-desk/bb.png"];
+
+    /// The graph of an edit by `id` of `pictures`, at 1024x1344, with the user's `loras`.
+    fn edited(id: &str, pictures: &[&str], loras: &[(String, f64)]) -> Value {
+        let catalog = catalog();
+        let model = catalog.model(id).expect("the model is in the catalog");
+        let settings = Settings {
+            width: 1024,
+            height: 1344,
+            ..model.recommended.clone()
+        };
+        let order = Order {
+            positive: "make <Picture 1> a night scene",
+            negative: "",
+            seed: SEED,
+            settings: &settings,
+            gacha: None,
+            loras,
+        };
+        let pictures: Vec<String> = pictures.iter().map(|&name| name.to_owned()).collect();
+        let graph = edit(&catalog, model, &order, &pictures, &everything)
+            .unwrap_or_else(|error| panic!("{id}: {error}"));
+        whole(&graph);
+        graph
+    }
+
+    /// Asserts that every link of `graph` leads to a node of it.
+    fn whole(graph: &Value) {
+        for (id, node) in graph.as_object().expect("a graph is an object") {
+            for (input, value) in node["inputs"].as_object().into_iter().flatten() {
+                if let (Some(from), Some(_)) = (value[0].as_str(), value[1].as_u64()) {
+                    assert!(
+                        graph[from].is_object(),
+                        "{id}.{input} leads to no node {from}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The pictures an input of the node of `id` takes, as they are loaded: each `LoadImage`,
+    /// through the nodes between, by the name it loads.
+    fn loaded(graph: &Value, id: &str) -> Vec<(String, Vec<String>)> {
+        (1..)
+            .map_while(|n| {
+                let input = format!("images.image_{n}");
+                graph[id]["inputs"].get(&input)?;
+                let (mut at, _) = source(graph, id, &input);
+                let mut between = Vec::new();
+                while class(graph, at) != "LoadImage" {
+                    between.push(class(graph, at));
+                    at = source(graph, at, "input").0;
+                }
+                let name = node(graph, at)["inputs"]["image"].as_str()?.to_owned();
+                Some((name, between))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_edit_of_h3_image_takes_its_pictures_on_the_grid_and_samples_its_steps() {
+        let graph = edited("sample-h3", &PICTURES, &[]);
+        let (sample, slot) = sampled(&graph);
+        assert_eq!(slot, 0);
+        let (condition, latent) = source(&graph, sample, "latent_image");
+        assert_eq!(
+            (class(&graph, condition), latent),
+            ("MiniMaxH3ImageConditioning".to_owned(), 1)
+        );
+        let inputs = &node(&graph, condition)["inputs"];
+        assert_eq!(
+            (&inputs["prompt"], &inputs["width"], &inputs["height"]),
+            (
+                &json!("make <Picture 1> a night scene"),
+                &json!(1024),
+                &json!(1344)
+            )
+        );
+        let fitted = vec!["ResizeImageMaskNode".to_owned()];
+        assert_eq!(
+            loaded(&graph, condition),
+            [
+                ("image-desk/aa.png".to_owned(), fitted.clone()),
+                ("image-desk/bb.png".to_owned(), fitted)
+            ]
+        );
+        let (fit, _) = source(&graph, condition, "images.image_1");
+        assert_eq!(
+            (
+                &node(&graph, fit)["inputs"]["resize_type"],
+                &node(&graph, fit)["inputs"]["resize_type.multiple"]
+            ),
+            (&json!("scale to multiple"), &json!(32))
+        );
+        let (encoder, _) = source(&graph, condition, "clip");
+        assert_eq!(node(&graph, encoder)["inputs"]["type"], "minimax");
+        assert_eq!(
+            class(&graph, source(&graph, condition, "vae").0),
+            "VAELoader"
+        );
+        let (guider, _) = source(&graph, sample, "guider");
+        assert_eq!(source(&graph, guider, "positive"), (condition, 0));
+        let (negative, _) = source(&graph, guider, "negative");
+        assert_eq!(class(&graph, negative), "ConditioningZeroOut");
+        assert_eq!(
+            class(&graph, source(&graph, guider, "model").0),
+            "UNETLoader"
+        );
+        let (sigmas, _) = source(&graph, sample, "sigmas");
+        assert_eq!(
+            (
+                class(&graph, sigmas),
+                &node(&graph, sigmas)["inputs"]["steps"]
+            ),
+            ("BasicScheduler".to_owned(), &json!(6))
+        );
+        assert_eq!(
+            node(&graph, source(&graph, sample, "noise").0)["inputs"]["noise_seed"],
+            SEED
+        );
+        // from the words alone
+        let graph = edited("sample-h3", &[], &[]);
+        let (condition, _) = source(&graph, sampled(&graph).0, "latent_image");
+        assert!(loaded(&graph, condition).is_empty());
+    }
+
+    #[test]
+    fn an_edit_of_p_h3_image_samples_its_sigmas_on_the_model_shifted_as_its_makers_say() {
+        let graph = edited("sample-p", &PICTURES, &[]);
+        let (sample, _) = sampled(&graph);
+        let (condition, _) = source(&graph, sample, "latent_image");
+        assert_eq!(class(&graph, condition), "PH3ImageConditioning");
+        assert_eq!(
+            loaded(&graph, condition),
+            [
+                ("image-desk/aa.png".to_owned(), Vec::new()),
+                ("image-desk/bb.png".to_owned(), Vec::new())
+            ]
+        );
+        let (sigmas, _) = source(&graph, sample, "sigmas");
+        assert_eq!(
+            node(&graph, sigmas),
+            &json!({"class_type": "ManualSigmas", "inputs": {"sigmas": "1, 0.5, 0"}})
+        );
+        let (guider, _) = source(&graph, sample, "guider");
+        let (shift, _) = source(&graph, guider, "model");
+        assert_eq!(
+            (
+                class(&graph, shift),
+                &node(&graph, shift)["inputs"]["shift_video"],
+                &node(&graph, shift)["inputs"]["shift_audio"]
+            ),
+            ("MiniMaxH3SigmaShift".to_owned(), &json!(1.0), &json!(1.0))
+        );
+        let user = [("image-desk/civitai-1.safetensors".to_owned(), 0.5)];
+        let graph = edited("sample-p", &PICTURES, &user);
+        let (guider, _) = source(&graph, sampled(&graph).0, "guider");
+        let (shift, _) = source(&graph, guider, "model");
+        let (lora, _) = source(&graph, shift, "model");
+        assert_eq!(
+            (
+                class(&graph, lora),
+                &node(&graph, lora)["inputs"]["lora_name"]
+            ),
+            (
+                "LoraLoaderModelOnly".to_owned(),
+                &json!("image-desk/civitai-1.safetensors")
+            )
+        );
+    }
+
+    #[test]
+    fn an_edit_of_qwen_image_is_led_by_its_prompt_at_the_resolution_of_its_size() {
+        let user = [("image-desk/civitai-1.safetensors".to_owned(), 0.5)];
+        let graph = edited("sample-qwen", &PICTURES, &user);
+        let (split, _) = source(&graph, PICTURE, "images");
+        assert_eq!(
+            class(&graph, split),
+            "SplitImageWithAlpha",
+            "a picture without alpha"
+        );
+        let (decode, _) = source(&graph, split, "image");
+        let (sample, _) = source(&graph, decode, "samples");
+        let (text, latent) = source(&graph, sample, "latent_image");
+        assert_eq!(
+            (class(&graph, text), latent),
+            ("TextEncodeQwenImage21".to_owned(), 2)
+        );
+        let inputs = &node(&graph, text)["inputs"];
+        assert_eq!(
+            (
+                &inputs["prompt"],
+                &inputs["negative_prompt"],
+                &inputs["resolution"]
+            ),
+            (
+                &json!("make <Picture 1> a night scene"),
+                &json!(" "),
+                &json!(1173)
+            ),
+            "a space where the guidance is not 1, the side of a square of the area"
+        );
+        assert_eq!(loaded(&graph, text).len(), 2);
+        assert_eq!(
+            node(&graph, source(&graph, text, "clip").0)["inputs"]["type"],
+            "qwen_image"
+        );
+        let (guider, _) = source(&graph, sample, "guider");
+        assert_eq!(
+            (
+                source(&graph, guider, "positive"),
+                source(&graph, guider, "negative"),
+                &node(&graph, guider)["inputs"]["cfg"]
+            ),
+            ((text, 0), (text, 1), &json!(4.0))
+        );
+        // the model: its LoRAs, the catalog's then the user's, then its cache
+        let (cache, _) = source(&graph, guider, "model");
+        assert_eq!(class(&graph, cache), "QwenImage21Cache");
+        let (user_lora, _) = source(&graph, cache, "model");
+        let (catalog_lora, _) = source(&graph, user_lora, "model");
+        assert_eq!(
+            (
+                &node(&graph, user_lora)["inputs"]["lora_name"],
+                &node(&graph, catalog_lora)["inputs"]["lora_name"]
+            ),
+            (
+                &json!("image-desk/civitai-1.safetensors"),
+                &json!("Sample/turbo.safetensors")
+            )
+        );
+        let (sigmas, _) = source(&graph, sample, "sigmas");
+        assert_eq!(source(&graph, sigmas, "model"), (cache, 0));
+    }
+
+    #[test]
+    fn an_edit_of_qwen_image_from_words_alone_is_of_the_size_of_its_order() {
+        // along its sigmas, unguided
+        let graph = edited("sample-qwen-turbo", &[], &[]);
+        let (split, _) = source(&graph, PICTURE, "images");
+        let (sample, _) = source(&graph, source(&graph, split, "image").0, "samples");
+        let (latent, _) = source(&graph, sample, "latent_image");
+        assert_eq!(
+            node(&graph, latent),
+            &json!({"class_type": "EmptyLatentImage", "inputs": {"width": 1024, "height": 1344, "batch_size": 1}})
+        );
+        let (guider, _) = source(&graph, sample, "guider");
+        let (text, _) = source(&graph, guider, "positive");
+        assert_eq!(node(&graph, text)["inputs"]["negative_prompt"], "");
+        assert!(node(&graph, text)["inputs"].get("vae").is_none());
+        assert_eq!(
+            class(&graph, source(&graph, sample, "sigmas").0),
+            "ManualSigmas"
+        );
+    }
+
+    #[test]
+    fn a_model_is_drawn_only_the_way_of_its_family() {
+        let catalog = catalog();
+        let (gacha_model, edit_model) = (
+            catalog.model("sample-anima").unwrap(),
+            catalog.model("sample-p").unwrap(),
+        );
+        let settings = gacha_model.recommended.clone();
+        let order = Order {
+            positive: POSITIVE,
+            negative: NEGATIVE,
+            seed: SEED,
+            settings: &settings,
+            gacha: gacha_model.gacha,
+            loras: &[],
+        };
+        let error = graph(&catalog, edit_model, &order, Pass::Final, &everything).unwrap_err();
+        assert!(error.contains("edits"), "{error}");
+        let error = edit(&catalog, gacha_model, &order, &[], &everything).unwrap_err();
+        assert!(error.contains("gacha"), "{error}");
+    }
+
     /// The order of the tests for `model`: drawn as the catalog recommends, at 832x1216.
-    fn order(model: &Model) -> (Settings, Gacha) {
+    fn order(model: &Model) -> (Settings, Option<Gacha>) {
         let settings = Settings {
             width: 832,
             height: 1216,
@@ -952,7 +1533,7 @@ models:
             negative: NEGATIVE,
             seed: 7,
             settings: &settings,
-            gacha: Gacha { cut: 0.5 },
+            gacha: Some(Gacha { cut: 0.5 }),
             loras: &[],
         };
         let finished = graph(&catalog, model, &order, Pass::Final, &everything).unwrap();
@@ -1152,7 +1733,7 @@ models:
     }
 
     #[test]
-    fn every_model_of_the_built_in_catalog_can_be_drawn_both_ways() {
+    fn every_model_of_the_built_in_catalog_can_be_drawn_each_way_of_its_family() {
         let catalog = image_desk_catalog::parse(crate::catalog::BUILT_IN).unwrap();
         for model in &catalog.models {
             let (settings, gacha) = order(model);
@@ -1164,6 +1745,14 @@ models:
                 gacha,
                 loras: &[],
             };
+            if model.family.edits() {
+                for pictures in [Vec::new(), vec!["image-desk/aa.png".to_owned()]] {
+                    let graph = edit(&catalog, model, &order, &pictures, &everything)
+                        .unwrap_or_else(|error| panic!("{} {pictures:?}: {error}", model.id));
+                    whole(&graph);
+                }
+                continue;
+            }
             for pass in [Pass::Gacha, Pass::Final] {
                 let graph = graph(&catalog, model, &order, pass, &everything)
                     .unwrap_or_else(|error| panic!("{} {pass:?}: {error}", model.id));

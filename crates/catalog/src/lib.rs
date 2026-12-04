@@ -149,6 +149,27 @@ pub enum Family {
     Anima,
     Krea2,
     MossImage,
+    /// `MiniMax` H3-Image: makes and edits pictures, from up to 16 (`MiniMaxH3ImageConditioning`).
+    #[serde(rename = "minimax-h3-image")]
+    MinimaxH3Image,
+    /// P-Image-OSS: makes and edits pictures, from up to 8 (`PH3ImageConditioning`).
+    #[serde(rename = "p-h3-image")]
+    PH3Image,
+    /// Qwen-Image 2.1: makes and edits pictures, from up to 10 (`TextEncodeQwenImage21`).
+    #[serde(rename = "qwen-image-2.1")]
+    QwenImage21,
+}
+
+impl Family {
+    /// Whether its models edit pictures they are given, making finished pictures without a
+    /// gacha, or draw gachas from the prompts alone.
+    #[must_use]
+    pub const fn edits(self) -> bool {
+        matches!(
+            self,
+            Self::MinimaxH3Image | Self::PH3Image | Self::QwenImage21
+        )
+    }
 }
 
 /// A model the desk offers.
@@ -164,8 +185,14 @@ pub struct Model {
     pub files: Vec<Use>,
     /// How a finished picture is drawn.
     pub recommended: Settings,
-    /// How a quick draft is drawn.
-    pub gacha: Gacha,
+    /// The noise levels it is sampled along, from the first to 0, which take the place of the
+    /// steps of a scheduler: only a model that edits pictures has them, and one of
+    /// `p-h3-image` always.
+    #[serde(default)]
+    pub sigmas: Option<Vec<f64>>,
+    /// How a quick draft is drawn: a model that edits pictures draws none.
+    #[serde(default)]
+    pub gacha: Option<Gacha>,
 }
 
 /// A file as one model loads it.
@@ -343,11 +370,26 @@ impl Catalog {
             return Err(format!("it loads {models} model files, not one"));
         }
         check_settings(&model.recommended)?;
-        let cut = model.gacha.cut;
-        if !(cut > 0.0 && cut < 1.0) {
-            return Err("the gacha `cut` is a share of the schedule, between 0 and 1".into());
+        match (model.family.edits(), model.gacha) {
+            (false, None) => return Err("it has no `gacha`".into()),
+            (true, Some(_)) => {
+                return Err("it edits pictures, and has no `gacha` to draw drafts".into());
+            }
+            (false, Some(gacha)) if !(gacha.cut > 0.0 && gacha.cut < 1.0) => {
+                return Err("the gacha `cut` is a share of the schedule, between 0 and 1".into());
+            }
+            _ => {}
         }
-        Ok(())
+        match &model.sigmas {
+            Some(_) if !model.family.edits() => {
+                Err("it draws gachas along its scheduler: it has no `sigmas`".into())
+            }
+            Some(sigmas) => check_sigmas(sigmas),
+            None if model.family == Family::PH3Image => Err(
+                "a model of p-h3-image is sampled along its `sigmas`, which are not told".into(),
+            ),
+            None => Ok(()),
+        }
     }
 }
 
@@ -384,6 +426,21 @@ fn check_file(path: &str, file: &File) -> Result<(), String> {
     }
     if !(file.url.starts_with("https://") || file.url.starts_with("http://")) {
         return Err("the url is not an http or https address".into());
+    }
+    Ok(())
+}
+
+/// What in `sigmas` cannot be sampled along, if anything.
+fn check_sigmas(sigmas: &[f64]) -> Result<(), String> {
+    let falling = sigmas.windows(2).all(|pair| pair[0] > pair[1]);
+    if sigmas.len() < 2
+        || !falling
+        || sigmas
+            .iter()
+            .any(|sigma| !sigma.is_finite() || *sigma < 0.0)
+        || sigmas.last() != Some(&0.0)
+    {
+        return Err("the `sigmas` are not two or more numbers falling to 0".into());
     }
     Ok(())
 }
@@ -520,8 +577,9 @@ models:
         assert_eq!(ids, ["sample-xl", "sample-turbo-v1.2"]);
         let turbo = &catalog.models[1];
         assert_eq!(turbo.family, Family::MossImage);
-        assert_eq!(turbo.gacha, Gacha { cut: 0.375 });
-        assert_eq!(catalog.models[0].gacha, Gacha { cut: 0.3 });
+        assert_eq!(turbo.gacha, Some(Gacha { cut: 0.375 }));
+        assert_eq!(catalog.models[0].gacha, Some(Gacha { cut: 0.3 }));
+        assert_eq!(turbo.sigmas, None);
         assert_eq!(
             turbo.recommended,
             Settings {
@@ -565,6 +623,74 @@ models:
         }
         refused(&changed("family: sdxl", "family: flux"), &["flux"]);
         refused(&changed("family: sdxl", "family: SDXL"), &["SDXL"]);
+    }
+
+    /// `whole()` with its second model one of the edit family `family`, which has no gacha,
+    /// with `sigmas` written down.
+    fn edits(family: &str, sigmas: &str) -> String {
+        changed("    family: moss-image", &format!("    family: {family}"))
+            .replacen("    gacha:\n      cut: 0.375\n", "", 1)
+            .replacen(
+                "    recommended:\n      width: 1024\n      height: 1024",
+                &format!("{sigmas}    recommended:\n      width: 1024\n      height: 1024"),
+                1,
+            )
+    }
+
+    #[test]
+    fn a_model_of_an_edit_family_has_no_gacha_and_may_write_its_sigmas_down() {
+        const SIGMAS: &str = "    sigmas: [1.0, 0.8, 0.5, 0]\n";
+        for (name, family) in [
+            ("minimax-h3-image", Family::MinimaxH3Image),
+            ("p-h3-image", Family::PH3Image),
+            ("qwen-image-2.1", Family::QwenImage21),
+        ] {
+            let catalog = parse(&edits(name, SIGMAS)).unwrap();
+            let model = &catalog.models[1];
+            assert_eq!((model.family, model.gacha), (family, None), "{name}");
+            assert!(family.edits(), "{name}");
+            assert_eq!(
+                model.sigmas.as_deref(),
+                Some(&[1.0, 0.8, 0.5, 0.0][..]),
+                "{name}"
+            );
+        }
+        for family in [
+            Family::Sdxl,
+            Family::Anima,
+            Family::Krea2,
+            Family::MossImage,
+        ] {
+            assert!(!family.edits(), "{family:?}");
+        }
+        assert_eq!(
+            parse(&edits("qwen-image-2.1", "")).unwrap().models[1].sigmas,
+            None
+        );
+        refused(&edits("p-h3-image", ""), &["sample-turbo-v1.2", "sigmas"]);
+        refused(
+            &changed("    gacha:\n      cut: 0.375\n", ""),
+            &["sample-turbo-v1.2", "gacha"],
+        );
+        refused(
+            &changed("    family: moss-image", "    family: minimax-h3-image"),
+            &["sample-turbo-v1.2", "gacha"],
+        );
+        for wrong in [
+            "[1.0, 0.8, 0.9, 0]",
+            "[1.0, 0.5]",
+            "[0]",
+            "[]",
+            "[1.0, -0.5, 0]",
+        ] {
+            let text = edits("p-h3-image", &format!("    sigmas: {wrong}\n"));
+            refused(&text, &["sample-turbo-v1.2", "sigmas"]);
+        }
+        let drawn = changed(
+            "    gacha:\n      cut: 0.375\n",
+            &format!("    gacha:\n      cut: 0.375\n{SIGMAS}"),
+        );
+        refused(&drawn, &["sample-turbo-v1.2", "sigmas"]);
     }
 
     #[test]
@@ -637,7 +763,13 @@ models:
             let mut cut = text.clone();
             cut.replace_range(start..end, "");
             let name = block.trim().trim_end_matches(':');
-            refused(&cut, &[&format!("missing field `{name}`")]);
+            // a model that edits pictures has no gacha: one that draws them is told it lacks one
+            let told = if name == "gacha" {
+                "it has no `gacha`".to_owned()
+            } else {
+                format!("missing field `{name}`")
+            };
+            refused(&cut, &[&told]);
         }
     }
 

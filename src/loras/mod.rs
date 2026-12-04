@@ -430,7 +430,8 @@ impl Loras {
             };
             let strength = item.strength.unwrap_or(lora.strength);
             item.strength = Some(strength);
-            item.problem = problem(&lora, family);
+            item.problem = problem(&lora, family)
+                .or_else(|| (strength.abs() > store::STRENGTH_MOST).then_some(Problem::Strength));
             if item.problem.is_none() {
                 used.push(Used {
                     name: lora.name,
@@ -603,6 +604,11 @@ pub fn refusal(items: &[Item], family: Family) -> Option<String> {
                     store::word(family)
                 )
             }
+            Problem::Strength => format!(
+                "its strength {} is not from -{most} to {most}",
+                prompt::short(item.strength.unwrap_or_default()),
+                most = prompt::short(store::STRENGTH_MOST)
+            ),
         };
         Some(format!(
             "LoRA `{}`: {why}",
@@ -735,6 +741,32 @@ mod tests {
         assert!(used.is_empty());
         let (told, used) = checked(&loras, "<lora:mist:0.5>", Family::Anima);
         assert_eq!((told[0].2, used.len()), (None, 1));
+    }
+
+    #[test]
+    fn a_strength_beyond_what_a_lora_takes_is_told_and_refused() {
+        let loras = loras(false);
+        for (prompt, problem) in [
+            ("<lora:sea:5>", None),
+            ("<lora:sea:-5>", None),
+            ("<lora:sea:5.5>", Some(Problem::Strength)),
+            ("<lora:sea:-12>", Some(Problem::Strength)),
+        ] {
+            let (told, used) = checked(&loras, prompt, Family::Sdxl);
+            assert_eq!(
+                (told[0].2, used.len()),
+                (problem, usize::from(problem.is_none())),
+                "{prompt}"
+            );
+        }
+        let mut items = prompt::items(prompt::parse("<lora:sea:7>"), |_| None);
+        loras.check(&mut items, Family::Sdxl).unwrap();
+        assert_eq!(
+            refusal(&items, Family::Sdxl).as_deref(),
+            Some("LoRA `sea`: its strength 7 is not from -5 to 5")
+        );
+        let told = serde_json::to_value(&items[0]).unwrap();
+        assert_eq!(told["problem"], "strength");
     }
 
     #[test]

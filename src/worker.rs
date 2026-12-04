@@ -17,6 +17,13 @@ use crate::store::Job;
 
 /// How long what `ComfyUI` said of the files of a model is trusted.
 const KNOWN: Duration = Duration::from_mins(1);
+/// How long a picture uploaded is trusted to be among the input of `ComfyUI`, which another
+/// may clean.
+const UPLOADED: Duration = Duration::from_mins(10);
+/// The folder of the input of `ComfyUI` the pictures of the edits are uploaded into, each
+/// named by the SHA-256 of its PNG: the same picture is one file, however often it is drawn
+/// from.
+pub const UPLOADS: &str = "image-desk";
 
 /// What the worker works with.
 #[derive(Debug, Clone)]
@@ -35,6 +42,8 @@ struct Memory {
     last: Option<image_desk_catalog::Family>,
     /// The files `ComfyUI` has of the model last drawn, by its id, and since when.
     files: Option<(String, Instant, Installed)>,
+    /// The pictures uploaded, by their names, as `LoadImage` loads them, and when.
+    uploaded: std::collections::HashMap<String, (String, Instant)>,
 }
 
 impl Worker {
@@ -46,6 +55,7 @@ impl Worker {
                 None
             }),
             files: None,
+            uploaded: std::collections::HashMap::new(),
         };
         loop {
             match self.jobs.next() {
@@ -205,14 +215,55 @@ impl Worker {
             gacha: recipe.gacha,
             loras: &loras,
         };
-        let pass = match job.kind {
-            Kind::Draft => Pass::Gacha,
-            Kind::Final => Pass::Final,
-        };
         let listed = |path: &str| installed.name(path).map(str::to_owned);
-        let graph = graph::graph(&self.catalog, model, &order, pass, &listed).map_err(Step::Fail);
+        let graph = if model.family.edits() {
+            let pictures = self.uploaded(&recipe.inputs, memory).await?;
+            graph::edit(&self.catalog, model, &order, &pictures, &listed)
+        } else {
+            let pass = match job.kind {
+                Kind::Draft => Pass::Gacha,
+                Kind::Final => Pass::Final,
+            };
+            graph::graph(&self.catalog, model, &order, pass, &listed)
+        };
         memory.files = Some((model.id.clone(), since, installed));
-        graph
+        graph.map_err(Step::Fail)
+    }
+
+    /// Uploads the finished pictures `inputs` an edit is made from into the folder [`UPLOADS`]
+    /// of the input of `ComfyUI`, but those uploaded lately, and answers with the names
+    /// `LoadImage` loads them by.
+    async fn uploaded(&self, inputs: &[i64], memory: &mut Memory) -> Result<Vec<String>, Step> {
+        use sha2::Digest as _;
+        let mut names = Vec::with_capacity(inputs.len());
+        for id in inputs {
+            let png = self
+                .jobs
+                .picture(Kind::Final, *id, crate::jobs::Size::Whole)
+                .map_err(|error| Step::Fail(format!("picture {id} cannot be read: {error:?}")))?;
+            let name = format!("{}.png", crate::fetch::hex(&sha2::Sha256::digest(&png)));
+            let lately = memory
+                .uploaded
+                .get(&name)
+                .filter(|(_, at)| at.elapsed() < UPLOADED)
+                .map(|(loaded, _)| loaded.clone());
+            let loaded = if let Some(loaded) = lately {
+                loaded
+            } else {
+                let loaded = self
+                    .comfyui
+                    .upload(UPLOADS, &name, &png)
+                    .await
+                    .map_err(Step::Unavailable)?;
+                tracing::info!(picture = id, %loaded, "uploaded to ComfyUI");
+                memory
+                    .uploaded
+                    .insert(name, (loaded.clone(), Instant::now()));
+                loaded
+            };
+            names.push(loaded);
+        }
+        Ok(names)
     }
 
     /// Keeps `bytes`, the picture `ComfyUI` showed for `job`, as a small WebP, and a finished

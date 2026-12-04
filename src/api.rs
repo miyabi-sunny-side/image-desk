@@ -1,8 +1,9 @@
-//! The routes of the gachas, their candidates, the finished pictures and the queue, under
-//! `/api`. Errors are told as `{"error": "..."}`.
+//! The routes of the gachas, their candidates, the shelf of finished pictures (those of the
+//! gachas, of the edits and those brought), the edits and the queue, under `/api`. Errors are
+//! told as `{"error": "..."}`.
 use axum::{
     Json, Router,
-    extract::{FromRequestParts, Path, Query, State, rejection::JsonRejection},
+    extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State, rejection::JsonRejection},
     http::{StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -15,10 +16,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::Desk;
 use crate::jobs::{Size, Status};
 use crate::loras;
-use crate::orders::{self, Asked, Rendered};
+use crate::orders::{self, Asked, EditAsked, Recipe, Rendered};
 use crate::prompt::{self, Item};
 use crate::queue::Kind;
-use crate::store::{FinalView, GachaView, Refused};
+use crate::store::{EditView, FinalView, GachaView, Made, Refused};
 
 /// How many gachas or finished pictures a list holds when it is not told, and at most.
 const PAGE: u32 = 20;
@@ -37,6 +38,12 @@ pub fn routes() -> Router<Desk> {
         .route("/finals/{id}/cancel", post(cancel_final))
         .route("/finals/{id}/picture", get(final_picture))
         .route("/finals/{id}/small", get(final_small))
+        .route("/edits", post(add_edit))
+        .route("/edits/{id}", get(edit_view))
+        .route(
+            "/imports",
+            post(import).layer(DefaultBodyLimit::max(IMPORT_MOST)),
+        )
         .route("/queue", get(queue))
         .route("/prompts/preview", post(preview))
         .route("/history", get(history))
@@ -149,12 +156,26 @@ async fn add_gacha(
     asked: Result<Json<Asked>, JsonRejection>,
 ) -> Result<(StatusCode, Json<GachaView>), Failure> {
     let Json(asked) = asked.map_err(|rejection| unreadable(&rejection))?;
-    let render = |text: &str, family| {
-        let (items, rendered) = rendered(&desk, text, family)
+    let (recipe, seeds) =
+        orders::gacha(&desk.catalog, asked, random(), &writer(&desk)).map_err(bad)?;
+    lacking(&desk, &recipe).await?;
+    let view = desk.jobs.add_gacha(&recipe, &seeds)?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// What writes a prompt as a family of models is sent it, refusing a LoRA that cannot be drawn
+/// with.
+fn writer(desk: &Desk) -> impl Fn(&str, Family) -> Result<Rendered, String> + '_ {
+    move |text: &str, family| {
+        let (items, rendered) = rendered(desk, text, family)
             .map_err(|error| format!("the prompt could not be written: {error:?}"))?;
         loras::refusal(&items, family).map_or(Ok(rendered), Err)
-    };
-    let (recipe, seeds) = orders::gacha(&desk.catalog, asked, random(), &render).map_err(bad)?;
+    }
+}
+
+/// Refuses `recipe` when `ComfyUI` tells that it lacks a file it is drawn with; when it cannot
+/// tell, the pictures wait for it.
+async fn lacking(desk: &Desk, recipe: &Recipe) -> Result<(), Failure> {
     if let Some(model) = desk.catalog.model(&recipe.model)
         && let Ok(installed) = desk.comfyui.installed(recipe.files(model)).await
     {
@@ -166,7 +187,62 @@ async fn add_gacha(
             )));
         }
     }
-    let view = desk.jobs.add_gacha(&recipe, &seeds)?;
+    Ok(())
+}
+
+/// `POST /api/edits`: has an edit model make finished pictures from pictures of the shelf (or
+/// from words alone), one for each seed.
+async fn add_edit(
+    State(desk): State<Desk>,
+    asked: Result<Json<EditAsked>, JsonRejection>,
+) -> Result<(StatusCode, Json<EditView>), Failure> {
+    let Json(asked) = asked.map_err(|rejection| unreadable(&rejection))?;
+    // the pictures made have the shape of the first
+    let first = match asked.inputs.first() {
+        Some(id) => Some(desk.jobs.size(*id)?),
+        None => None,
+    };
+    let (recipe, seeds) =
+        orders::edit(&desk.catalog, asked, random(), &writer(&desk), first).map_err(bad)?;
+    lacking(&desk, &recipe).await?;
+    let view = desk.jobs.add_edit(&recipe, &seeds)?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+async fn edit_view(State(desk): State<Desk>, Id(id): Id) -> Result<Json<EditView>, Failure> {
+    Ok(Json(desk.jobs.edit(id)?))
+}
+
+/// The largest picture the user may bring, in bytes.
+const IMPORT_MOST: usize = 64 << 20;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Brought {
+    /// The name of its file.
+    name: Option<String>,
+}
+
+/// The longest name of a picture brought that is kept, in characters.
+const NAME_MOST: usize = 200;
+
+/// `POST /api/imports?name=`: keeps the picture of the body (PNG, JPEG or WebP) on the shelf.
+async fn import(
+    State(desk): State<Desk>,
+    Asking(brought): Asking<Brought>,
+    body: axum::body::Bytes,
+) -> Result<(StatusCode, Json<FinalView>), Failure> {
+    let kept = crate::picture::imported(&body).map_err(bad)?;
+    let name: String = brought
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("picture")
+        .chars()
+        .take(NAME_MOST)
+        .collect();
+    let view = desk.jobs.import(&name, &kept)?;
     Ok((StatusCode::CREATED, Json(view)))
 }
 
@@ -246,12 +322,27 @@ async fn add_final(
     Ok((status, Json(view)))
 }
 
-/// `GET /api/finals?before=&limit=`: the finished pictures, the last asked for first.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShelfPage {
+    before: Option<i64>,
+    limit: Option<u32>,
+    /// What made them: `gacha`, `edit` or `import`.
+    kind: Option<Made>,
+}
+
+/// `GET /api/finals?before=&limit=&kind=`: the finished pictures of the shelf, the last first,
+/// of one kind when it is told.
 async fn finals(
     State(desk): State<Desk>,
-    Asking(page): Asking<Page>,
+    Asking(page): Asking<ShelfPage>,
 ) -> Result<Json<serde_json::Value>, Failure> {
-    let finals = desk.jobs.finals(page.before, page.limit())?;
+    let limit = Page {
+        before: page.before,
+        limit: page.limit,
+    }
+    .limit();
+    let finals = desk.jobs.finals(page.before, limit, page.kind)?;
     Ok(Json(json!({ "finals": finals })))
 }
 

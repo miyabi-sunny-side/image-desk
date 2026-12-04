@@ -35,7 +35,110 @@ pub struct Asked {
     pub seed: Option<u64>,
 }
 
-/// What the pictures of a gacha and the finished pictures of its candidates are drawn from.
+/// An edit as it is asked for: a model that edits pictures makes `count` finished pictures
+/// from the pictures of the shelf `inputs`, the first of them the one it edits, as `prompt`
+/// tells it; without inputs, from the words alone.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditAsked {
+    pub model: String,
+    /// The ids of finished pictures, in the order the prompt counts them (`<Picture 1>`, ...).
+    #[serde(default)]
+    pub inputs: Vec<i64>,
+    pub prompt: String,
+    /// The size of the pictures: with inputs, its area, in the shape of the first.
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    pub count: u32,
+    #[serde(default)]
+    pub seed: Option<u64>,
+}
+
+/// The most finished pictures one edit makes.
+pub const EDIT_COUNT_MAX: u32 = 16;
+/// The grid the sides of a picture of an edit model lie on, in pixels.
+const EDIT_GRID: u32 = 32;
+
+/// How many pictures a model of `family` takes at most, as its makers give it: none for one
+/// that draws gachas.
+#[must_use]
+pub const fn most_pictures(family: Family) -> usize {
+    match family {
+        Family::MinimaxH3Image => 16,
+        Family::PH3Image => 8,
+        Family::QwenImage21 => 10,
+        Family::Sdxl | Family::Anima | Family::Krea2 | Family::MossImage => 0,
+    }
+}
+
+/// The side of the largest square a model of `family` makes, in pixels: what its makers give
+/// as its largest picture (16, 8 and 4 megapixels). Its pictures are of that area at most.
+const fn largest_side(family: Family) -> u32 {
+    match family {
+        Family::MinimaxH3Image => 4096,
+        Family::PH3Image => 2912,
+        Family::QwenImage21 => 2048,
+        Family::Sdxl | Family::Anima | Family::Krea2 | Family::MossImage => SIDE_MAX,
+    }
+}
+
+/// The size of the pictures an edit model of `family` makes. With a first picture: its shape,
+/// at its own area or the one `asked` (each on the grid), brought within the largest the
+/// family makes. From words alone: the size `asked`, or the one `recommended`.
+///
+/// # Errors
+///
+/// Tells why the size `asked` cannot be made.
+pub fn size(
+    family: Family,
+    first: Option<(u32, u32)>,
+    asked: Option<(u32, u32)>,
+    recommended: (u32, u32),
+) -> Result<(u32, u32), String> {
+    let side = u64::from(largest_side(family));
+    let most = side * side;
+    if let Some((width, height)) = asked {
+        for (name, length) in [("width", width), ("height", height)] {
+            if length < SIDE_MIN || !length.is_multiple_of(EDIT_GRID) {
+                return Err(format!(
+                    "{name}: {length} is not a multiple of {EDIT_GRID} of at least {SIDE_MIN}"
+                ));
+            }
+        }
+        if u64::from(width) * u64::from(height) > most {
+            return Err(format!(
+                "width: {width}x{height} is larger than a model of {} makes, {side}x{side}",
+                crate::loras::store::word(family)
+            ));
+        }
+    }
+    let Some((width, height)) = first else {
+        return Ok(asked.unwrap_or(recommended));
+    };
+    let area = asked
+        .map_or(u64::from(width) * u64::from(height), |(w, h)| {
+            u64::from(w) * u64::from(h)
+        })
+        .min(most);
+    // the sides of that area in that shape, before they are put on the grid
+    let (wide, high) = (u64::from(width), u64::from(height).max(1));
+    let along = |of: u64, by: u64| (area * of / by.max(1)).isqrt();
+    let (wide, high) = (along(wide, high), along(high, wide));
+    let grid = u64::from(EDIT_GRID);
+    let on_grid = |length: u64, up: u64| (((length + up) / grid) * grid).max(grid);
+    let (mut w, mut h) = (on_grid(wide, grid / 2), on_grid(high, grid / 2));
+    if w * h > most {
+        (w, h) = (on_grid(wide, 0), on_grid(high, 0));
+    }
+    let fits =
+        |length: u64| u32::try_from(length).map_err(|_| "the picture is too large".to_owned());
+    Ok((fits(w)?, fits(h)?))
+}
+
+/// What the pictures of a gacha and the finished pictures of its candidates are drawn from,
+/// or the finished pictures of an edit.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Recipe {
     pub model: String,
@@ -48,7 +151,11 @@ pub struct Recipe {
     /// The LoRAs the prompts name, which the model is drawn with.
     pub loras: Vec<Used>,
     pub settings: Settings,
-    pub gacha: Gacha,
+    /// How a draft is drawn: an edit draws none.
+    pub gacha: Option<Gacha>,
+    /// The finished pictures an edit makes its pictures from, the first the one it edits.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<i64>,
 }
 
 impl Recipe {
@@ -115,6 +222,12 @@ pub fn gacha(
     let model = catalog
         .model(&asked.model)
         .ok_or_else(|| format!("model: there is no model `{}` in the catalogs", asked.model))?;
+    let Some(cut) = model.gacha else {
+        return Err(format!(
+            "model: `{}` edits pictures and draws no drafts: ask for an edit (/api/edits)",
+            model.id
+        ));
+    };
     if asked.positive.trim().is_empty() {
         return Err("positive: the prompt is empty".into());
     }
@@ -139,9 +252,28 @@ pub fn gacha(
         height: side("height", asked.height.unwrap_or(recommended.height))?,
         ..recommended.clone()
     };
+    let seeds = seeds(asked.count, asked.seed, random)?;
+    let (sent, loras) = rendered(&asked.positive, &asked.negative, model.family, render)?;
+    let recipe = Recipe {
+        model: model.id.clone(),
+        family: model.family,
+        positive: asked.positive,
+        negative: asked.negative,
+        sent,
+        loras,
+        settings,
+        gacha: Some(cut),
+        inputs: Vec::new(),
+    };
+    Ok((recipe, seeds))
+}
+
+/// The seeds of `count` pictures: `asked` and those that follow it, or from one `random`
+/// chooses.
+fn seeds(count: u32, asked: Option<u64>, random: u64) -> Result<Vec<u64>, String> {
     // the last seed is the first and the others that follow it
-    let others = u64::from(asked.count - 1);
-    let first = match asked.seed {
+    let others = u64::from(count.max(1) - 1);
+    let first = match asked {
         Some(seed) if seed <= SEED_MAX - others => seed,
         Some(seed) => {
             return Err(format!(
@@ -150,8 +282,19 @@ pub fn gacha(
         }
         None => random % (SEED_MAX - others + 1),
     };
-    let positive = render(&asked.positive, model.family)?;
-    let negative = render(&asked.negative, model.family)?;
+    Ok((first..=first + others).collect())
+}
+
+/// The prompts `positive` and `negative` as `render` writes them for `family`, and the LoRAs
+/// they name, each once, at the strength it was first named with.
+fn rendered(
+    positive: &str,
+    negative: &str,
+    family: Family,
+    render: &dyn Fn(&str, Family) -> Result<Rendered, String>,
+) -> Result<(Prompts, Vec<Used>), String> {
+    let positive = render(positive, family)?;
+    let negative = render(negative, family)?;
     // a LoRA is the model's: those either prompt names, the first named of each
     let mut loras: Vec<Used> = Vec::new();
     for used in positive.loras.into_iter().chain(negative.loras) {
@@ -166,17 +309,90 @@ pub fn gacha(
     if sent.positive.trim().is_empty() {
         return Err("positive: the prompt holds no item".into());
     }
+    Ok((sent, loras))
+}
+
+/// The recipe of the edit `asked` and the seeds of its pictures, by `catalog`; `first` is the
+/// size of its first input, `random` chooses the first seed when it is not told, and `render`
+/// writes the prompt as the family of the model is sent it.
+///
+/// # Errors
+///
+/// Tells what of `asked` cannot be made, or why the prompt could not be written.
+pub fn edit(
+    catalog: &Catalog,
+    asked: EditAsked,
+    random: u64,
+    render: &dyn Fn(&str, Family) -> Result<Rendered, String>,
+    first: Option<(u32, u32)>,
+) -> Result<(Recipe, Vec<u64>), String> {
+    let model = catalog
+        .model(&asked.model)
+        .ok_or_else(|| format!("model: there is no model `{}` in the catalogs", asked.model))?;
+    let family = model.family;
+    if !family.edits() {
+        return Err(format!(
+            "model: `{}` draws gachas from the prompts alone and takes no pictures: ask for a \
+             gacha (/api/gachas)",
+            model.id
+        ));
+    }
+    let most = most_pictures(family);
+    if asked.inputs.len() > most {
+        return Err(format!(
+            "inputs: a model of {} takes {most} pictures at most, not {}",
+            crate::loras::store::word(family),
+            asked.inputs.len()
+        ));
+    }
+    if let Some(twice) = asked
+        .inputs
+        .iter()
+        .enumerate()
+        .find_map(|(at, id)| asked.inputs[..at].contains(id).then_some(id))
+    {
+        return Err(format!("inputs: picture {twice} is given twice"));
+    }
+    if asked.prompt.trim().is_empty() {
+        return Err("prompt: the instruction is empty".into());
+    }
+    if !(1..=EDIT_COUNT_MAX).contains(&asked.count) {
+        return Err(format!(
+            "count: {} is not from 1 to {EDIT_COUNT_MAX}",
+            asked.count
+        ));
+    }
+    let wanted = match (asked.width, asked.height) {
+        (Some(width), Some(height)) => Some((width, height)),
+        (None, None) => None,
+        _ => return Err("width: the width and the height are asked for together".into()),
+    };
+    let recommended = &model.recommended;
+    let (width, height) = size(
+        family,
+        first,
+        wanted,
+        (recommended.width, recommended.height),
+    )?;
+    let seeds = seeds(asked.count, asked.seed, random)?;
+    let (sent, loras) = rendered(&asked.prompt, "", family, render)
+        .map_err(|error| error.replacen("positive:", "prompt:", 1))?;
     let recipe = Recipe {
         model: model.id.clone(),
-        family: model.family,
-        positive: asked.positive,
-        negative: asked.negative,
+        family,
+        positive: asked.prompt,
+        negative: String::new(),
         sent,
         loras,
-        settings,
-        gacha: model.gacha,
+        settings: Settings {
+            width,
+            height,
+            ..recommended.clone()
+        },
+        gacha: None,
+        inputs: asked.inputs,
     };
-    Ok((recipe, (first..=first + others).collect()))
+    Ok((recipe, seeds))
 }
 
 #[cfg(test)]
@@ -202,9 +418,197 @@ models:
       - path: vae/vae.safetensors
     recommended: {{width: 1024, height: 1344, steps: 10, cfg: 1, sampler: euler, scheduler: simple}}
     gacha: {{cut: 0.4}}
+  - id: editor
+    family: p-h3-image
+    name: Editor
+    files:
+      - path: diffusion_models/one.safetensors
+      - path: text_encoders/te.safetensors
+      - path: vae/vae.safetensors
+    sigmas: [1.0, 0.5, 0]
+    recommended: {{width: 2048, height: 2048, steps: 2, cfg: 1, sampler: euler, scheduler: simple}}
+  - id: qwen
+    family: qwen-image-2.1
+    name: Qwen
+    files:
+      - path: diffusion_models/one.safetensors
+      - path: text_encoders/te.safetensors
+      - path: vae/vae.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 8, cfg: 1, sampler: euler, scheduler: simple}}
 "
         ))
         .unwrap()
+    }
+
+    fn edit_asked(model: &str, inputs: &[i64]) -> EditAsked {
+        EditAsked {
+            model: model.into(),
+            inputs: inputs.to_vec(),
+            prompt: "make <Picture 1> a night scene".into(),
+            width: None,
+            height: None,
+            count: 2,
+            seed: Some(40),
+        }
+    }
+
+    #[test]
+    fn an_edit_makes_finished_pictures_of_its_inputs_by_an_edit_model() {
+        let first = Some((1024, 1344));
+        let (recipe, seeds) = edit(
+            &catalog(),
+            edit_asked("editor", &[7, 3]),
+            0,
+            &plain(),
+            first,
+        )
+        .unwrap();
+        assert_eq!(seeds, [40, 41]);
+        assert_eq!(
+            (recipe.family, &recipe.inputs, recipe.gacha),
+            (Family::PH3Image, &vec![7, 3], None)
+        );
+        assert_eq!(recipe.positive, "make <Picture 1> a night scene");
+        assert_eq!(
+            (recipe.settings.width, recipe.settings.height),
+            (1024, 1344),
+            "as it is"
+        );
+        assert_eq!((recipe.settings.steps, recipe.settings.cfg), (2, 1.0));
+        // none: made from the words alone, at the size recommended
+        let (recipe, _) = edit(&catalog(), edit_asked("editor", &[]), 0, &plain(), None).unwrap();
+        assert_eq!(
+            (recipe.settings.width, recipe.settings.height),
+            (2048, 2048)
+        );
+    }
+
+    #[test]
+    fn an_edit_is_refused_for_what_cannot_be_made() {
+        let refused =
+            |asked: EditAsked, first| edit(&catalog(), asked, 0, &plain(), first).unwrap_err();
+        let first = Some((1024, 1024));
+        assert!(refused(edit_asked("one", &[1]), first).contains("gachas"));
+        assert!(refused(edit_asked("gone", &[1]), first).contains("model"));
+        let nine: Vec<i64> = (1..=9).collect();
+        let error = refused(edit_asked("editor", &nine), first);
+        assert!(error.contains("inputs") && error.contains('8'), "{error}");
+        assert!(edit(&catalog(), edit_asked("qwen", &nine), 0, &plain(), first).is_ok());
+        let error = refused(
+            EditAsked {
+                count: 0,
+                ..edit_asked("editor", &[1])
+            },
+            first,
+        );
+        assert!(error.contains("count"), "{error}");
+        let error = refused(
+            EditAsked {
+                count: EDIT_COUNT_MAX + 1,
+                ..edit_asked("editor", &[1])
+            },
+            first,
+        );
+        assert!(error.contains("count"), "{error}");
+        let error = refused(
+            EditAsked {
+                prompt: " ".into(),
+                ..edit_asked("editor", &[1])
+            },
+            first,
+        );
+        assert!(error.contains("prompt"), "{error}");
+        let error = refused(edit_asked("editor", &[1, 1]), first);
+        assert!(error.contains("twice"), "{error}");
+        let error = refused(
+            EditAsked {
+                width: Some(4096),
+                height: Some(4096),
+                ..edit_asked("editor", &[])
+            },
+            None,
+        );
+        assert!(error.contains("width"), "{error}");
+    }
+
+    #[test]
+    fn a_gacha_of_a_model_that_edits_is_refused() {
+        let asked = Asked {
+            model: "editor".into(),
+            ..asked()
+        };
+        let error = gacha(&catalog(), asked, 0, &plain()).unwrap_err();
+        assert!(error.contains("edits"), "{error}");
+    }
+
+    #[test]
+    fn an_edit_keeps_the_shape_of_its_first_picture_within_the_largest_its_family_makes() {
+        use Family::{MinimaxH3Image, PH3Image, QwenImage21};
+        let recommended = (2048, 2048);
+        // as it is, on the grid
+        assert_eq!(
+            size(PH3Image, Some((1024, 1344)), None, recommended),
+            Ok((1024, 1344))
+        );
+        assert_eq!(
+            size(PH3Image, Some((1000, 1500)), None, recommended),
+            Ok((992, 1504))
+        );
+        // brought within the largest
+        assert_eq!(
+            size(QwenImage21, Some((4096, 4096)), None, recommended),
+            Ok((2048, 2048))
+        );
+        assert_eq!(
+            size(QwenImage21, Some((4000, 2000)), None, recommended),
+            Ok((2912, 1440))
+        );
+        assert_eq!(
+            size(PH3Image, Some((6000, 4000)), None, recommended),
+            Ok((3552, 2368))
+        );
+        assert_eq!(
+            size(MinimaxH3Image, Some((6000, 4000)), None, recommended),
+            Ok((4992, 3328))
+        );
+        // an asked size is the area, of the shape of the first picture
+        assert_eq!(
+            size(PH3Image, Some((1000, 500)), Some((1024, 1024)), recommended),
+            Ok((1440, 736))
+        );
+        // words alone: the size asked, or that recommended
+        assert_eq!(
+            size(PH3Image, None, Some((1536, 1024)), recommended),
+            Ok((1536, 1024))
+        );
+        assert_eq!(size(PH3Image, None, None, recommended), Ok((2048, 2048)));
+        assert!(size(QwenImage21, None, Some((4096, 2048)), recommended).is_err());
+        assert!(
+            size(PH3Image, None, Some((1000, 1024)), recommended).is_err(),
+            "off the grid"
+        );
+        assert!(
+            size(PH3Image, None, Some((128, 1024)), recommended).is_err(),
+            "too small"
+        );
+    }
+
+    #[test]
+    fn a_model_takes_as_many_pictures_as_its_family_does() {
+        use Family::{Anima, Krea2, MinimaxH3Image, MossImage, PH3Image, QwenImage21, Sdxl};
+        let most: Vec<usize> = [
+            Sdxl,
+            Anima,
+            Krea2,
+            MossImage,
+            MinimaxH3Image,
+            PH3Image,
+            QwenImage21,
+        ]
+        .into_iter()
+        .map(most_pictures)
+        .collect();
+        assert_eq!(most, [0, 0, 0, 0, 16, 8, 10]);
     }
 
     /// Writes a prompt as it is.
@@ -252,7 +656,8 @@ models:
                     sampler: "euler".into(),
                     scheduler: "simple".into(),
                 },
-                gacha: Gacha { cut: 0.4 },
+                gacha: Some(Gacha { cut: 0.4 }),
+                inputs: Vec::new(),
             }
         );
     }

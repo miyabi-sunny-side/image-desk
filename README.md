@@ -163,25 +163,28 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 
 | Method and path | What it does |
 | --- | --- |
-| `GET /api/models` | The models of the catalogs, with whether each can be drawn with. |
-| `POST /api/gachas` | Draws a gacha: `{"model", "positive", "negative"?, "width"?, "height"?, "count", "seed"?}`. Answers 201 with the gacha and its waiting candidates. Its `recipe` keeps the prompts as written (`positive`, `negative`), as the model is sent them (`sent`), as [Prompts](#prompts) tells, and the [LoRAs](#loras) the prompts name (`loras`: `name`, `file`, `strength`). Answers 400 with the reason when a LoRA cannot be drawn with. |
+| `GET /api/models` | The models of the catalogs, with whether each can be drawn with, and how many pictures an edit by it takes at most (`pictures`, 0 for a model that draws gachas). |
+| `POST /api/gachas` | Draws a gacha: `{"model", "positive", "negative"?, "width"?, "height"?, "count", "seed"?}`. Answers 201 with the gacha and its waiting candidates. Its `recipe` keeps the prompts as written (`positive`, `negative`), as the model is sent them (`sent`), as [Prompts](#prompts) tells, and the [LoRAs](#loras) the prompts name (`loras`: `name`, `file`, `strength`). Answers 400 with the reason when a LoRA cannot be drawn with, or the model edits pictures. |
 | `GET /api/history?q=&offset=&limit=` | The [history](#history) of the prompts: the entries that hold every word of `q`, the last used first (default 30, at most 200). Each has its `positive` and `negative` prompts, the `model`, `width`, `height`, `count` and first `seed` it was used with last, how many `uses`, `first_used` and `last_used`, its last `gacha` while it is there, and a `picture` (`{"kind", "id", "url"}` or `null`). |
 | `DELETE /api/history/{id}` | Removes an entry of the history. |
 | `GET /api/sets` | The [prompt sets](#prompt-sets), the last changed first: `id`, `label`, `reading`, `body`, `created`, `updated`. |
 | `POST /api/sets` | Keeps a prompt set: `{"label", "reading"?, "body"}`. Answers 201, or 409 when another set has the label. |
 | `PUT /api/sets/{id}` | Changes a prompt set, as `POST` keeps one. |
 | `DELETE /api/sets/{id}` | Removes a prompt set. |
-| `POST /api/prompts/preview` | How prompts are read and what a model is sent: `{"model", "positive", "negative"?}`. Answers the `family`, whether it reads `weights`, and for each prompt its `items` (`kind` `tag`, `text` or `lora`, what was written as `text`, the tag's or the LoRA's `name`, the tag's `type`, the `weight`, whether a line `break` follows, for text that is an alias of a tag the tag it is an alias of (`alias_of`), and for a LoRA the `strength` it is drawn at and, when it cannot be drawn with, the `problem`: `missing`, `not_ready`, `undecided` or `other_family`), the text `sent`, and whether weights are left out (`weights_left_out`). Quick enough to call at each key. |
+| `POST /api/prompts/preview` | How prompts are read and what a model is sent: `{"model", "positive", "negative"?}`. Answers the `family`, whether it reads `weights`, and for each prompt its `items` (`kind` `tag`, `text` or `lora`, what was written as `text`, the tag's or the LoRA's `name`, the tag's `type`, the `weight`, whether a line `break` follows, for text that is an alias of a tag the tag it is an alias of (`alias_of`), and for a LoRA the `strength` it is drawn at and, when it cannot be drawn with, the `problem`: `missing`, `not_ready`, `undecided`, `other_family` or `strength`), the text `sent`, and whether weights are left out (`weights_left_out`). Quick enough to call at each key. |
 | `GET /api/gachas?before=&limit=` | The gachas, newest first, each with its candidates (default 20, at most 100). |
 | `GET /api/gachas/{id}` | One gacha with its candidates. Each candidate tells the finished picture last asked for from it (`final`: `{"id", "state"}` or `null`). |
 | `POST /api/gachas/{id}/cancel` | Cancels the candidates of the gacha that are still to be drawn. |
 | `DELETE /api/gachas/{id}` | Deletes the gacha, its candidates and their pictures. Finished pictures made from it stay. |
 | `GET /api/candidates/{id}/picture` | The draft of a drawn candidate, as WebP. |
 | `POST /api/finals` | Draws the finished picture of a drawn candidate: `{"candidate": id}`. Answers 201, or 200 with the finished picture asked for before while that is waiting, being drawn or drawn. |
-| `GET /api/finals?before=&limit=` | The finished pictures, newest first. |
+| `GET /api/finals?before=&limit=&kind=` | The finished pictures of the shelf, newest first, of one `kind` when it is told: `gacha`, `edit` or `import`. Each has its `id`, `kind`, `state`, `width` and `height`, and its `recipe` (the edit's has its `inputs`), or, for a picture brought, its `name` and no recipe. |
 | `GET /api/finals/{id}` | One finished picture. |
 | `POST /api/finals/{id}/cancel` | Cancels the finished picture if it is still to be drawn. |
-| `DELETE /api/finals/{id}` | Deletes the finished picture and its PNG. |
+| `DELETE /api/finals/{id}` | Deletes the finished picture and its PNG. Answers 409 while an edit still to be made takes it. |
+| `POST /api/edits` | Has a model that [edits pictures](#edits) make finished pictures: `{"model", "inputs"?, "prompt", "width"?, "height"?, "count", "seed"?}`, `inputs` being ids of the shelf in the order the prompt counts them. Answers 201 with the edit (`id`, `created`, `recipe`, `finals`), 404 when an input is not on the shelf, 409 when one is not drawn yet. |
+| `GET /api/edits/{id}` | One edit with its finished pictures. |
+| `POST /api/imports?name=` | Keeps the picture of the body (PNG, JPEG or WebP) on the shelf. Answers 201 with it, or 400 when it is of another kind, broken or too large. |
 | `GET /api/finals/{id}/picture` | The finished picture, as PNG. |
 | `GET /api/finals/{id}/small` | The finished picture shrunk to a WebP whose longest side is 384px, as a draft is. |
 | `GET /api/queue?after=` | Where the queue stands: `revision`, the job being drawn, how many wait, and why ComfyUI cannot be reached while it cannot. |
@@ -260,6 +263,8 @@ an earlier version is sent its prompts as they were written, so it draws the sam
 | `anima` | As `sdxl` | `@name` | `(red hair:1.2)`; the card advises higher weights than for SDXL, such as 2 | Escaped | [Anima's card](https://huggingface.co/circlestone-labs/Anima): lowercase tags with spaces but for the score tags, artists with `@`; ComfyUI scales the output of its LLM adapter by the weights |
 | `krea2` | Spaces for underscores | As their name | Left out | As written | Qwen3-VL, whose tokenizer ComfyUI runs without weights, so a weight would reach the model as text; Krea 2 is prompted in natural language |
 | `moss-image` | As `sdxl` | `@name` | Left out | As written | Qwen3.5, run without weights as well; [MOSS-Image's user guide](https://github.com/OpenMOSS/MOSS-Image/blob/main/USERGUIDE.md) writes tag sequences as Anima does (`@foo bar`) |
+| `minimax-h3-image`, `p-h3-image` | Spaces for underscores | As their name | Left out | As written | Qwen3-VL in ComfyUI's minimax tokenizer, run without weights; a picture is named `<Picture 1>` as the nodes name it |
+| `qwen-image-2.1` | Spaces for underscores | As their name | Left out | As written | Qwen3-VL, run without weights; a picture is named `<image1>` as its tokenizer names it |
 
 The items are joined by `, `, and a line break between two items is kept. Text keeps its case
 and its underscores. Compared with sending a plain prompt as it is, the spaces around commas are
@@ -318,13 +323,13 @@ it as an item of its own, anywhere in the prompt:
 a lighthouse on a cliff, <lora:sea_view:0.8>, blue sky
 ```
 
-Without a strength (`<lora:sea_view>`) the LoRA's own is used: 1, unless it was changed (from
--5 to 5) with `PATCH /api/loras/{id}`. The item is not sent as text: the line breaks around it stay,
+The strength is from -5 to 5; without one (`<lora:sea_view>`) the LoRA's own is used: 1,
+unless it was changed with `PATCH /api/loras/{id}`. The item is not sent as text: the line breaks around it stay,
 and the model is drawn with the LoRA, after the LoRAs of the catalog, at the strength written.
 The drafts of a gacha and their finished pictures are drawn with the same LoRAs. A LoRA named in
 either prompt is drawn with once, at the strength it was first named with. A gacha is refused,
-with the reason, when a LoRA it names is not installed, not yet fetched, of no family known, or
-of another family than its model; `POST /api/prompts/preview` tells the same of each item.
+with the reason, when a LoRA it names is not installed, not yet fetched, of no family known, of
+another family than its model, or written at a strength beyond -5 to 5; `POST /api/prompts/preview` tells the same of each item.
 Choosing a LoRA from `GET /api/tags/suggest` writes it with its strength and its trained words.
 
 The family of a LoRA comes from the base model Civitai tells:
@@ -350,6 +355,45 @@ whether a key is kept, and the key is not written to the log or to an error.
 The `preview` of a LoRA is the first of its images for all ages while the
 [restricted categories](#restricted-categories) are off, and the first of its images while they
 are on.
+
+## Edits
+
+A model that edits pictures makes finished pictures from pictures of the shelf, as a prompt (the
+instruction) tells: the first picture is the one it changes, the others are references, and the
+prompt names them `<Picture 1>`, `<Picture 2>`, ... (or `<image1>`, ..., which is the same). With
+no picture, it makes them from the words alone. An edit draws no drafts: it makes one finished
+picture for each seed, which is queued as the finished pictures of the gachas are, and the
+pictures are chosen from among the finished ones.
+
+The shelf holds every finished picture by one id: those of the gachas, those of the edits, and
+those the user brought (`POST /api/imports`, PNG, JPEG or WebP, up to 8192 pixels a side and 40
+megapixels, kept as PNG). Any of them can be a picture of an edit, so a picture drawn by one
+model can be changed by another, and the result by a third. A picture an edit still to be made
+takes cannot be deleted; once the edit is made, it can, and the edit still names it.
+
+The prompt is read as [Prompts](#prompts) tells, and written as these models read it: no weights
+(their text encoders are Qwen language models, which ComfyUI runs without weights), tags with
+spaces, and the pictures named as the family names them. A [LoRA](#loras) of the family applies as
+in a gacha, on the model alone (`LoraLoaderModelOnly`).
+
+| Family | Pictures at most | Largest picture | Nodes | Pictures named | Sampled |
+| --- | --- | --- | --- | --- | --- |
+| `minimax-h3-image` | 16 | 4096x4096 (16 MP) | `MiniMaxH3ImageConditioning`, each picture brought to a multiple of 32 (`ResizeImageMaskNode`) | `<Picture 1>` | Its scheduler's steps, without guidance |
+| `p-h3-image` | 8 | 2912x2912 (8 MP) | `PH3ImageConditioning`, the model shifted at 1.0 both ways (`MiniMaxH3SigmaShift`) | `<Picture 1>` | Its `sigmas`, without guidance |
+| `qwen-image-2.1` | 10 | 2048x2048 (4 MP) | `QwenImage21Cache`, `TextEncodeQwenImage21` at the resolution of the size, alpha taken off the picture made | `<image1>` | Its `sigmas`, or its scheduler's steps; guided by a negative of one space where the cfg is not 1 |
+
+The numbers are those the makers of each give ([MiniMax H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image),
+[P-Image-OSS](https://huggingface.co/PrunaAI/P-Image-OSS-Comfy), [Qwen-Image 2.1](https://huggingface.co/Qwen/Qwen-Image-2.1)),
+and the graphs are wired as ComfyUI's own workflows for them, without their prompt upsamplers.
+The pictures made have the shape of the first picture, at its own area or at the area of the
+`width` and `height` asked for, each side on a grid of 32 pixels, brought down within the largest
+picture of the family. From words alone, they have the size asked for, or the one the catalog
+recommends.
+
+The pictures of an edit are uploaded into ComfyUI's input, into the folder `image-desk`, each
+named by the SHA-256 of its PNG (`input/image-desk/<sha256>.png`), so that a picture is one file
+however often it is edited. ComfyUI has no way to delete what was uploaded: the folder grows with
+the pictures edited, and is for whoever runs ComfyUI to clean.
 
 ## Tag dictionary
 
@@ -646,9 +690,12 @@ that cannot be read or is not valid stops the start with its file or address nam
 A catalog lists the files the models need under `files:`, each by its path inside the `models/`
 folder of ComfyUI, with the address it is downloaded from, its SHA-256, its size and its role
 (`model`, `text_encoder`, `vae`, `lora` or `taesd`). Each entry of `models:` names a family
-(`sdxl`, `anima`, `krea2` or `moss-image`), the files it loads (`optional: true` for one it can do
-without, `strength` for a LoRA), the recommended settings of a finished picture, and the share
-of their steps a quick draft runs (gacha `cut`). The comments at the top of `catalog.yaml`
+(`sdxl`, `anima`, `krea2` or `moss-image`, which draw gachas, or `minimax-h3-image`,
+`p-h3-image` or `qwen-image-2.1`, which [edit pictures](#edits)), the files it loads
+(`optional: true` for one it can do without, `strength` for a LoRA), the recommended settings of
+a finished picture, and the share of their steps a quick draft runs (gacha `cut`). A model that
+edits pictures has no `gacha`, and may write down the noise levels it is sampled along
+(`sigmas`, falling to 0) in place of the steps of its scheduler; one of `p-h3-image` must. The comments at the top of `catalog.yaml`
 describe the form in full. Two catalogs that list the same model id, or different files at the
 same path, stop the start.
 
@@ -752,7 +799,7 @@ a GitHub Release.
 │                       #   download of the models and the start of the server
 ├── crates/paths/       # Where the server and the launcher keep their files on each system
 ├── src/                # The server: HTTP routes, the queue and its worker, settings, database,
-│                       #   the tag dictionary (src/tags/), the LoRAs (src/loras/)
+│                       #   the edits, the tag dictionary (src/tags/), the LoRAs (src/loras/)
 ├── tests/              # Integration tests against the real executable
 ├── Cargo.toml          # The server package and the Cargo workspace
 ├── catalog.yaml        # The built-in model catalog

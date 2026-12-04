@@ -163,6 +163,59 @@ const MIGRATIONS: &[&str] = &[
     -- JSON: [{name, file, strength}]
     ALTER TABLE orders ADD COLUMN loras TEXT;
     ",
+    // 6: the shelf of finished pictures: those of the gachas, those an edit model makes from
+    // pictures of the shelf, and those the user brings (an import), which no order draws: the
+    // jobs are made again so that a job may have no order, keeping their ids and numbering
+    "
+    ALTER TABLE orders ADD COLUMN kind TEXT NOT NULL DEFAULT 'gacha'
+        CHECK (kind IN ('gacha', 'edit'));
+    -- the pictures of the shelf an edit is made from, in the order its prompt counts them; one
+    -- deleted since is still named
+    CREATE TABLE order_inputs (
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        picture INTEGER NOT NULL,
+        PRIMARY KEY (order_id, position)
+    );
+    CREATE INDEX order_inputs_picture ON order_inputs(picture);
+    CREATE TEMP TABLE jobs_numbered AS SELECT seq FROM sqlite_sequence WHERE name = 'jobs';
+    -- its own name in its sources, which the rename carries over
+    CREATE TABLE jobs_next (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        order_id INTEGER REFERENCES orders(id),
+        kind TEXT NOT NULL CHECK (kind IN ('draft', 'final')),
+        seed INTEGER NOT NULL,
+        source INTEGER REFERENCES jobs_next(id) ON DELETE SET NULL,
+        state TEXT NOT NULL
+            CHECK (state IN ('waiting', 'running', 'done', 'failed', 'cancelled')),
+        error TEXT,
+        created INTEGER NOT NULL,
+        started INTEGER,
+        finished INTEGER
+    );
+    INSERT INTO jobs_next (id, order_id, kind, seed, source, state, error, created, started,
+                           finished)
+        SELECT id, order_id, kind, seed, source, state, error, created, started, finished
+        FROM jobs;
+    DROP TABLE jobs;
+    ALTER TABLE jobs_next RENAME TO jobs;
+    DELETE FROM sqlite_sequence WHERE name = 'jobs' AND EXISTS (SELECT 1 FROM temp.jobs_numbered);
+    INSERT INTO sqlite_sequence (name, seq)
+        SELECT 'jobs', max(n.seq, coalesce((SELECT max(id) FROM jobs), 0))
+        FROM temp.jobs_numbered n;
+    DROP TABLE temp.jobs_numbered;
+    CREATE INDEX jobs_of_order ON jobs(order_id, kind);
+    CREATE INDEX jobs_open ON jobs(state) WHERE state IN ('waiting', 'running');
+    CREATE INDEX jobs_started ON jobs(started) WHERE started IS NOT NULL;
+    CREATE INDEX jobs_source ON jobs(source);
+    -- a picture the user brought, as a finished picture of no order: its name and its size
+    CREATE TABLE imports (
+        job INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        width INTEGER NOT NULL,
+        height INTEGER NOT NULL
+    );
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the
@@ -345,6 +398,55 @@ mod tests {
             1,
             "once"
         );
+    }
+
+    #[test]
+    fn the_jobs_kept_before_the_shelf_keep_their_ids_their_sources_and_their_numbering() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        let before = MIGRATIONS.len() - 1;
+        migrate(&mut conn, &MIGRATIONS[..before]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO orders (model, family, positive, negative, width, height, steps, cfg, \
+             sampler, scheduler, cut, created) \
+             VALUES ('one', 'anima', 'sky', '', 512, 512, 8, 1.0, 'euler', 'simple', 0.4, 1);
+             INSERT INTO jobs (order_id, kind, seed, state, created) VALUES (1, 'draft', 7, 'done', 2);
+             INSERT INTO jobs (order_id, kind, seed, source, state, created) \
+             VALUES (1, 'final', 7, 1, 'done', 3);
+             INSERT INTO jobs (order_id, kind, seed, state, created) VALUES (1, 'draft', 8, 'done', 4);
+             DELETE FROM jobs WHERE id = 3;",
+        )
+        .unwrap();
+        migrate(&mut conn, MIGRATIONS).unwrap();
+        let jobs: Vec<(i64, Option<i64>, String)> = conn
+            .prepare("SELECT id, source, kind FROM jobs ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            jobs,
+            [(1, None, "draft".into()), (2, Some(1), "final".into())]
+        );
+        let kind: String = conn
+            .query_row("SELECT kind FROM orders WHERE id = 1", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(kind, "gacha");
+        // an id once given is not given again, and a job may have no order
+        conn.execute(
+            "INSERT INTO jobs (kind, seed, state, created) VALUES ('final', 0, 'done', 5)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(conn.last_insert_rowid(), 4);
+        // the source still names the jobs table, and still lets go of a job deleted
+        conn.execute("DELETE FROM jobs WHERE id = 1", []).unwrap();
+        let source: Option<i64> = conn
+            .query_row("SELECT source FROM jobs WHERE id = 2", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(source, None);
+        assert!(!tables(&conn).iter().any(|table| table.contains("next")));
     }
 
     #[test]

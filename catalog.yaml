@@ -9,7 +9,10 @@
 #   model; `optional: true` for one it can do without; `strength` for a LoRA), and has the
 #   settings of a finished picture (recommended) and the share of their schedule a quick draft
 #   runs (gacha `cut`): the draft is the estimate of the finished picture at that point, so
-#   the two are one picture. A distilled model takes a larger share of its few steps.
+#   the two are one picture. A distilled model takes a larger share of its few steps. A model
+#   of a family that edits pictures (minimax-h3-image, p-h3-image, qwen-image-2.1) draws no
+#   drafts and has no `gacha`; it may be sampled along written-down `sigmas` instead of the
+#   steps of its scheduler.
 
 files:
   # SDXL / Illustrious
@@ -113,6 +116,57 @@ files:
     sha256: 0a44a31e1ae59eb9dbf9359d24942fd3ef5928162c1800d97a28c61d51be0ab5
     size: 2704756
     role: taesd
+
+  # MiniMax H3-Image (Comfy-Org's ComfyUI files of MiniMaxAI/MiniMax-H3-Image)
+  diffusion_models/minimax_h3_image_pruned_w4a8.safetensors:
+    url: https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/a70325ac34ca5c0c83df578bb5e02237460c1d8d/diffusion_models/minimax_h3_image_pruned_w4a8.safetensors
+    sha256: 517cc19b85348386f4df7c806dce80d839d0899e7cdaa3e1dbb09de964381dbb
+    size: 12549794530
+    role: model
+  text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors:
+    url: https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/a70325ac34ca5c0c83df578bb5e02237460c1d8d/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+    sha256: 35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6
+    size: 15687142551
+    role: text_encoder
+  vae/minimax_h3_image_vae_fp16.safetensors:
+    url: https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/a70325ac34ca5c0c83df578bb5e02237460c1d8d/vae/minimax_h3_image_vae_fp16.safetensors
+    sha256: d80e9c2e5cfc9844869961ff5a58c9a9e52182df6bfb30b26018dd7f348721af
+    size: 1168505312
+    role: vae
+
+  # P-Image-OSS (PrunaAI's ComfyUI files)
+  diffusion_models/p-h3-image_w4a8.safetensors:
+    url: https://huggingface.co/PrunaAI/P-Image-OSS-Comfy/resolve/177745a635feb2f0adf3db3693297cb63fea3dda/diffusion_models/p-h3-image_w4a8.safetensors
+    sha256: 12ea30d6fde736dd69ef16658ce9438823a06e351ac3fa335cc4a3ce6bb17a43
+    size: 13362068864
+    role: model
+  text_encoders/p-h3-image_text_encoder_w4a8.safetensors:
+    url: https://huggingface.co/PrunaAI/P-Image-OSS-Comfy/resolve/177745a635feb2f0adf3db3693297cb63fea3dda/text_encoders/p-h3-image_text_encoder_w4a8.safetensors
+    sha256: d4ae62d48e1de846dd55fc975623434e9326df3449601c4e15bea8b3ccd67293
+    size: 3575536021
+    role: text_encoder
+  vae/p-h3-image_vae_int8_convrot.safetensors:
+    url: https://huggingface.co/PrunaAI/P-Image-OSS-Comfy/resolve/177745a635feb2f0adf3db3693297cb63fea3dda/vae/p-h3-image_vae_int8_convrot.safetensors
+    sha256: 583e0d43354b6b833aa9a0815a5fac831b1ef6d0c19a7eaa0616980a3dab5ffe
+    size: 3146996440
+    role: vae
+
+  # Qwen-Image 2.1 Turbo (Comfy-Org's ComfyUI files of Qwen/Qwen-Image-2.1)
+  diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors:
+    url: https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/aacf31a6d48e707f352ecba714cee0680da3479b/diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors
+    sha256: 8144a0182964aa8403ad6dbc011db837304167d235161b9aabaa8532e967314c
+    size: 7256787829
+    role: model
+  text_encoders/qwen3vl_8b_int8_convrot.safetensors:
+    url: https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/aacf31a6d48e707f352ecba714cee0680da3479b/text_encoders/qwen3vl_8b_int8_convrot.safetensors
+    sha256: 8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f
+    size: 9350798360
+    role: text_encoder
+  vae/qwen_image_2.1_vae_bf16.safetensors:
+    url: https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/aacf31a6d48e707f352ecba714cee0680da3479b/vae/qwen_image_2.1_vae_bf16.safetensors
+    sha256: bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9
+    size: 675509688
+    role: vae
 
 models:
   # Illustrious publishes no sampler settings; these are the ones its derivatives recommend.
@@ -248,3 +302,55 @@ models:
       scheduler: simple
     gacha:
       cut: 0.25
+
+  # The models that edit pictures, wired and set as ComfyUI's own workflows for them; their
+  # sizes are those their makers give for edits (H3-Image is tuned for 2048x2048 of area,
+  # P-Image-OSS edits best at 4 MP, Qwen-Image 2.1's workflows make 1024x1024).
+  - id: minimax-h3-image
+    family: minimax-h3-image
+    name: MiniMax H3-Image
+    files:
+      - path: diffusion_models/minimax_h3_image_pruned_w4a8.safetensors
+      - path: text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+      - path: vae/minimax_h3_image_vae_fp16.safetensors
+    recommended:
+      width: 2048
+      height: 2048
+      steps: 6
+      cfg: 1.0
+      sampler: euler
+      scheduler: simple
+
+  - id: p-image-oss
+    family: p-h3-image
+    name: P-Image-OSS
+    files:
+      - path: diffusion_models/p-h3-image_w4a8.safetensors
+      - path: text_encoders/p-h3-image_text_encoder_w4a8.safetensors
+      - path: vae/p-h3-image_vae_int8_convrot.safetensors
+    # the 8-step grid of its workflows
+    sigmas: [1.0, 0.984753, 0.967905, 0.951688, 0.925372, 0.881923, 0.810083, 0.528718, 0.0]
+    recommended:
+      width: 2048
+      height: 2048
+      steps: 8
+      cfg: 1.0
+      sampler: euler
+      scheduler: simple
+
+  - id: qwen-image-2.1-turbo
+    family: qwen-image-2.1
+    name: Qwen-Image 2.1 Turbo
+    files:
+      - path: diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors
+      - path: text_encoders/qwen3vl_8b_int8_convrot.safetensors
+      - path: vae/qwen_image_2.1_vae_bf16.safetensors
+    # the 8 steps of the Turbo workflows of ComfyUI
+    sigmas: [1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0.0]
+    recommended:
+      width: 1024
+      height: 1024
+      steps: 8
+      cfg: 1.0
+      sampler: euler
+      scheduler: simple

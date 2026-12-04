@@ -365,7 +365,8 @@ mod tests {
                 sampler: "euler".into(),
                 scheduler: "simple".into(),
             },
-            gacha: Gacha { cut: 0.4 },
+            gacha: Some(Gacha { cut: 0.4 }),
+            inputs: Vec::new(),
         }
     }
 

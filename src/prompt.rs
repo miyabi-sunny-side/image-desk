@@ -245,6 +245,8 @@ pub enum Problem {
     Undecided,
     /// It is made for another family of models.
     OtherFamily,
+    /// The strength written is beyond what a LoRA is drawn at.
+    Strength,
 }
 
 /// An item of a prompt, as the page is told of it.
@@ -333,6 +335,18 @@ pub struct Syntax {
     pub artist_at: bool,
     /// A score tag keeps its underscores (`score_9`); other tags are written with spaces.
     pub score_underscores: bool,
+    /// How the prompt names the pictures it is given, for a family that takes them: a tag of
+    /// a picture written either way is written so.
+    pub pictures: Option<Pictures>,
+}
+
+/// How a prompt names the pictures a model is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pictures {
+    /// `<Picture 1>`, `<Picture 2>`, ...
+    Picture,
+    /// `<image1>`, `<image2>`, ...
+    Image,
 }
 
 /// The rules of `family`. See the README (Prompts) for where each comes from.
@@ -346,6 +360,7 @@ pub fn syntax(family: Family) -> Syntax {
             weights: true,
             artist_at: false,
             score_underscores: true,
+            pictures: None,
         },
         // the card of Anima: lowercase tags with spaces but for the score tags, an artist
         // prefixed with @, and weights that work (ComfyUI scales the output of its LLM adapter
@@ -354,6 +369,7 @@ pub fn syntax(family: Family) -> Syntax {
             weights: true,
             artist_at: true,
             score_underscores: true,
+            pictures: None,
         },
         // Qwen3-VL, whose tokenizer ComfyUI runs with disable_weights (text_encoders/qwen3vl.py):
         // a weight would be sent as text; the model is prompted in natural language
@@ -361,6 +377,7 @@ pub fn syntax(family: Family) -> Syntax {
             weights: false,
             artist_at: false,
             score_underscores: false,
+            pictures: None,
         },
         // Qwen3.5, with disable_weights as well (text_encoders/qwen35.py); its user guide writes
         // tag sequences as Anima does (`@foo bar`)
@@ -368,8 +385,65 @@ pub fn syntax(family: Family) -> Syntax {
             weights: false,
             artist_at: true,
             score_underscores: true,
+            pictures: None,
+        },
+        // Qwen3-VL in the minimax tokenizer, with disable_weights (text_encoders/minimax.py),
+        // which labels the pictures `<Picture n>` as the nodes' descriptions name them
+        Family::MinimaxH3Image | Family::PH3Image => Syntax {
+            weights: false,
+            artist_at: false,
+            score_underscores: false,
+            pictures: Some(Pictures::Picture),
+        },
+        // Qwen3-VL with disable_weights (text_encoders/qwen_image21.py), which names the
+        // pictures `<image1>`, `<image2>`, ... before the prompt
+        Family::QwenImage21 => Syntax {
+            weights: false,
+            artist_at: false,
+            score_underscores: false,
+            pictures: Some(Pictures::Image),
         },
     }
+}
+
+/// `text` with each tag of a picture, `<Picture 2>` or `<image2>` in any case, written as
+/// `form` names it.
+#[must_use]
+pub fn picture_tags(text: &str, form: Pictures) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        rest = &rest[open..];
+        let named = ["picture", "image"].iter().find_map(|word| {
+            let after = rest.get(1..=word.len())?;
+            after
+                .eq_ignore_ascii_case(word)
+                .then(|| &rest[1 + word.len()..])
+        });
+        let tag = named.and_then(|after| {
+            let digits_at = after.len() - after.trim_start_matches(' ').len();
+            let digits = after[digits_at..]
+                .bytes()
+                .take_while(u8::is_ascii_digit)
+                .count();
+            let end = digits_at + digits;
+            (digits > 0 && after[end..].starts_with('>'))
+                .then(|| (&after[digits_at..end], rest.len() - after.len() + end + 1))
+        });
+        if let Some((number, length)) = tag {
+            let _ = match form {
+                Pictures::Picture => write!(out, "<Picture {number}>"),
+                Pictures::Image => write!(out, "<image{number}>"),
+            };
+            rest = &rest[length..];
+        } else {
+            out.push('<');
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// What `items` are sent to a model of `family` as.
@@ -396,6 +470,9 @@ pub fn format(items: &[Item], family: Family) -> String {
         };
         if syntax.weights {
             text = text.replace('(', "\\(").replace(')', "\\)");
+        }
+        if let Some(form) = syntax.pictures {
+            text = picture_tags(&text, form);
         }
         if syntax.weights && (item.weight - 1.0).abs() > 1e-9 {
             let _ = write!(sent, "({text}:{})", short(item.weight));
@@ -542,6 +619,39 @@ mod tests {
             assert!(parse(text).iter().all(|raw| raw.lora.is_none()), "{text:?}");
         }
         assert_eq!(texts("<lora:a"), ["<lora:a"]);
+    }
+
+    #[test]
+    fn an_edit_model_is_sent_its_pictures_as_its_family_names_them() {
+        assert_eq!(
+            format(
+                &sample("put <Picture 2> on <picture1>, (red hair:1.2)"),
+                Family::QwenImage21
+            ),
+            "put <image2> on <image1>, red hair"
+        );
+        assert_eq!(
+            format(&sample("put <image2> on <IMAGE 1>"), Family::PH3Image),
+            "put <Picture 2> on <Picture 1>"
+        );
+        assert_eq!(
+            format(
+                &sample("<Picture 1> at night, wlop"),
+                Family::MinimaxH3Image
+            ),
+            "<Picture 1> at night, wlop"
+        );
+        assert_eq!(
+            format(&sample("<image1> at night"), Family::Krea2),
+            "<image1> at night"
+        );
+        assert_eq!(
+            picture_tags(
+                "<picture> <image x> <image12> <Picture 0",
+                Pictures::Picture
+            ),
+            "<picture> <image x> <Picture 12> <Picture 0"
+        );
     }
 
     #[test]

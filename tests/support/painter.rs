@@ -3,8 +3,9 @@
 //! which has to be a UUID in its canonical form, as ComfyUI 0.47 has it), makes one at a time
 //! in the order they came, and keeps what it made in its history (`GET /history/{id}`) and its
 //! pictures (`GET /view`). A prompt is "made" into a PNG of the size the graph shows, of a
-//! colour of its seed. It answers `GET`/`POST /queue`, `POST /interrupt`, `POST /free` and
-//! `GET /system_stats` as ComfyUI does, and notes what it was asked, in order.
+//! colour of its seed. It takes the pictures uploaded into its input (`POST /upload/image`) and
+//! shows them (`GET /view?type=input`). It answers `GET`/`POST /queue`, `POST /interrupt`,
+//! `POST /free` and `GET /system_stats` as ComfyUI does, and notes what it was asked, in order.
 //!
 //! What a test reads of the graphs it was given is in `painter_graphs.rs`; holding the prompt
 //! being made until it is let through, and having the prompts of a seed fail, in
@@ -13,7 +14,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{Path, Query, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -51,6 +52,8 @@ pub(crate) struct World {
     pub(crate) running: Option<String>,
     pub(crate) history: HashMap<String, Value>,
     pub(crate) pictures: HashMap<String, Vec<u8>>,
+    /// The pictures uploaded into its input, by their folder and name (`image-desk/a.png`).
+    pub(crate) inputs: HashMap<String, Vec<u8>>,
     /// Whether the prompt being made waits to be let through.
     pub(crate) held: bool,
     /// How many prompts may still be made while held.
@@ -89,6 +92,7 @@ impl Painter {
             .route("/free", post(free))
             .route("/system_stats", get(stats))
             .route("/view", get(view))
+            .route("/upload/image", post(upload))
             .with_state(world.clone());
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -114,15 +118,21 @@ fn seed(graph: &Value) -> u64 {
         .expect("a graph of the desk has a seed")
 }
 
-/// The size of the picture `graph` shows: a draft after it was shrunk.
+/// The size of the picture `graph` shows: a draft after it was shrunk; that an edit's
+/// conditioning tells, or a square of its resolution.
 fn size(graph: &Value) -> (u32, u32) {
-    let node = if graph["shrink"].is_object() {
-        &graph["shrink"]
-    } else {
-        &graph["latent"]
+    let node = ["shrink", "latent", "condition"]
+        .into_iter()
+        .map(|id| &graph[id])
+        .find(|node| node["inputs"]["width"].is_u64())
+        .unwrap_or(&graph["condition"]);
+    let side = |name: &str| {
+        let length = node["inputs"][name]
+            .as_u64()
+            .or_else(|| node["inputs"]["resolution"].as_u64())
+            .expect("a side");
+        u32::try_from(length).expect("a side")
     };
-    let side =
-        |name: &str| u32::try_from(node["inputs"][name].as_u64().expect("a side")).expect("a side");
     (side("width"), side("height"))
 }
 
@@ -314,10 +324,67 @@ async fn view(
         return unavailable();
     }
     let name = query.get("filename").cloned().unwrap_or_default();
-    match world.pictures.get(&name) {
-        Some(bytes) if query.get("type").map(String::as_str) == Some("temp") => {
-            ([(header::CONTENT_TYPE, "image/png")], bytes.clone()).into_response()
+    let found = match query.get("type").map(String::as_str) {
+        Some("temp") => world.pictures.get(&name),
+        Some("input") => {
+            let folder = query.get("subfolder").cloned().unwrap_or_default();
+            world.inputs.get(&format!("{folder}/{name}"))
         }
-        _ => StatusCode::NOT_FOUND.into_response(),
+        _ => None,
+    };
+    match found {
+        Some(bytes) => ([(header::CONTENT_TYPE, "image/png")], bytes.clone()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+/// `POST /upload/image`: keeps the file of the form in the folder its `subfolder` names.
+async fn upload(
+    State(world): State<Arc<Mutex<World>>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let boundary = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once("boundary="))
+        .map(|(_, boundary)| format!("--{boundary}"))
+        .expect("a form with its boundary");
+    let mut folder = String::new();
+    let mut file = None;
+    let text = body.to_vec();
+    let mut rest = &text[..];
+    while let Some(at) = find(rest, boundary.as_bytes()) {
+        rest = &rest[at + boundary.len()..];
+        let Some(end) = find(rest, boundary.as_bytes()) else {
+            break;
+        };
+        let part = &rest[..end];
+        let Some(split) = find(part, b"\r\n\r\n") else {
+            continue;
+        };
+        let head = String::from_utf8_lossy(&part[..split]).into_owned();
+        // the content, without the line break before the next boundary
+        let content = &part[split + 4..part.len() - 2];
+        let quoted = |key: &str| {
+            let from = head.find(&format!("{key}=\""))? + key.len() + 2;
+            Some(head[from..from + head[from..].find('"')?].to_owned())
+        };
+        match (quoted("name").as_deref(), quoted("filename")) {
+            (Some("subfolder"), _) => folder = String::from_utf8_lossy(content).into_owned(),
+            (Some("image"), Some(name)) => file = Some((name, content.to_vec())),
+            _ => {}
+        }
+    }
+    let (name, bytes) = file.expect("a form with an image");
+    let mut world = world.lock().expect("the world of the stand-in");
+    world.inputs.insert(format!("{folder}/{name}"), bytes);
+    Json(json!({"name": name, "subfolder": folder, "type": "input"})).into_response()
+}
+
+/// Where `needle` first is in `haystack`.
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }

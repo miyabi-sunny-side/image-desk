@@ -1,0 +1,371 @@
+//! The shelf of finished pictures of the binary, and the edits made from it by a stand-in for
+//! ComfyUI: pictures brought and refused, the pictures of an edit uploaded once into a folder
+//! of its own and loaded by its graph, and a finished picture of a gacha edited by one model
+//! and the result by another.
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use listing::Listed;
+use painter::Painter;
+use server::Server;
+
+#[path = "support/listing.rs"]
+mod listing;
+#[path = "support/painter.rs"]
+mod painter;
+#[path = "support/painter_graphs.rs"]
+mod painter_graphs;
+#[path = "support/server.rs"]
+mod server;
+
+const SUM: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// A model that draws gachas, and one of each family that edits pictures.
+fn catalog() -> String {
+    let file = |role: &str| {
+        format!("{{url: https://example.com/f, sha256: {SUM}, size: 1, role: {role}}}")
+    };
+    format!(
+        "\
+files:
+  diffusion_models/anima-one.safetensors: {model}
+  diffusion_models/edit-one.safetensors: {model}
+  text_encoders/te.safetensors: {te}
+  vae/vae.safetensors: {vae}
+models:
+  - id: anima-one
+    family: anima
+    name: Anima One
+    files: [{{path: diffusion_models/anima-one.safetensors}}, {{path: text_encoders/te.safetensors}}, {{path: vae/vae.safetensors}}]
+    recommended: {{width: 512, height: 768, steps: 8, cfg: 1, sampler: euler, scheduler: simple}}
+    gacha: {{cut: 0.5}}
+  - id: editor-p
+    family: p-h3-image
+    name: Editor P
+    files: [{{path: diffusion_models/edit-one.safetensors}}, {{path: text_encoders/te.safetensors}}, {{path: vae/vae.safetensors}}]
+    sigmas: [1.0, 0.5, 0.0]
+    recommended: {{width: 1024, height: 1024, steps: 2, cfg: 1, sampler: euler, scheduler: simple}}
+  - id: editor-qwen
+    family: qwen-image-2.1
+    name: Editor Qwen
+    files: [{{path: diffusion_models/edit-one.safetensors}}, {{path: text_encoders/te.safetensors}}, {{path: vae/vae.safetensors}}]
+    recommended: {{width: 1024, height: 1024, steps: 4, cfg: 1, sampler: euler, scheduler: simple}}
+",
+        model = file("model"),
+        te = file("text_encoder"),
+        vae = file("vae"),
+    )
+}
+
+const LISTS: &[Listed] = &[
+    (
+        "UNETLoader",
+        "unet_name",
+        &["anima-one.safetensors", "edit-one.safetensors"],
+    ),
+    ("CLIPLoader", "clip_name", &["te.safetensors"]),
+    ("VAELoader", "vae_name", &["vae.safetensors"]),
+];
+
+/// A PNG of `width` by `height` of one colour.
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("a header");
+    let pixels: Vec<u8> = (0..width * height).flat_map(|_| [40, 90, 160]).collect();
+    writer.write_image_data(&pixels).expect("the pixels");
+    writer.finish().expect("a whole PNG");
+    out
+}
+
+/// The binary, at home in a directory of its own, drawing with the stand-in.
+struct Rig {
+    _home: tempfile::TempDir,
+    painter: Painter,
+    server: Server,
+    http: reqwest::Client,
+}
+
+impl Rig {
+    async fn start() -> Self {
+        let painter = Painter::start(LISTS, false).await;
+        let home = tempfile::tempdir().expect("a home for the binary");
+        std::fs::write(home.path().join("catalog.yaml"), catalog()).expect("the catalog");
+        let settings = home.path().join("config.yaml");
+        std::fs::write(
+            &settings,
+            format!(
+                "comfyui: {}\ncatalogs: [catalog.yaml]\nmanage_models: false\n",
+                painter.address
+            ),
+        )
+        .expect("the settings");
+        let server = Server::start(home.path(), |command| {
+            command.arg("--config").arg(&settings);
+        });
+        Self {
+            _home: home,
+            painter,
+            server,
+            http: reqwest::Client::new(),
+        }
+    }
+
+    async fn answer(&self, request: reqwest::RequestBuilder) -> (u16, Value) {
+        let answer = request.send().await.expect("the binary answers");
+        let status = answer.status().as_u16();
+        let text = answer.text().await.expect("a body");
+        let body = if text.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&text).unwrap_or_else(|_| panic!("JSON: {text}"))
+        };
+        (status, body)
+    }
+
+    async fn get(&self, path: &str) -> (u16, Value) {
+        self.answer(self.http.get(self.server.url(path))).await
+    }
+
+    async fn post(&self, path: &str, body: &Value) -> (u16, Value) {
+        self.answer(self.http.post(self.server.url(path)).json(body))
+            .await
+    }
+
+    async fn bytes(&self, url: &str) -> (u16, Vec<u8>) {
+        let answer = self.http.get(url).send().await.expect("an answer");
+        let status = answer.status().as_u16();
+        (status, answer.bytes().await.expect("a body").to_vec())
+    }
+
+    /// Brings `bytes` as `name`.
+    async fn import(&self, name: &str, bytes: Vec<u8>) -> (u16, Value) {
+        let url = self.server.url(&format!("/api/imports?name={name}"));
+        self.answer(self.http.post(url).body(bytes)).await
+    }
+
+    /// What `path` answers once `holds` of it, waiting at most ten seconds.
+    async fn until(&self, path: &str, what: &str, holds: impl Fn(&Value) -> bool) -> Value {
+        let mut last = Value::Null;
+        for _ in 0..500 {
+            let (status, body) = self.get(path).await;
+            if status == 200 && holds(&body) {
+                return body;
+            }
+            last = body;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("{path} never came to: {what}; it was {last}");
+    }
+
+    /// The finished picture of the one candidate of a gacha of `anima-one`.
+    async fn finished_gacha(&self) -> Value {
+        let asked =
+            json!({"model": "anima-one", "positive": "a lighthouse", "count": 1, "seed": 3});
+        let (status, gacha) = self.post("/api/gachas", &asked).await;
+        assert_eq!(status, 201, "{gacha}");
+        let candidate = gacha["candidates"][0]["id"].clone();
+        self.until(&format!("/api/gachas/{}", gacha["id"]), "drawn", |gacha| {
+            gacha["candidates"][0]["state"] == "done"
+        })
+        .await;
+        let (status, finished) = self
+            .post("/api/finals", &json!({"candidate": candidate}))
+            .await;
+        assert_eq!(status, 201, "{finished}");
+        self.until(
+            &format!("/api/finals/{}", finished["id"]),
+            "drawn",
+            |picture| picture["state"] == "done",
+        )
+        .await
+    }
+
+    /// Edit `id` once all its pictures are made.
+    async fn made(&self, id: &Value) -> Value {
+        self.until(&format!("/api/edits/{id}"), "made", |edit| {
+            edit["finals"]
+                .as_array()
+                .is_some_and(|all| all.iter().all(|made| made["state"] == "done"))
+        })
+        .await
+    }
+
+    /// The name `LoadImage` loads finished picture `id` by, once uploaded.
+    async fn upload_name(&self, id: &Value) -> String {
+        let (status, png) = self
+            .bytes(&self.server.url(&format!("/api/finals/{id}/picture")))
+            .await;
+        assert_eq!(status, 200, "finished picture {id}");
+        format!("image-desk/{:x}.png", Sha256::digest(&png))
+    }
+}
+
+/// The names `graph` loads its pictures by, in their order.
+fn loaded(graph: &Value) -> Vec<String> {
+    (1..)
+        .map_while(|n| graph[format!("picture-{n}")]["inputs"]["image"].as_str())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_brought_is_kept_on_the_shelf_and_one_that_is_no_picture_is_refused() {
+    let rig = Rig::start().await;
+    let given = png(48, 32);
+    let (status, brought) = rig.import("sea%20view.png", given.clone()).await;
+    assert_eq!(status, 201, "{brought}");
+    assert_eq!(
+        (
+            &brought["kind"],
+            &brought["name"],
+            &brought["width"],
+            &brought["height"],
+            &brought["state"],
+            &brought["recipe"]
+        ),
+        (
+            &json!("import"),
+            &json!("sea view.png"),
+            &json!(48),
+            &json!(32),
+            &json!("done"),
+            &Value::Null
+        )
+    );
+    let id = &brought["id"];
+    let (status, whole) = rig
+        .bytes(&rig.server.url(&format!("/api/finals/{id}/picture")))
+        .await;
+    assert_eq!((status, whole), (200, given));
+    let (status, _) = rig
+        .bytes(&rig.server.url(&format!("/api/finals/{id}/small")))
+        .await;
+    assert_eq!(status, 200);
+    let (_, listed) = rig.get("/api/finals?kind=import").await;
+    assert_eq!(listed["finals"][0]["id"], *id);
+    let (_, listed) = rig.get("/api/finals?kind=edit").await;
+    assert_eq!(listed["finals"], json!([]));
+
+    let (status, refused) = rig.import("x.gif", b"GIF89a not a picture".to_vec()).await;
+    assert_eq!(status, 400);
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("PNG, JPEG or WebP"),
+        "{refused}"
+    );
+    let (status, _) = rig.import("broken.png", png(48, 32)[..60].to_vec()).await;
+    assert_eq!(status, 400);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finished_picture_is_edited_by_one_model_and_what_it_made_by_another() {
+    let rig = Rig::start().await;
+    let finished = rig.finished_gacha().await;
+    let (_, brought) = rig.import("brought.png", png(64, 64)).await;
+    let inputs = json!([finished["id"], brought["id"]]);
+    let asked = json!({"model": "editor-p", "inputs": inputs, "count": 2, "seed": 9,
+                       "prompt": "make <image1> a night scene, (sky:1.2)"});
+    let (status, edit) = rig.post("/api/edits", &asked).await;
+    assert_eq!(status, 201, "{edit}");
+    assert_eq!(edit["recipe"]["inputs"], inputs);
+    assert_eq!(
+        edit["recipe"]["sent"]["positive"],
+        "make <Picture 1> a night scene, sky"
+    );
+    assert_eq!(
+        (
+            &edit["recipe"]["settings"]["width"],
+            &edit["recipe"]["settings"]["height"]
+        ),
+        (&json!(512), &json!(768)),
+        "the size of the first picture"
+    );
+    let edit = rig.made(&edit["id"]).await;
+    let made: Vec<(Value, Value)> = edit["finals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|made| (made["kind"].clone(), made["seed"].clone()))
+        .collect();
+    assert_eq!(
+        made,
+        [(json!("edit"), json!(9)), (json!("edit"), json!(10))]
+    );
+
+    let names = [
+        rig.upload_name(&finished["id"]).await,
+        rig.upload_name(&brought["id"]).await,
+    ];
+    let prompts = rig.painter.prompts();
+    for prompt in &prompts[prompts.len() - 2..] {
+        let graph = rig.painter.graph(prompt);
+        assert_eq!(loaded(&graph), names);
+        assert_eq!(graph["condition"]["class_type"], "PH3ImageConditioning");
+    }
+    for name in &names {
+        let (folder, file) = name.split_once('/').unwrap();
+        let url = format!(
+            "{}/view?type=input&subfolder={folder}&filename={file}",
+            rig.painter.address
+        );
+        assert_eq!(rig.bytes(&url).await.0, 200, "{name} is uploaded");
+    }
+
+    // what it made goes on to another model
+    let result = edit["finals"][0]["id"].clone();
+    let asked =
+        json!({"model": "editor-qwen", "inputs": [result], "count": 1, "prompt": "add snow"});
+    let (status, next) = rig.post("/api/edits", &asked).await;
+    assert_eq!(status, 201, "{next}");
+    let next = rig.made(&next["id"]).await;
+    let graph = rig.painter.graph(rig.painter.prompts().last().unwrap());
+    assert_eq!(graph["condition"]["class_type"], "TextEncodeQwenImage21");
+    assert_eq!(loaded(&graph), [rig.upload_name(&result).await]);
+    let (_, listed) = rig.get("/api/finals?kind=edit").await;
+    assert_eq!(listed["finals"].as_array().unwrap().len(), 3);
+    assert_eq!(listed["finals"][0]["id"], next["finals"][0]["id"]);
+
+    // the picture it was made from may go once it is made, and is still named by it
+    let path = format!("/api/finals/{}", finished["id"]);
+    let status = rig.answer(rig.http.delete(rig.server.url(&path))).await.0;
+    assert_eq!(status, 204);
+    let (_, kept) = rig.get(&format!("/api/edits/{}", edit["id"])).await;
+    assert_eq!(kept["recipe"]["inputs"], inputs);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_is_refused_for_a_model_or_pictures_it_cannot_take() {
+    let rig = Rig::start().await;
+    let (_, brought) = rig.import("brought.png", png(64, 64)).await;
+    let id = brought["id"].clone();
+    let refused = |model: &str, inputs: Value| {
+        let asked = json!({"model": model, "inputs": inputs, "count": 1, "prompt": "add snow"});
+        let rig = &rig;
+        async move { rig.post("/api/edits", &asked).await }
+    };
+    let (status, told) = refused("anima-one", json!([id])).await;
+    assert_eq!(status, 400, "{told}");
+    assert!(told["error"].as_str().unwrap().contains("gacha"), "{told}");
+    let nine: Vec<Value> = (0..9).map(|_| id.clone()).collect();
+    let (status, told) = refused("editor-p", json!(nine)).await;
+    assert_eq!(status, 400, "{told}");
+    assert!(
+        told["error"].as_str().unwrap().contains("at most"),
+        "{told}"
+    );
+    let (status, told) = refused("editor-p", json!([987_654])).await;
+    assert_eq!(status, 404, "{told}");
+    let asked = json!({"model": "editor-p", "positive": "a lighthouse", "count": 1});
+    let (status, told) = rig.post("/api/gachas", &asked).await;
+    assert_eq!(status, 400, "{told}");
+    assert!(told["error"].as_str().unwrap().contains("edits"), "{told}");
+    // from words alone, at the size recommended
+    let (status, made) = refused("editor-qwen", json!([])).await;
+    assert_eq!(status, 201, "{made}");
+    assert_eq!(made["recipe"]["settings"]["width"], 1024);
+}

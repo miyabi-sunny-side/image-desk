@@ -584,6 +584,40 @@ impl ComfyUi {
     }
 
     /// Posts `body` to `path`.
+    /// Uploads `png` into the folder `folder` of the input of `ComfyUI`, named `name`, in place
+    /// of a file of that name, and answers with the name `LoadImage` loads it by.
+    ///
+    /// # Errors
+    ///
+    /// Tells why `ComfyUI` did not take it.
+    pub async fn upload(&self, folder: &str, name: &str, png: &[u8]) -> Result<String, String> {
+        let url = format!("{}/upload/image", self.base);
+        let boundary = format!("image-desk-{}", crate::jobs::now());
+        let fields = [
+            ("type", "input"),
+            ("subfolder", folder),
+            ("overwrite", "true"),
+        ];
+        let body = form(&boundary, &fields, ("image", name, "image/png", png));
+        let answer: Value = self
+            .http
+            .post(&url)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(body)
+            .timeout(QUICK)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|error| format!("{url}: {}", crate::whole(&error)))?
+            .json()
+            .await
+            .map_err(|error| format!("{url}: {}", crate::whole(&error)))?;
+        uploaded_name(&answer).map_err(|error| format!("{url}: {error}"))
+    }
+
     async fn post(&self, path: &str, body: &Value) -> Result<(), String> {
         let url = format!("{}{path}", self.base);
         self.http
@@ -596,6 +630,43 @@ impl ComfyUi {
             .map_err(|error| format!("{url}: {}", crate::whole(&error)))?;
         Ok(())
     }
+}
+
+/// A form of `fields` and `file` (its field, file name, type and bytes) as
+/// `multipart/form-data` writes it between `boundary`s.
+fn form(boundary: &str, fields: &[(&str, &str)], file: (&str, &str, &str, &[u8])) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    let (field, name, kind, bytes) = file;
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\n\
+             Content-Type: {kind}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
+/// The name `LoadImage` loads an upload by, as `ComfyUI` answered it: its folder and its
+/// name.
+fn uploaded_name(answer: &Value) -> Result<String, String> {
+    let name = answer["name"]
+        .as_str()
+        .ok_or_else(|| format!("the upload was not taken: {answer}"))?;
+    Ok(match answer["subfolder"].as_str() {
+        Some(folder) if !folder.is_empty() => format!("{folder}/{name}"),
+        _ => name.to_owned(),
+    })
 }
 
 /// The model files `ComfyUI` has, by the lists of its loaders.
@@ -665,6 +736,38 @@ mod tests {
         node: "LoraLoaderModelOnly",
         input: "lora_name",
     };
+
+    #[test]
+    fn a_picture_is_uploaded_as_a_form_of_its_fields_and_its_file() {
+        let body = form(
+            "XyZ",
+            &[("type", "input"), ("subfolder", "image-desk")],
+            ("image", "ab12.png", "image/png", b"\x89PNG..."),
+        );
+        let expected = b"--XyZ\r\nContent-Disposition: form-data; name=\"type\"\r\n\r\ninput\r\n\
+--XyZ\r\nContent-Disposition: form-data; name=\"subfolder\"\r\n\r\nimage-desk\r\n\
+--XyZ\r\nContent-Disposition: form-data; name=\"image\"; filename=\"ab12.png\"\r\n\
+Content-Type: image/png\r\n\r\n\x89PNG...\r\n--XyZ--\r\n";
+        assert_eq!(
+            String::from_utf8_lossy(&body),
+            String::from_utf8_lossy(expected)
+        );
+        assert_eq!(body, expected);
+    }
+
+    #[test]
+    fn an_upload_is_loaded_by_its_folder_and_name_as_comfyui_answered_them() {
+        let loaded = |answer: Value| uploaded_name(&answer);
+        assert_eq!(
+            loaded(json!({"name": "ab12.png", "subfolder": "image-desk", "type": "input"})),
+            Ok("image-desk/ab12.png".to_owned())
+        );
+        assert_eq!(
+            loaded(json!({"name": "ab12.png", "subfolder": ""})),
+            Ok("ab12.png".to_owned())
+        );
+        assert!(loaded(json!({"error": "x"})).is_err());
+    }
 
     #[test]
     fn each_folder_is_listed_by_its_loader_under_the_path_inside_it() {

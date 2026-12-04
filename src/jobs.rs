@@ -6,7 +6,6 @@
 //! directory: every job drawn has a small WebP (`12.webp`), and a finished one its whole PNG
 //! (`13.png`) as well. The database keeps no path, so that the state directory can be moved,
 //! and the same on every system.
-use image_desk_catalog::Family;
 use rusqlite::Connection;
 use serde::Serialize;
 use std::{
@@ -646,8 +645,8 @@ impl Jobs {
     /// # Errors
     ///
     /// [`Refused`] when the database failed.
-    pub fn last_family(&self) -> Result<Option<Family>, Refused> {
-        store::last_family(&self.db())
+    pub fn last_holds(&self) -> Result<Option<crate::orders::Holds>, Refused> {
+        store::last_holds(&self.db())
     }
 
     /// Waits until there may be something to do: a job was added or cancelled.

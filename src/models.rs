@@ -1,6 +1,6 @@
-//! The answer to `GET /api/models`: the models of the catalogs, each told whether ComfyUI has
-//! the files it cannot be drawn without.
-use image_desk_catalog::{Catalog, Family, Gacha, Settings};
+//! The answer to `GET /api/models`: the models and the tools of the catalogs, each told whether
+//! ComfyUI has the files (and a tool the nodes) it cannot do without.
+use image_desk_catalog::{Catalog, Family, Gacha, Operation, Settings, ToolKind};
 use serde::Serialize;
 
 use crate::comfyui::Installed;
@@ -14,6 +14,23 @@ pub struct Answer<'a> {
     pub inpaint: bool,
     /// Every model of the catalogs, in their order, those that cannot be drawn with included.
     pub models: Vec<Listed<'a>>,
+    /// Every tool of the catalogs, in their order, those that cannot be run included.
+    pub tools: Vec<ListedTool<'a>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ListedTool<'a> {
+    pub id: &'a str,
+    pub kind: ToolKind,
+    /// What it does with a picture: `upscale` or `cutout`.
+    pub does: Operation,
+    pub name: &'a str,
+    /// Whether it can be run: ComfyUI has its files and its nodes.
+    pub available: bool,
+    /// Its files that ComfyUI does not have, by their paths in `models/`.
+    pub missing: Vec<&'a str>,
+    /// Whether ComfyUI has the nodes it is run by.
+    pub nodes: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -32,12 +49,15 @@ pub struct Listed<'a> {
     pub pictures: usize,
 }
 
-/// The models of `catalog`, with what `installed` says ComfyUI has, or why it could not say.
+/// The models and the tools of `catalog`, with what `installed` says ComfyUI has, or why it
+/// could not say, and whether it has the nodes of an inpaint and those of each kind of tool
+/// (`nodes`).
 #[must_use]
 pub fn answer<'a>(
     catalog: &'a Catalog,
     installed: &'a Result<Installed, String>,
     inpaint: bool,
+    nodes: &dyn Fn(ToolKind) -> bool,
 ) -> Answer<'a> {
     let has = |path: &str| {
         installed
@@ -64,6 +84,23 @@ pub fn answer<'a>(
                 }
             })
             .collect(),
+        tools: catalog
+            .tools
+            .iter()
+            .map(|tool| {
+                let missing = tool.missing(has);
+                let nodes = installed.is_ok() && nodes(tool.kind);
+                ListedTool {
+                    id: &tool.id,
+                    kind: tool.kind,
+                    does: tool.kind.operation(),
+                    name: &tool.name,
+                    available: missing.is_empty() && nodes,
+                    missing,
+                    nodes,
+                }
+            })
+            .collect(),
     }
 }
 
@@ -84,6 +121,17 @@ files:
   text_encoders/te.safetensors: {{url: https://example.com/te, sha256: {SUM}, size: 1, role: text_encoder}}
   vae/vae.safetensors: {{url: https://example.com/vae, sha256: {SUM}, size: 1, role: vae}}
   loras/style.safetensors: {{url: https://example.com/style, sha256: {SUM}, size: 1, role: lora}}
+  diffusion_models/sr.safetensors: {{url: https://example.com/sr, sha256: {SUM}, size: 1, role: model}}
+  ben3/ben3.pth: {{url: https://example.com/ben3, sha256: {SUM}, size: 1, role: model}}
+tools:
+  - id: sr
+    kind: kandinsky-imagesr
+    name: SR
+    files: [{{path: diffusion_models/sr.safetensors}}, {{path: vae/vae.safetensors}}]
+  - id: ben3
+    kind: ben3
+    name: BEN3
+    files: [{{path: ben3/ben3.pth}}]
 models:
   - id: one
     family: anima
@@ -115,6 +163,7 @@ models:
         let mut installed = Installed::default();
         for (node, input, name) in [
             ("UNETLoader", "unet_name", "one.safetensors"),
+            ("UNETLoader", "unet_name", "sr.safetensors"),
             ("CLIPLoader", "clip_name", "te.safetensors"),
             ("VAELoader", "vae_name", "vae.safetensors"),
         ] {
@@ -127,7 +176,7 @@ models:
     fn a_model_whose_files_comfyui_has_can_be_drawn_with_and_the_others_say_what_they_lack() {
         let catalog = catalog();
         let installed = Ok(installed());
-        let answer = serde_json::to_value(answer(&catalog, &installed, true)).unwrap();
+        let answer = serde_json::to_value(answer(&catalog, &installed, true, &|_| true)).unwrap();
         assert_eq!(
             answer,
             json!({
@@ -155,21 +204,53 @@ models:
                         "pictures": 0,
                     },
                 ],
+                "tools": [
+                    {
+                        "id": "sr",
+                        "kind": "kandinsky-imagesr",
+                        "does": "upscale",
+                        "name": "SR",
+                        "available": true,
+                        "missing": [],
+                        "nodes": true,
+                    },
+                    {
+                        "id": "ben3",
+                        "kind": "ben3",
+                        "does": "cutout",
+                        "name": "BEN3",
+                        "available": false,
+                        "missing": ["ben3/ben3.pth"],
+                        "nodes": true,
+                    },
+                ],
             })
         );
+    }
+
+    #[test]
+    fn a_tool_whose_nodes_comfyui_lacks_cannot_be_run_and_says_so() {
+        let catalog = catalog();
+        let installed = Ok(installed());
+        let has = |kind: ToolKind| kind != ToolKind::KandinskyImageSr;
+        let answer = answer(&catalog, &installed, true, &has);
+        let sr = &answer.tools[0];
+        assert_eq!((sr.id, sr.nodes, sr.available), ("sr", false, false));
+        assert!(sr.missing.is_empty(), "its files are there");
     }
 
     #[test]
     fn when_comfyui_cannot_tell_its_files_every_model_is_listed_and_none_can_be_drawn_with() {
         let catalog = catalog();
         let failed = Err("http://127.0.0.1:8188/object_info/UNETLoader: refused".to_owned());
-        let answer = answer(&catalog, &failed, false);
+        let answer = answer(&catalog, &failed, false, &|_| false);
         assert_eq!(
             answer.comfyui_error,
             Some("http://127.0.0.1:8188/object_info/UNETLoader: refused")
         );
         assert_eq!(answer.models.len(), 2);
         assert!(answer.models.iter().all(|model| !model.available));
+        assert!(answer.tools.iter().all(|tool| !tool.available));
         assert_eq!(
             answer.models[0].missing,
             [

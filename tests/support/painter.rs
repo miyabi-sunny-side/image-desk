@@ -3,7 +3,8 @@
 //! which has to be a UUID in its canonical form, as ComfyUI 0.47 has it), makes one at a time
 //! in the order they came, and keeps what it made in its history (`GET /history/{id}`) and its
 //! pictures (`GET /view`). A prompt is "made" into a PNG of the size the graph shows, of a
-//! colour of its seed. It takes the pictures uploaded into its input (`POST /upload/image`) and
+//! colour of its seed; that of a tool into one of the picture it loads, twice as large for an
+//! upscale, and its right half transparent for a cutout. It takes the pictures uploaded into its input (`POST /upload/image`) and
 //! shows them (`GET /view?type=input`). It answers `GET`/`POST /queue`, `POST /interrupt`,
 //! `POST /free` and `GET /system_stats` as ComfyUI does, and notes what it was asked, in order.
 //!
@@ -111,11 +112,28 @@ impl Painter {
     }
 }
 
-/// The seed of `graph`.
+/// The seed of `graph`: 0 for that of a tool, which has none.
 fn seed(graph: &Value) -> u64 {
+    if graph.get("load").is_some() {
+        return 0;
+    }
     graph["noise"]["inputs"]["noise_seed"]
         .as_u64()
         .expect("a graph of the desk has a seed")
+}
+
+/// What the graph of a tool makes of the picture it loads, among the `inputs`: its size (twice
+/// for an upscale), and whether it is cut out.
+fn tooled(graph: &Value, inputs: &HashMap<String, Vec<u8>>) -> Option<((u32, u32), bool)> {
+    let name = graph.get("load")?["inputs"]["image"].as_str()?;
+    let png = inputs.get(name)?;
+    let side = |at: usize| Some(u32::from_be_bytes(png.get(at..at + 4)?.try_into().ok()?));
+    let (width, height) = (side(16)?, side(20)?);
+    if graph.get("upscale").is_some() {
+        Some(((2 * width, 2 * height), false))
+    } else {
+        graph.get("cutout").map(|_| ((width, height), true))
+    }
 }
 
 /// The size of the picture `graph` shows: a draft after it was shrunk; that an edit's
@@ -146,18 +164,32 @@ fn stitched(graph: &Value, inputs: &HashMap<String, Vec<u8>>) -> Option<(u32, u3
     Some((side(16)?, side(20)?))
 }
 
-/// A PNG of `width` by `height` in a colour of `seed`.
-fn png(width: u32, height: u32, seed: u64) -> Vec<u8> {
+/// A PNG of `width` by `height` in a colour of `seed`; of RGBA, its right half transparent, when
+/// `cut`.
+fn png(width: u32, height: u32, seed: u64, cut: bool) -> Vec<u8> {
     let bytes = seed.to_le_bytes();
     let colour = [
         bytes[0],
         bytes[1].wrapping_add(80),
         bytes[2].wrapping_add(160),
     ];
-    let data: Vec<u8> = (0..width * height).flat_map(|_| colour).collect();
+    let data: Vec<u8> = if cut {
+        (0..width * height)
+            .flat_map(|at| {
+                let alpha = if at % width < width / 2 { 255 } else { 0 };
+                [colour[0], colour[1], colour[2], alpha]
+            })
+            .collect()
+    } else {
+        (0..width * height).flat_map(|_| colour).collect()
+    };
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, width, height);
-    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_color(if cut {
+        png::ColorType::Rgba
+    } else {
+        png::ColorType::Rgb
+    });
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().expect("a PNG header");
     writer.write_image_data(&data).expect("the PNG data");
@@ -194,11 +226,16 @@ async fn make(world: Arc<Mutex<World>>) {
                 ["execution_error", {"node_type": "SamplerCustomAdvanced", "exception_message": "CUDA out of memory"}],
             ]}, "outputs": {}})
         } else {
-            let (width, height) = stitched(&graph, &world.inputs).unwrap_or_else(|| size(&graph));
+            let ((width, height), cut) = tooled(&graph, &world.inputs).unwrap_or_else(|| {
+                (
+                    stitched(&graph, &world.inputs).unwrap_or_else(|| size(&graph)),
+                    false,
+                )
+            });
             let name = format!("ComfyUI_temp_{}_.png", world.pictures.len() + 1);
             world
                 .pictures
-                .insert(name.clone(), png(width, height, seed));
+                .insert(name.clone(), png(width, height, seed, cut));
             json!({"status": {"status_str": "success", "completed": true, "messages": []},
                 "outputs": {"picture": {"images": [{"filename": name, "subfolder": "", "type": "temp"}]}}})
         };

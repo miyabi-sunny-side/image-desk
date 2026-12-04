@@ -1,7 +1,7 @@
 //! What a gacha is asked for with, and what it is drawn from: the model, the prompts and the
 //! settings the catalog recommended when it was asked for, which its finished pictures are
 //! drawn with as well, whatever the catalog says by then.
-use image_desk_catalog::{Catalog, Family, Gacha, Model, Settings};
+use image_desk_catalog::{Catalog, Family, Gacha, Model, Operation, Settings, Tool};
 use serde::{Deserialize, Serialize};
 
 /// The largest seed: the largest whole number a page's JavaScript holds exactly.
@@ -74,6 +74,18 @@ pub struct InpaintAsked {
     pub count: u32,
     #[serde(default)]
     pub seed: Option<u64>,
+}
+
+/// The work of a tool as it is asked for: a tool that does it (an upscale, a cutout) makes one
+/// finished picture of the finished picture `picture`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolAsked {
+    pub picture: i64,
+    /// The id of a tool of the catalogs: the first that does the work, of those whose files
+    /// ComfyUI has, when it is not told.
+    #[serde(default)]
+    pub tool: Option<String>,
 }
 
 /// How strongly an inpaint draws again when it is not told: enough to change a face, not so
@@ -162,11 +174,13 @@ pub fn size(
 }
 
 /// What the pictures of a gacha and the finished pictures of its candidates are drawn from,
-/// or the finished pictures of an edit.
+/// or the finished pictures of an edit, or the picture a tool made of one.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Recipe {
+    /// The id of the model, or of the tool.
     pub model: String,
-    pub family: Family,
+    /// The family of the model: a tool has none.
+    pub family: Option<Family>,
     /// The prompts as they were written.
     pub positive: String,
     pub negative: String,
@@ -183,9 +197,28 @@ pub struct Recipe {
     /// How strongly an inpaint draws again what its mask paints: an inpaint has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strength: Option<f64>,
+    /// What a tool did to its one input: the work of a tool has it, and no prompts, no LoRAs
+    /// and none of the settings but its size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<Operation>,
+}
+
+/// What a job has `ComfyUI` hold: the models of a family, or a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holds {
+    Family(Family),
+    Tool(Operation),
 }
 
 impl Recipe {
+    /// What its job has `ComfyUI` hold.
+    #[must_use]
+    pub fn holds(&self) -> Option<Holds> {
+        self.tool
+            .map(Holds::Tool)
+            .or_else(|| self.family.map(Holds::Family))
+    }
+
     /// The files in `models/` a gacha of `model` is drawn with: those of the model, then those
     /// of its LoRAs.
     pub fn files<'a>(&'a self, model: &'a Model) -> impl Iterator<Item = &'a str> {
@@ -285,7 +318,7 @@ pub fn gacha(
     let (sent, loras) = rendered(&asked.positive, &asked.negative, model.family, render)?;
     let recipe = Recipe {
         model: model.id.clone(),
-        family: model.family,
+        family: Some(model.family),
         positive: asked.positive,
         negative: asked.negative,
         sent,
@@ -294,6 +327,7 @@ pub fn gacha(
         gacha: Some(cut),
         inputs: Vec::new(),
         strength: None,
+        tool: None,
     };
     Ok((recipe, seeds))
 }
@@ -341,7 +375,7 @@ pub fn inpaint(
     let (sent, loras) = rendered(&asked.positive, &asked.negative, model.family, render)?;
     let recipe = Recipe {
         model: model.id.clone(),
-        family: model.family,
+        family: Some(model.family),
         positive: asked.positive,
         negative: asked.negative,
         sent,
@@ -354,6 +388,7 @@ pub fn inpaint(
         gacha: None,
         inputs: vec![asked.picture],
         strength: Some(strength),
+        tool: None,
     };
     Ok((recipe, seeds))
 }
@@ -470,7 +505,7 @@ pub fn edit(
         .map_err(|error| error.replacen("positive:", "prompt:", 1))?;
     let recipe = Recipe {
         model: model.id.clone(),
-        family,
+        family: Some(family),
         positive: asked.prompt,
         negative: String::new(),
         sent,
@@ -483,8 +518,103 @@ pub fn edit(
         gacha: None,
         inputs: asked.inputs,
         strength: None,
+        tool: None,
     };
     Ok((recipe, seeds))
+}
+
+/// The word an operation is told by.
+#[must_use]
+pub fn operation_word(operation: Operation) -> &'static str {
+    match operation {
+        Operation::Upscale => "upscale",
+        Operation::Cutout => "cutout",
+    }
+}
+
+/// How much larger each side of its picture a tool that does `operation` makes it.
+#[must_use]
+pub const fn scale(operation: Operation) -> u32 {
+    match operation {
+        Operation::Upscale => 2,
+        Operation::Cutout => 1,
+    }
+}
+
+/// The recipe of the work `asked` of a tool that does `operation`, of a picture of `size`, by
+/// `catalog`: of the tool asked for, or of the first that does it whose files `has` says
+/// `ComfyUI` has (the first of all when none). Its picture is to be one the shelf holds.
+///
+/// # Errors
+///
+/// Tells what of `asked` cannot be done.
+pub fn work(
+    catalog: &Catalog,
+    operation: Operation,
+    asked: &ToolAsked,
+    size: (u32, u32),
+    has: impl Fn(&str) -> bool,
+) -> Result<Recipe, String> {
+    let word = operation_word(operation);
+    let tool: &Tool = if let Some(id) = &asked.tool {
+        let tool = catalog
+            .tool(id)
+            .ok_or_else(|| format!("tool: there is no tool `{id}` in the catalogs"))?;
+        if tool.kind.operation() != operation {
+            return Err(format!(
+                "tool: `{id}` does the {}, not the {word}",
+                operation_word(tool.kind.operation())
+            ));
+        }
+        tool
+    } else {
+        let mut doing = catalog
+            .tools
+            .iter()
+            .filter(|tool| tool.kind.operation() == operation);
+        let first = doing.clone().next().ok_or_else(|| {
+            format!("tool: there is no tool in the catalogs that does the {word}")
+        })?;
+        doing
+            .find(|tool| tool.missing(&has).is_empty())
+            .unwrap_or(first)
+    };
+    let by = scale(operation);
+    let made = (size.0.saturating_mul(by), size.1.saturating_mul(by));
+    let (most_side, most_pixels) = (crate::picture::MOST_SIDE, crate::picture::MOST_PIXELS);
+    if made.0 > most_side
+        || made.1 > most_side
+        || u64::from(made.0) * u64::from(made.1) > most_pixels
+    {
+        return Err(format!(
+            "picture: it is {}x{}, which the {word} makes {}x{}, larger than a picture of the \
+             shelf: {most_side} a side and {most_pixels} pixels at most",
+            size.0, size.1, made.0, made.1
+        ));
+    }
+    Ok(Recipe {
+        model: tool.id.clone(),
+        family: None,
+        positive: String::new(),
+        negative: String::new(),
+        sent: Prompts {
+            positive: String::new(),
+            negative: String::new(),
+        },
+        loras: Vec::new(),
+        settings: Settings {
+            width: made.0,
+            height: made.1,
+            steps: 0,
+            cfg: 0.0,
+            sampler: String::new(),
+            scheduler: String::new(),
+        },
+        gacha: None,
+        inputs: vec![asked.picture],
+        strength: None,
+        tool: Some(operation),
+    })
 }
 
 #[cfg(test)]
@@ -501,6 +631,22 @@ files:
   text_encoders/te.safetensors: {{url: https://example.com/te, sha256: {SUM}, size: 1, role: text_encoder}}
   vae/vae.safetensors: {{url: https://example.com/vae, sha256: {SUM}, size: 1, role: vae}}
   checkpoints/xl.safetensors: {{url: https://example.com/xl, sha256: {SUM}, size: 1, role: model}}
+  diffusion_models/sr.safetensors: {{url: https://example.com/sr, sha256: {SUM}, size: 1, role: model}}
+  diffusion_models/sr-b.safetensors: {{url: https://example.com/sr-b, sha256: {SUM}, size: 1, role: model}}
+  ben3/ben3.pth: {{url: https://example.com/ben3, sha256: {SUM}, size: 1, role: model}}
+tools:
+  - id: sr
+    kind: kandinsky-imagesr
+    name: SR
+    files: [{{path: diffusion_models/sr.safetensors}}, {{path: vae/vae.safetensors}}]
+  - id: sr-b
+    kind: kandinsky-imagesr
+    name: SR B
+    files: [{{path: diffusion_models/sr-b.safetensors}}, {{path: vae/vae.safetensors}}]
+  - id: ben3
+    kind: ben3
+    name: BEN3
+    files: [{{path: ben3/ben3.pth}}]
 models:
   - id: xl
     family: sdxl
@@ -565,7 +711,7 @@ models:
         assert_eq!(seeds, [40, 41]);
         assert_eq!(
             (recipe.family, &recipe.inputs, recipe.gacha),
-            (Family::PH3Image, &vec![7, 3], None)
+            (Some(Family::PH3Image), &vec![7, 3], None)
         );
         assert_eq!(recipe.positive, "make <Picture 1> a night scene");
         assert_eq!(
@@ -630,6 +776,133 @@ models:
         assert!(error.contains("width"), "{error}");
     }
 
+    fn tool_asked(tool: Option<&str>) -> ToolAsked {
+        ToolAsked {
+            picture: 7,
+            tool: tool.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_tool_makes_one_picture_of_one_of_the_shelf_and_says_what_it_did() {
+        let all = |_: &str| true;
+        let recipe = work(
+            &catalog(),
+            Operation::Upscale,
+            &tool_asked(None),
+            (832, 1216),
+            all,
+        )
+        .unwrap();
+        assert_eq!(
+            (recipe.model.as_str(), recipe.tool, recipe.family),
+            ("sr", Some(Operation::Upscale), None),
+            "the first tool that upscales"
+        );
+        assert_eq!(recipe.inputs, [7]);
+        assert_eq!(
+            (recipe.settings.width, recipe.settings.height),
+            (1664, 2432),
+            "twice as large"
+        );
+        assert_eq!((recipe.positive.as_str(), recipe.gacha), ("", None));
+        assert!(recipe.loras.is_empty());
+        let recipe = work(
+            &catalog(),
+            Operation::Cutout,
+            &tool_asked(None),
+            (832, 1216),
+            all,
+        )
+        .unwrap();
+        assert_eq!(
+            (recipe.model.as_str(), recipe.tool),
+            ("ben3", Some(Operation::Cutout))
+        );
+        assert_eq!(
+            (recipe.settings.width, recipe.settings.height),
+            (832, 1216),
+            "of its size"
+        );
+        // the one asked for, or the first whose files ComfyUI has
+        let asked = work(
+            &catalog(),
+            Operation::Upscale,
+            &tool_asked(Some("sr-b")),
+            (64, 64),
+            all,
+        )
+        .unwrap();
+        assert_eq!(asked.model, "sr-b");
+        let had = work(
+            &catalog(),
+            Operation::Upscale,
+            &tool_asked(None),
+            (64, 64),
+            |path: &str| path != "diffusion_models/sr.safetensors",
+        )
+        .unwrap();
+        assert_eq!(had.model, "sr-b");
+    }
+
+    #[test]
+    fn a_tool_is_refused_for_what_it_cannot_do() {
+        let refused = |operation, asked: ToolAsked, size| {
+            work(&catalog(), operation, &asked, size, |_: &str| true).unwrap_err()
+        };
+        let error = refused(Operation::Upscale, tool_asked(Some("gone")), (64, 64));
+        assert!(error.contains("tool") && error.contains("gone"), "{error}");
+        let error = refused(Operation::Upscale, tool_asked(Some("ben3")), (64, 64));
+        assert!(
+            error.contains("ben3") && error.contains("upscale"),
+            "{error}"
+        );
+        let error = refused(Operation::Upscale, tool_asked(Some("xl")), (64, 64));
+        assert!(error.contains("xl"), "a model is no tool: {error}");
+        let none = image_desk_catalog::parse("").unwrap();
+        let error = work(
+            &none,
+            Operation::Cutout,
+            &tool_asked(None),
+            (64, 64),
+            |_: &str| true,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("no tool") && error.contains("cutout"),
+            "{error}"
+        );
+        // twice as large is to be a picture the shelf holds: 8192 a side, 40 megapixels
+        for size in [(4097, 100), (100, 4097), (4096, 2500)] {
+            let error = refused(Operation::Upscale, tool_asked(None), size);
+            assert!(
+                error.contains("picture") && error.contains("8192"),
+                "{error}"
+            );
+        }
+        assert!(
+            work(
+                &catalog(),
+                Operation::Upscale,
+                &tool_asked(None),
+                (4096, 2048),
+                |_: &str| true
+            )
+            .is_ok()
+        );
+        assert!(
+            work(
+                &catalog(),
+                Operation::Cutout,
+                &tool_asked(None),
+                (8192, 4096),
+                |_: &str| true
+            )
+            .is_ok(),
+            "a cutout keeps its size"
+        );
+    }
+
     fn inpaint_asked(model: &str) -> InpaintAsked {
         InpaintAsked {
             picture: 7,
@@ -650,7 +923,7 @@ models:
         assert_eq!(seeds, [3, 4]);
         assert_eq!(
             (recipe.family, &recipe.inputs, recipe.gacha, recipe.strength),
-            (Family::Sdxl, &vec![7], None, Some(INPAINT_STRENGTH))
+            (Some(Family::Sdxl), &vec![7], None, Some(INPAINT_STRENGTH))
         );
         assert_eq!(
             (recipe.settings.width, recipe.settings.height),
@@ -860,7 +1133,7 @@ models:
             recipe,
             Recipe {
                 model: "one".into(),
-                family: Family::Anima,
+                family: Some(Family::Anima),
                 positive: "a lighthouse on a cliff".into(),
                 negative: String::new(),
                 sent: Prompts {
@@ -879,6 +1152,7 @@ models:
                 gacha: Some(Gacha { cut: 0.4 }),
                 inputs: Vec::new(),
                 strength: None,
+                tool: None,
             }
         );
     }

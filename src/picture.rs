@@ -100,7 +100,8 @@ fn padded(data: &[u8], channels: usize, size: (u32, u32)) -> (Vec<u8>, (u32, u32
 /// and the start code.
 const SIZE_AT: usize = 26;
 
-/// The PNG `png` as a lossy WebP whose longest side is at most [`LONGEST`].
+/// The PNG `png` as a lossy WebP whose longest side is at most [`LONGEST`]: with what of it is
+/// transparent as it is, when any of it is (a picture whose background was taken out).
 ///
 /// # Errors
 ///
@@ -118,25 +119,41 @@ pub fn small(png: &[u8]) -> Result<Vec<u8>, String> {
     let mut data = vec![0; size];
     let frame = reader.next_frame(&mut data).map_err(|error| told(&error))?;
     data.truncate(frame.buffer_size());
-    // a draft is opaque: what alpha a PNG has is left out, so that the WebP is a plain one
-    let opaque = |channels: usize| {
-        data.chunks_exact(channels)
+    // the colours, and the alpha apart (none when all of it is opaque, as a draft is)
+    let split = |channels: usize| -> (Vec<u8>, Option<Vec<u8>>) {
+        let alpha: Vec<u8> = data
+            .chunks_exact(channels)
+            .map(|pixel| pixel[channels - 1])
+            .collect();
+        let colours = data
+            .chunks_exact(channels)
             .flat_map(|pixel| pixel[..channels - 1].iter().copied())
-            .collect()
+            .collect();
+        (colours, alpha.iter().any(|&a| a < u8::MAX).then_some(alpha))
     };
-    let (data, color, channels) = match frame.color_type {
-        ::png::ColorType::Rgb => (data, image_webp::ColorType::Rgb8, 3),
-        ::png::ColorType::Rgba => (opaque(4), image_webp::ColorType::Rgb8, 3),
-        ::png::ColorType::Grayscale => (data, image_webp::ColorType::L8, 1),
-        ::png::ColorType::GrayscaleAlpha => (opaque(2), image_webp::ColorType::L8, 1),
+    let (data, alpha, color, channels) = match frame.color_type {
+        ::png::ColorType::Rgb => (data, None, image_webp::ColorType::Rgb8, 3),
+        ::png::ColorType::Rgba => {
+            let (colours, alpha) = split(4);
+            (colours, alpha, image_webp::ColorType::Rgb8, 3)
+        }
+        ::png::ColorType::Grayscale => (data, None, image_webp::ColorType::L8, 1),
+        ::png::ColorType::GrayscaleAlpha => {
+            let (colours, alpha) = split(2);
+            (colours, alpha, image_webp::ColorType::L8, 1)
+        }
         ::png::ColorType::Indexed => return Err(told(&"its palette was not widened")),
     };
     let size = within(frame.width, frame.height);
-    let data = if size == (frame.width, frame.height) {
-        data
-    } else {
-        shrink(&data, channels, (frame.width, frame.height), size)
+    let shrunk = |data: Vec<u8>, channels: usize| {
+        if size == (frame.width, frame.height) {
+            data
+        } else {
+            shrink(&data, channels, (frame.width, frame.height), size)
+        }
     };
+    let data = shrunk(data, channels);
+    let alpha = alpha.map(|alpha| shrunk(alpha, 1));
     // drawn in whole blocks, and told to be of its own size: the blocks are as many, and a
     // decoder shows what the frame header says of them
     let (data, grown) = padded(&data, channels, size);
@@ -157,7 +174,126 @@ pub fn small(png: &[u8]) -> Result<Vec<u8>, String> {
         let length = u16::try_from(length).map_err(|_| "the picture is too large".to_owned())?;
         out[at..at + 2].copy_from_slice(&(length & 0x3fff).to_le_bytes());
     }
+    match alpha {
+        Some(alpha) => with_alpha(&out, &alpha, size),
+        None => Ok(out),
+    }
+}
+
+/// The lossy WebP `lossy` (of the simple container) of `size`, with the alpha `alpha`, one byte
+/// a pixel of that size: in the extended container, its alpha written without loss beside the
+/// frame, as libwebp writes one (`VP8X`, `ALPH`, `VP8 `). The alpha is of the size of the
+/// picture, not of the whole blocks its frame is drawn in.
+fn with_alpha(lossy: &[u8], alpha: &[u8], size: (u32, u32)) -> Result<Vec<u8>, String> {
+    // the alpha as a lossless picture of its own, whose frame is the alpha's but for its head:
+    // its signature and size, which the alpha takes from the canvas
+    let mut plane = Vec::new();
+    image_webp::WebPEncoder::new(&mut plane)
+        .encode(alpha, size.0, size.1, image_webp::ColorType::L8)
+        .map_err(|error| format!("the alpha could not be written: {error}"))?;
+    let (Some(frame), Some(stream)) = (lossy.get(12..), plane.get(20 + 5..)) else {
+        return Err("the WebP encoder wrote too little".into());
+    };
+    if plane.get(12..16) != Some(b"VP8L") {
+        return Err("the WebP encoder wrote the alpha in another form".into());
+    }
+    let chunk = |out: &mut Vec<u8>, name: &[u8; 4], data: &[u8]| -> Result<(), String> {
+        let length = u32::try_from(data.len()).map_err(|_| "the picture is too large")?;
+        out.extend_from_slice(name);
+        out.extend_from_slice(&length.to_le_bytes());
+        out.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            out.push(0);
+        }
+        Ok(())
+    };
+    let mut head = vec![0b1_0000, 0, 0, 0];
+    for side in [size.0, size.1] {
+        head.extend_from_slice(&(side - 1).to_le_bytes()[..3]);
+    }
+    let mut body = b"WEBP".to_vec();
+    chunk(&mut body, b"VP8X", &head)?;
+    // lossless, unfiltered
+    let mut alph = vec![1];
+    alph.extend_from_slice(stream);
+    chunk(&mut body, b"ALPH", &alph)?;
+    body.extend_from_slice(frame);
+    let length = u32::try_from(body.len()).map_err(|_| "the picture is too large")?;
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&length.to_le_bytes());
+    out.extend_from_slice(&body);
     Ok(out)
+}
+
+/// `larger`, a picture `original` was made larger into (which loses its alpha), with the alpha
+/// of the original grown to its size, when any of the original is transparent; else `larger`
+/// as it is.
+///
+/// # Errors
+///
+/// When a picture cannot be read.
+pub fn alpha_grown(original: &[u8], larger: &[u8]) -> Result<Vec<u8>, String> {
+    let (original, from, alpha) =
+        rgba(original, None).map_err(|error| format!("the original: {error}"))?;
+    let plane: Vec<u8> = original.chunks_exact(4).map(|pixel| pixel[3]).collect();
+    if !alpha || plane.iter().all(|&a| a == u8::MAX) {
+        return Ok(larger.to_vec());
+    }
+    let (made, to, _) = rgba(larger, None).map_err(|error| format!("the picture made: {error}"))?;
+    let grown = grown(&plane, from, to);
+    let pixels: Vec<u8> = made
+        .chunks_exact(4)
+        .zip(grown)
+        .flat_map(|(pixel, alpha)| [pixel[0], pixel[1], pixel[2], alpha])
+        .collect();
+    encoded(&pixels, to, ::png::ColorType::Rgba)
+}
+
+/// The plane `plane` of one byte a pixel, `from` (width, height), grown to `to` between its
+/// pixels (bilinear, their centres matched), its edges held.
+fn grown(plane: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
+    // where each pixel of a side of `to` falls between two of `from`, and how far to the second,
+    // in `2 * to`ths
+    let along = |from: u32, to: u32| -> Vec<(usize, usize, u64)> {
+        let (from, to) = (i64::from(from), i64::from(to));
+        (0..to)
+            .map(|at| {
+                let centre = (2 * at + 1) * from - to;
+                let whole = 2 * to;
+                let (first, part) = if centre <= 0 {
+                    (0, 0)
+                } else {
+                    (centre / whole, centre % whole)
+                };
+                let (first, part) = if first >= from - 1 {
+                    (from - 1, 0)
+                } else {
+                    (first, part)
+                };
+                let index = |at: i64| usize::try_from(at).unwrap_or(0);
+                (
+                    index(first),
+                    index((first + 1).min(from - 1)),
+                    u64::try_from(part).unwrap_or(0),
+                )
+            })
+            .collect()
+    };
+    let (across, down) = (along(from.0, to.0), along(from.1, to.1));
+    let (wide, high) = (2 * u64::from(to.0), 2 * u64::from(to.1));
+    let width = usize::try_from(from.0).unwrap_or(usize::MAX);
+    let mut out = Vec::with_capacity(across.len() * down.len());
+    for &(top, bottom, y) in &down {
+        for &(left, right, x) in &across {
+            let at = |row: usize, column: usize| u64::from(plane[row * width + column]);
+            let upper = at(top, left) * (wide - x) + at(top, right) * x;
+            let lower = at(bottom, left) * (wide - x) + at(bottom, right) * x;
+            let whole = wide * high;
+            let value = (upper * (high - y) + lower * y + whole / 2) / whole;
+            out.push(u8::try_from(value).unwrap_or(u8::MAX));
+        }
+    }
+    out
 }
 
 /// The longest side of a picture the user brings, in pixels.
@@ -694,6 +830,80 @@ mod tests {
                 assert!(got.abs_diff(wanted) < 24, "{pixel:?} for {near:?}");
             }
         }
+    }
+
+    /// The size of the WebP `webp` and its pixels as RGBA, and whether it has alpha.
+    fn decoded_rgba(webp: &[u8]) -> ((u32, u32), Vec<u8>, bool) {
+        let mut decoder = image_webp::WebPDecoder::new(Cursor::new(webp)).unwrap();
+        let size = decoder.dimensions();
+        let alpha = decoder.has_alpha();
+        let mut data = vec![0; decoder.output_buffer_size().unwrap()];
+        decoder.read_image(&mut data).unwrap();
+        let rgba = if alpha {
+            data
+        } else {
+            data.chunks(3)
+                .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
+                .collect()
+        };
+        (size, rgba, alpha)
+    }
+
+    #[test]
+    fn a_small_picture_keeps_what_of_the_picture_is_transparent() {
+        // the left half red and opaque, the right half blue and clear, of an odd size
+        let (width, height) = (1001, 777);
+        let cut = painted(width, height, true, |x, _| {
+            if x < width / 2 {
+                [230, 20, 20, 255]
+            } else {
+                [20, 20, 230, 0]
+            }
+        });
+        let made = small(&cut).unwrap();
+        let ((w, h), rgba, alpha) = decoded_rgba(&made);
+        assert!(alpha, "a WebP with alpha");
+        assert_eq!((w, h), within(width, height));
+        let at = |x: u32, y: u32| &rgba[((y * w + x) * 4) as usize..][..4];
+        assert!(near(&at(40, 150)[..3], [230, 20, 20]), "{:?}", at(40, 150));
+        assert_eq!(at(40, 150)[3], 255, "the opaque half");
+        assert_eq!(at(w - 1, h - 1)[3], 0, "the clear half, to its edge");
+        assert_eq!(at(300, 0)[3], 0);
+        // an opaque picture of RGBA is a plain WebP, as before
+        let opaque = small(&png(1001, 777, 4)).unwrap();
+        assert!(!decoded_rgba(&opaque).2);
+    }
+
+    #[test]
+    fn a_picture_made_larger_takes_the_alpha_of_its_original_grown_with_it() {
+        let original = painted(8, 4, true, |x, _| {
+            if x < 4 {
+                [200, 10, 10, 255]
+            } else {
+                [10, 10, 200, 0]
+            }
+        });
+        let larger = painted(16, 8, false, |x, _| {
+            if x < 8 {
+                [201, 11, 11, 255]
+            } else {
+                [11, 11, 201, 255]
+            }
+        });
+        let kept = alpha_grown(&original, &larger).unwrap();
+        let (rgba, size, alpha) = rgba(&kept, None).unwrap();
+        assert_eq!((size, alpha), ((16, 8), true));
+        let at = |x: usize, y: usize| &rgba[(y * 16 + x) * 4..][..4];
+        assert_eq!(at(0, 0), [201, 11, 11, 255], "its own colours");
+        assert_eq!(at(15, 7), [11, 11, 201, 0]);
+        assert_eq!(at(6, 3)[3], 255);
+        assert_eq!(at(9, 3)[3], 0);
+        // the edge between them is told between
+        assert!((1..255).contains(&at(7, 3)[3]) || (1..255).contains(&at(8, 3)[3]));
+        // an original with no alpha, or one opaque all through, leaves the picture as it is
+        let opaque = painted(8, 4, true, |_, _| [5, 5, 5, 255]);
+        assert_eq!(alpha_grown(&opaque, &larger).unwrap(), larger);
+        assert_eq!(alpha_grown(&png(8, 4, 3), &larger).unwrap(), larger);
     }
 
     #[test]

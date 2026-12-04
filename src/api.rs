@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
-use image_desk_catalog::Family;
+use image_desk_catalog::{Family, Operation};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::Desk;
 use crate::jobs::{Size, Status};
 use crate::loras;
-use crate::orders::{self, Asked, EditAsked, InpaintAsked, Recipe, Rendered};
+use crate::orders::{self, Asked, EditAsked, InpaintAsked, Recipe, Rendered, ToolAsked};
 use crate::prompt::{self, Item};
 use crate::queue::Kind;
 use crate::store::{EditView, FinalView, GachaView, Made, Refused};
@@ -39,6 +39,8 @@ pub fn routes() -> Router<Desk> {
         .route("/finals/{id}/picture", get(final_picture))
         .route("/finals/{id}/small", get(final_small))
         .route("/edits", post(add_edit))
+        .route("/upscales", post(add_upscale))
+        .route("/cutouts", post(add_cutout))
         .route("/edits/{id}", get(edit_view))
         .route(
             "/imports",
@@ -240,6 +242,78 @@ async fn add_inpaint(
         orders::inpaint(&desk.catalog, asked, random(), &writer(&desk), size).map_err(bad)?;
     lacking(&desk, &recipe).await?;
     let view = desk.jobs.add_inpaint(&recipe, &mask, &seeds)?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// `POST /api/upscales`: has a tool make a finished picture twice as large each way.
+async fn add_upscale(
+    State(desk): State<Desk>,
+    asked: Result<Json<ToolAsked>, JsonRejection>,
+) -> Result<(StatusCode, Json<EditView>), Failure> {
+    add_work(&desk, Operation::Upscale, asked).await
+}
+
+/// `POST /api/cutouts`: has a tool take the background out of a finished picture.
+async fn add_cutout(
+    State(desk): State<Desk>,
+    asked: Result<Json<ToolAsked>, JsonRejection>,
+) -> Result<(StatusCode, Json<EditView>), Failure> {
+    add_work(&desk, Operation::Cutout, asked).await
+}
+
+/// Has a tool that does `operation` make one finished picture of a finished picture, as an edit
+/// of it is made. Refused while ComfyUI tells that it lacks the tool's files or nodes; when it
+/// cannot tell, the picture waits for it.
+async fn add_work(
+    desk: &Desk,
+    operation: Operation,
+    asked: Result<Json<ToolAsked>, JsonRejection>,
+) -> Result<(StatusCode, Json<EditView>), Failure> {
+    let Json(asked) = asked.map_err(|rejection| unreadable(&rejection))?;
+    let size = desk
+        .jobs
+        .size(asked.picture)
+        .map_err(|refused| match refused {
+            Refused::NotFound(why) => Refused::NotFound(why.replacen("inputs:", "picture:", 1)),
+            Refused::Conflict(why) => Refused::Conflict(why.replacen("inputs:", "picture:", 1)),
+            failed @ Refused::Failed(_) => failed,
+        })?;
+    let paths: Vec<&str> = desk
+        .catalog
+        .tools
+        .iter()
+        .filter(|tool| tool.kind.operation() == operation)
+        .flat_map(|tool| tool.files.iter().map(|used| used.path.as_str()))
+        .collect();
+    let installed = desk.comfyui.installed(paths).await;
+    let has = |path: &str| {
+        installed
+            .as_ref()
+            .map_or(true, |installed| installed.has(path))
+    };
+    let recipe = orders::work(&desk.catalog, operation, &asked, size, has).map_err(bad)?;
+    if let Some(tool) = desk.catalog.tool(&recipe.model) {
+        let nodes = crate::comfyui::tool_nodes(tool.kind);
+        if let Ok(false) = desk.comfyui.has_nodes(nodes).await {
+            return Err(Failure(
+                StatusCode::CONFLICT,
+                format!(
+                    "ComfyUI lacks the nodes `{}` is run with ({}): install {}",
+                    tool.id,
+                    nodes.join(", "),
+                    crate::comfyui::tool_package(tool.kind)
+                ),
+            ));
+        }
+        let missing = tool.missing(has);
+        if installed.is_ok() && !missing.is_empty() {
+            return Err(bad(format!(
+                "tool: ComfyUI does not have {}",
+                missing.join(", ")
+            )));
+        }
+    }
+    let view = desk.jobs.add_edit(&recipe, &[0])?;
     Ok((StatusCode::CREATED, Json(view)))
 }
 

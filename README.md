@@ -287,7 +287,7 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 
 | Method and path | What it does |
 | --- | --- |
-| `GET /api/models` | The models of the catalogs, with whether each can be drawn with, and how many pictures an edit by it takes at most (`pictures`, 0 for a model that draws gachas); and whether ComfyUI has the nodes an [inpaint](#inpaints) is drawn with (`inpaint`). |
+| `GET /api/models` | The models of the catalogs, with whether each can be drawn with, and how many pictures an edit by it takes at most (`pictures`, 0 for a model that draws gachas); whether ComfyUI has the nodes an [inpaint](#inpaints) is drawn with (`inpaint`); and the [tools](#upscales-and-cutouts) (`tools`), each with its `id`, `kind`, what it `does` (`upscale` or `cutout`), its `name`, the files ComfyUI lacks of it (`missing`), whether it has its `nodes`, and so whether it can be run (`available`). |
 | `POST /api/gachas` | Draws a gacha: `{"model", "positive", "negative"?, "width"?, "height"?, "count", "seed"?}`. Answers 201 with the gacha and its waiting candidates. Its `recipe` keeps the prompts as written (`positive`, `negative`), as the model is sent them (`sent`), as [Prompts](#prompts) tells, and the [LoRAs](#loras) the prompts name (`loras`: `name`, `file`, `strength`). Answers 400 with the reason when a LoRA cannot be drawn with, or the model edits pictures. |
 | `GET /api/history?q=&kind=&offset=&limit=` | The [history](#history) of the prompts: the entries that hold every word of `q`, of one `kind` (`gacha` or `edit`) when it is told, the last used first (default 30, at most 200). Each has its `kind`, its `positive` and `negative` prompts, the `model`, `width`, `height`, `count` and first `seed` it was used with last, how many `uses`, `first_used` and `last_used`, its last `gacha` or `edit` while it is there, the pictures an edit was made from last (`inputs`), and a `picture` (`{"kind", "id", "url"}` or `null`). |
 | `DELETE /api/history/{id}` | Removes an entry of the history. |
@@ -303,13 +303,15 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `DELETE /api/gachas/{id}` | Deletes the gacha, its candidates and their pictures. Finished pictures made from it stay. |
 | `GET /api/candidates/{id}/picture` | The draft of a drawn candidate, as WebP. |
 | `POST /api/finals` | Draws the finished picture of a drawn candidate: `{"candidate": id}`. Answers 201, or 200 with the finished picture asked for before while that is waiting, being drawn or drawn. |
-| `GET /api/finals?before=&limit=&kind=` | The finished pictures of the shelf, newest first, of one `kind` when it is told: `gacha`, `edit` or `import`. Each has its `id`, `kind`, `state`, `width` and `height`, and its `recipe` (the edit's has its `inputs`), or, for a picture brought, its `name` and no recipe. |
+| `GET /api/finals?before=&limit=&kind=` | The finished pictures of the shelf, newest first, of one `kind` when it is told: `gacha`, `edit` or `import`. Each has its `id`, `kind`, `state`, `width` and `height`, and its `recipe` (the edit's has its `inputs`, and the work of a tool its `tool`), or, for a picture brought, its `name` and no recipe. |
 | `GET /api/finals/{id}` | One finished picture. |
 | `POST /api/finals/{id}/cancel` | Cancels the finished picture if it is still to be drawn. |
 | `DELETE /api/finals/{id}` | Deletes the finished picture and its PNG. Answers 409, naming them, while an edit still to be made takes it or characters hold it. |
 | `POST /api/edits` | Has a model that [edits pictures](#edits) make finished pictures: `{"model", "inputs"?, "prompt", "width"?, "height"?, "count", "seed"?}`, `inputs` being ids of the shelf in the order the prompt counts them. Answers 201 with the edit (`id`, `created`, `recipe`, `finals`), 404 when an input is not on the shelf, 409 when one is not drawn yet. |
 | `GET /api/edits/{id}` | One edit with its finished pictures. |
 | `POST /api/inpaints` | Has a model of SDXL draw a finished picture again where a mask paints ([Inpaints](#inpaints)): `{"picture", "mask", "model", "positive", "negative"?, "strength"?, "count", "seed"?}`, `mask` being a PNG of the size of the picture, white where it is drawn again, as a data URL (`data:image/png;base64,...`) or base64, of 16 MiB at most. Its size is read before its pixels. Answers 201 with an edit (its `recipe` has the `strength` and the picture as its one input), 400 when the mask or the model will not do, 404 when the picture is not on the shelf, and 409 while ComfyUI lacks the nodes it is drawn with. |
+| `POST /api/upscales` | Has a [tool](#upscales-and-cutouts) make a finished picture twice as large each way: `{"picture", "tool"?}`, `tool` being the id of a tool that upscales (the first whose files ComfyUI has when not told). Answers 201 with an edit, whose `recipe` has the `tool` (`upscale`), the tool's id as its `model`, the picture as its one input, the size made as the `width` and `height` of its `settings` and no prompt; 400 when the tool will not do, the picture made would be larger than a picture of the shelf, or ComfyUI lacks a file of the tool; 404 when the picture is not on the shelf; 409 when it is not drawn yet, or while ComfyUI lacks the nodes of the tool. |
+| `POST /api/cutouts` | Has a tool take the background out of a finished picture, leaving it transparent: as `POST /api/upscales`, its `tool` being `cutout`, and its picture of the size of the one it was made from. |
 | `POST /api/imports?name=` | Keeps the picture of the body (PNG, JPEG or WebP, sent as `Content-Type: image/…`) on the shelf. Answers 201 with it, 415 when it is not told to be a picture, or 400 when it is of another kind, broken or too large. |
 | `GET /api/characters` | The [characters](#characters), the last changed first, each as `GET /api/characters/{id}` tells it. |
 | `POST /api/characters` | Keeps a character: `{"name", "reading"?, "memo"?, "tags"?, "description"?, "voice_id"?, "pictures"?: [{"id", "role"?}]}`. Answers 201, 409 when another character has the name or a picture is not drawn, 404 when a picture is not on the shelf. |
@@ -567,8 +569,9 @@ The pictures made have the shape of the first picture, at its own area or at the
 picture of the family. From words alone, they have the size asked for, or the one the catalog
 recommends.
 
-The pictures of an edit are uploaded into ComfyUI's input, into the folder `image-desk`, each
-named by the SHA-256 of its PNG (`input/image-desk/<sha256>.png`), so that a picture is one file
+The pictures of an edit (and that of an inpaint, an upscale or a cutout) are uploaded into
+ComfyUI's input, as they are kept (with their alpha), into the folder `image-desk`, each named
+by the SHA-256 of its PNG (`input/image-desk/<sha256>.png`), so that a picture is one file
 however often it is edited. ComfyUI has no way to delete what was uploaded: the folder grows with
 the pictures edited, and is for whoever runs ComfyUI to clean.
 
@@ -598,6 +601,40 @@ which ComfyUI does not bring: the desk is drawn with commit
 `6005efc02f7745649118edd89cdd084c2b9bd3ae` of it, which needs nothing more than ComfyUI. Clone it
 into `custom_nodes/` and check that commit out. Without it, an inpaint is refused with the reason,
 and `GET /api/models` tells `inpaint: false`; everything else works.
+
+## Upscales and cutouts
+
+Two tools each do one thing with a finished picture of the shelf, without a prompt: an upscale
+makes it twice as large each way, and a cutout takes its background out, leaving it transparent.
+What a tool makes is a finished picture of the shelf, made as an edit of its one picture and
+queued as the edits are; its recipe tells what was done (`tool`), by which tool (`model`, the
+tool's id) and to which picture (`inputs`), and holds no prompt, so it joins no
+[history](#history). A tool is chosen by its id, or is the first of the catalogs that does the
+work whose files ComfyUI has.
+
+| Does | Built-in tool (`kind`) | Nodes | Files |
+| --- | --- | --- | --- |
+| `upscale` | Kandinsky ImageSR 2.0 (`kandinsky-imagesr`) | `KandinskySRModelLoader`, `KandinskySRUpscale` of [ComfyUI-KSR-Unofficial](https://github.com/the-aSak/ComfyUI-KSR-Unofficial) (commit `d4d6038c91edf41ce6785ab36b848fe557d4c55e`) | `diffusion_models/kandinsky_imagesr_2.0.safetensors` (10.3 GB, [Kandinsky Lab's model](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0) as one file, MIT), the FLUX.1 VAE `vae/ae.safetensors` (335 MB, Apache-2.0) |
+| `cutout` | BEN3 (`ben3`) | `BEN3RemoveBackground` | `ben3/ben3.pth` (465 MB, [PramaLLC/BEN3](https://huggingface.co/PramaLLC/BEN3), MIT) |
+
+An upscale is run as its makers' reference runs it: twice, at creativity 4 of 8, its tiles
+overlapping by a quarter, one tile at a time, its weights as they are (bf16). It is refused when
+the picture it makes would be larger than a picture of the shelf (8192 pixels a side and 40
+megapixels), that is for one of more than 4096 pixels a side or 10 megapixels. Kandinsky
+ImageSR draws the colours alone: of a transparent picture (one cut out before), the desk grows
+the alpha to the size made and puts it back, so that what was transparent stays so.
+
+A cutout is of the size of its picture, transparent where BEN3 finds background (`background:
+transparent`, `precision: fp16`, one picture at a time). Its PNG keeps the alpha, and so do its
+small WebP (a lossy picture with its alpha written beside it without loss), an edit or a tool it
+is given to (uploaded as it is) and video-desk it is handed to.
+
+`GET /api/models` tells of each tool whether ComfyUI has its files and its nodes; a tool that
+lacks either is refused with the reason. `BEN3RemoveBackground` takes `image`, `model_name` (a
+file of `models/ben3/`), `background` (`transparent`, `white`, `black` or `green`), `batch_size`
+and `precision` (`fp16` or `fp32`), and answers the picture and its mask; no package of ComfyUI
+that has a node of that name is published yet, so a cutout is run where ComfyUI has one of its
+own.
 
 ## Characters
 
@@ -808,7 +845,9 @@ its end. Every log the launcher writes (`launcher.log`, and `install.log`,
 1 MiB, the one before kept as `<name>.old.log`.
 
 **モデル** lists the models of the catalogs by family, those that draw first and those that edit
-pictures after them, their headings marked （加工）. Each shows 未導入 (not there), 取得中 (being
+pictures after them, their headings marked （加工）, and then their tools under
+**道具（2 倍化・背景の切り抜き）**, each named with what it does; a tool is fetched, stopped and
+removed as a model is. Each shows 未導入 (not there), 取得中 (being
 fetched, with the file, how much of it has come and how fast), 取得待ち (waiting for the one
 before it) or 導入済み (installed), with the size of all its files and the free space fetching it
 takes, which leaves out the files it shares with models already there. The free space left in the
@@ -1017,11 +1056,15 @@ machine alone: what comes from the web comes over https), its SHA-256, its size 
 (`sdxl`, `anima`, `krea2` or `moss-image`, which draw gachas, or `minimax-h3-image`,
 `p-h3-image` or `qwen-image-2.1`, which [edit pictures](#edits)), the files it loads
 (`optional: true` for one it can do without, `strength` for a LoRA), the recommended settings of
-a finished picture, and the share of their steps a quick draft runs (gacha `cut`). A model that
+a finished picture, and the share of their steps a quick draft runs (gacha `cut`). Each entry of
+`tools:` ([Upscales and cutouts](#upscales-and-cutouts)) names its `kind` (`kandinsky-imagesr`
+or `ben3`) and the files it loads, every one of them: one model file, in the folder its node
+loads it from (`diffusion_models/`, or `ben3/`, a folder of the models of tools alone), and for
+`kandinsky-imagesr` a VAE. No model and no other tool has the id of a tool. A model that
 edits pictures has no `gacha`, and may write down the noise levels it is sampled along
 (`sigmas`, falling to 0) in place of the steps of its scheduler; one of `p-h3-image` must. The comments at the top of `catalog.yaml`
-describe the form in full. Two catalogs that list the same model id, or different files at the
-same path, stop the start.
+describe the form in full. Two catalogs that list the same id of a model or a tool, or different
+files at the same path, stop the start.
 
 A quick draft and the finished picture of the same seed are one picture: the draft runs the
 first part of the very schedule of the finished picture and shows the model's estimate of the

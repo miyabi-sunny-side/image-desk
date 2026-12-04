@@ -4,11 +4,11 @@
 //! an order with a finished picture for each of its seeds, made from pictures of the shelf; a
 //! picture the user brought is a finished picture of no order. An order lasts as long as a job
 //! of it does.
-use image_desk_catalog::{Family, Gacha, Settings};
+use image_desk_catalog::{Gacha, Operation, Settings};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::orders::{Prompts, Recipe};
+use crate::orders::{Holds, Prompts, Recipe};
 use crate::queue::{Kind, Open, State};
 
 /// Why the store did not do what it was asked.
@@ -155,7 +155,7 @@ const RECIPE: &str = "o.model, o.family, o.positive, o.negative, \
                       coalesce(o.positive_sent, o.positive) AS positive_sent, \
                       coalesce(o.negative_sent, o.negative) AS negative_sent, o.loras, \
                       o.width, o.height, o.steps, o.cfg, o.sampler, o.scheduler, o.cut, \
-                      o.kind AS order_kind, o.strength, \
+                      o.kind AS order_kind, o.strength, o.tool, \
                       (SELECT json_group_array(picture) FROM (SELECT picture FROM order_inputs \
                        WHERE order_id = o.id ORDER BY position)) AS inputs";
 
@@ -168,9 +168,17 @@ fn json<T: DeserializeOwned>(row: &Row, column: &str) -> rusqlite::Result<T> {
 }
 
 fn recipe(row: &Row) -> rusqlite::Result<Recipe> {
+    let tool: Option<Operation> = match row.get::<_, Option<String>>("tool")? {
+        Some(_) => Some(named(row, "tool")?),
+        None => None,
+    };
     Ok(Recipe {
         model: row.get("model")?,
-        family: named(row, "family")?,
+        // the work of a tool has none
+        family: match tool {
+            Some(_) => None,
+            None => Some(named(row, "family")?),
+        },
         positive: row.get("positive")?,
         negative: row.get("negative")?,
         sent: Prompts {
@@ -197,7 +205,13 @@ fn recipe(row: &Row) -> rusqlite::Result<Recipe> {
         },
         inputs: json(row, "inputs")?,
         strength: row.get("strength")?,
+        tool,
     })
+}
+
+/// The word the database keeps the family of `recipe` by: none for the work of a tool.
+fn family_word(recipe: &Recipe) -> String {
+    recipe.family.map(word).unwrap_or_default()
 }
 
 /// Adds a gacha of `recipe` with a waiting candidate for each of `seeds`, asked for at `now`,
@@ -215,7 +229,7 @@ pub fn add_gacha(conn: &mut Connection, recipe: &Recipe, seeds: &[u64], now: i64
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             recipe.model,
-            word(recipe.family),
+            family_word(recipe),
             recipe.positive,
             recipe.negative,
             settings.width,
@@ -432,21 +446,27 @@ pub fn delete(conn: &mut Connection, ids: &[i64]) -> Result<Vec<(i64, Kind)>> {
     Ok(deleted)
 }
 
-/// The family of the model of the job last given to `ComfyUI`, if any was.
+/// What the job last given to `ComfyUI` had it hold (the models of a family, or a tool), if
+/// any was given.
 ///
 /// # Errors
 ///
 /// [`Refused::Failed`] when the database fails.
-pub fn last_family(conn: &Connection) -> Result<Option<Family>> {
-    let family = conn
+pub fn last_holds(conn: &Connection) -> Result<Option<Holds>> {
+    let holds = conn
         .query_row(
-            "SELECT o.family FROM jobs j JOIN orders o ON o.id = j.order_id \
+            "SELECT o.family, o.tool FROM jobs j JOIN orders o ON o.id = j.order_id \
              WHERE j.started IS NOT NULL ORDER BY j.started DESC, j.id DESC LIMIT 1",
             [],
-            |row| named(row, "family"),
+            |row| {
+                Ok(match row.get::<_, Option<String>>("tool")? {
+                    Some(_) => Holds::Tool(named(row, "tool")?),
+                    None => Holds::Family(named(row, "family")?),
+                })
+            },
         )
         .optional()?;
-    Ok(family)
+    Ok(holds)
 }
 
 /// The ids of the candidates of gacha `id`, which is not there when it has none.
@@ -703,11 +723,12 @@ fn add_made(
     tx.execute(
         "INSERT INTO orders (model, family, positive, negative, width, height, steps, cfg, \
          sampler, scheduler, cut, created, positive_sent, negative_sent, loras, kind, \
-         strength) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1.0, ?11, ?12, ?13, ?14, 'edit', ?15)",
+         strength, tool) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1.0, ?11, ?12, ?13, ?14, 'edit', ?15, \
+         ?16)",
         params![
             recipe.model,
-            word(recipe.family),
+            family_word(recipe),
             recipe.positive,
             recipe.negative,
             settings.width,
@@ -720,7 +741,8 @@ fn add_made(
             recipe.sent.positive,
             recipe.sent.negative,
             serde_json::to_string(&recipe.loras).unwrap_or_default(),
-            recipe.strength
+            recipe.strength,
+            recipe.tool.map(word)
         ],
     )?;
     let order = tx.last_insert_rowid();
@@ -746,7 +768,10 @@ fn add_made(
             add.execute(params![order, seed.cast_signed(), now])?;
         }
     }
-    crate::history::record(&tx, recipe, seeds, order, now)?;
+    // the history holds prompts, which the work of a tool is asked for without
+    if recipe.tool.is_none() {
+        crate::history::record(&tx, recipe, seeds, order, now)?;
+    }
     tx.commit()?;
     Ok(order)
 }
@@ -835,11 +860,12 @@ pub fn needed(conn: &Connection, picture: i64) -> Result<Option<i64>> {
 mod tests {
     use super::*;
     use crate::db;
+    use image_desk_catalog::Family;
 
     fn recipe(family: Family) -> Recipe {
         Recipe {
             model: "one".into(),
-            family,
+            family: Some(family),
             positive: "a lighthouse on a cliff".into(),
             negative: "blurry".into(),
             sent: Prompts {
@@ -862,6 +888,7 @@ mod tests {
             gacha: Some(Gacha { cut: 0.4 }),
             inputs: Vec::new(),
             strength: None,
+            tool: None,
         }
     }
 
@@ -870,7 +897,7 @@ mod tests {
         let prompt = "make <Picture 1> a night scene";
         Recipe {
             model: "editor".into(),
-            family: Family::PH3Image,
+            family: Some(Family::PH3Image),
             positive: prompt.into(),
             negative: String::new(),
             sent: Prompts {
@@ -889,6 +916,7 @@ mod tests {
             gacha: None,
             inputs,
             strength: None,
+            tool: None,
         }
     }
 
@@ -1376,14 +1404,95 @@ mod tests {
     #[test]
     fn the_family_last_given_to_comfyui_is_that_of_the_job_last_started() {
         let mut conn = db::memory();
-        assert_eq!(last_family(&conn).unwrap(), None);
+        assert_eq!(last_holds(&conn).unwrap(), None);
         let anima = add_gacha(&mut conn, &recipe(Family::Anima), &[1], 1).unwrap();
         let moss = add_gacha(&mut conn, &recipe(Family::MossImage), &[1], 2).unwrap();
-        assert_eq!(last_family(&conn).unwrap(), None, "none was started");
+        assert_eq!(last_holds(&conn).unwrap(), None, "none was started");
         assert!(start(&conn, candidates(&conn, moss).unwrap()[0], 10).unwrap());
-        assert_eq!(last_family(&conn).unwrap(), Some(Family::MossImage));
-        drawn(&conn, candidates(&conn, anima).unwrap()[0]);
-        assert_eq!(last_family(&conn).unwrap(), Some(Family::Anima));
+        assert_eq!(
+            last_holds(&conn).unwrap(),
+            Some(Holds::Family(Family::MossImage))
+        );
+        let anima_candidate = candidates(&conn, anima).unwrap()[0];
+        drawn(&conn, anima_candidate);
+        assert_eq!(
+            last_holds(&conn).unwrap(),
+            Some(Holds::Family(Family::Anima))
+        );
+        // a tool's work after it
+        let picture = add_final(&mut conn, anima_candidate, 20).unwrap().0;
+        drawn(&conn, picture);
+        let cut = add_edit(
+            &mut conn,
+            &tool_recipe(picture, Operation::Cutout),
+            &[0],
+            400,
+        )
+        .unwrap();
+        let job = edit_view(&conn, cut).unwrap().unwrap().finals[0].id;
+        assert!(start(&conn, job, 500).unwrap());
+        assert_eq!(
+            last_holds(&conn).unwrap(),
+            Some(Holds::Tool(Operation::Cutout))
+        );
+    }
+
+    /// The recipe of the work of a tool that does `operation` to `picture`.
+    fn tool_recipe(picture: i64, operation: Operation) -> Recipe {
+        Recipe {
+            model: "ben3".into(),
+            family: None,
+            positive: String::new(),
+            negative: String::new(),
+            sent: Prompts {
+                positive: String::new(),
+                negative: String::new(),
+            },
+            loras: Vec::new(),
+            settings: Settings {
+                width: 1664,
+                height: 2432,
+                steps: 0,
+                cfg: 0.0,
+                sampler: String::new(),
+                scheduler: String::new(),
+            },
+            gacha: None,
+            inputs: vec![picture],
+            strength: None,
+            tool: Some(operation),
+        }
+    }
+
+    #[test]
+    fn the_work_of_a_tool_is_an_edit_of_its_picture_that_says_what_it_did_and_no_prompt() {
+        let mut conn = db::memory();
+        let gacha = add_gacha(&mut conn, &recipe(Family::Anima), &[1], 1).unwrap();
+        let candidate = candidates(&conn, gacha).unwrap()[0];
+        drawn(&conn, candidate);
+        let picture = add_final(&mut conn, candidate, 2).unwrap().0;
+        drawn(&conn, picture);
+        let asked = tool_recipe(picture, Operation::Upscale);
+        let id = add_edit(&mut conn, &asked, &[0], 3).unwrap();
+        let view = edit_view(&conn, id).unwrap().unwrap();
+        assert_eq!(view.recipe, asked);
+        let made = &view.finals[0];
+        assert_eq!(
+            (made.kind, made.width, made.height),
+            (Made::Edit, 1664, 2432)
+        );
+        assert_eq!(
+            serde_json::to_value(&view.recipe).unwrap()["tool"],
+            "upscale"
+        );
+        // the history holds the prompts asked for, and a tool is asked for none
+        let entries: i64 = conn
+            .query_row("SELECT count(*) FROM prompt_history", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(entries, 1, "the gacha's alone");
+        // its picture is taken until it is made
+        assert!(holders(&conn, picture).unwrap().is_empty());
+        assert_eq!(needed(&conn, picture).unwrap(), Some(id));
     }
 
     #[test]

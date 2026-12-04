@@ -1,5 +1,6 @@
-//! The model catalog of image-desk: the models it offers, the files each of them needs in the
-//! `models/` folder of ComfyUI, and the settings they are drawn with. A catalog is YAML; this
+//! The model catalog of image-desk: the models it offers, the tools it does more with a picture
+//! by (an upscaler, a background remover), the files each of them needs in the `models/`
+//! folder of ComfyUI, and the settings they are drawn with. A catalog is YAML; this
 //! crate reads one, checks it and joins catalogs, and does nothing else: it fetches and opens
 //! nothing, so that the server and the launcher share it, with the catalog built into both
 //! and the way the catalogs added to it are named.
@@ -99,6 +100,130 @@ pub struct Catalog {
     /// The models, in the order they are offered.
     #[serde(default)]
     pub models: Vec<Model>,
+    /// The tools, in the order they are offered.
+    #[serde(default)]
+    pub tools: Vec<Tool>,
+}
+
+/// A tool the desk does more with a picture of its shelf by: a model that is not drawn with
+/// prompts, run by the nodes of its kind.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tool {
+    /// Names the tool for good, as an id names a model; no model and no other tool has it.
+    pub id: String,
+    pub kind: ToolKind,
+    /// What the tool is called on the page.
+    pub name: String,
+    /// The files it loads, by their paths in [`Catalog::files`]: one model file, and those
+    /// its kind needs besides.
+    pub files: Vec<Use>,
+}
+
+/// The kind of a tool: the nodes it is run by, and so what it does and the files it loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolKind {
+    /// Kandinsky `ImageSR`: makes a picture twice as large (`KandinskySRModelLoader`,
+    /// `KandinskySRUpscale`), with its diffusion model and the FLUX.1 VAE.
+    #[serde(rename = "kandinsky-imagesr")]
+    KandinskyImageSr,
+    /// BEN3: takes the background out of a picture (`BEN3RemoveBackground`), with its model
+    /// in `ben3/`.
+    Ben3,
+}
+
+/// What a tool does with a picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Operation {
+    /// Makes it twice as large each way.
+    Upscale,
+    /// Makes its background transparent.
+    Cutout,
+}
+
+impl ToolKind {
+    #[must_use]
+    pub const fn operation(self) -> Operation {
+        match self {
+            Self::KandinskyImageSr => Operation::Upscale,
+            Self::Ben3 => Operation::Cutout,
+        }
+    }
+
+    /// The folder of `models/` its model file lies in, as its loader looks for it.
+    #[must_use]
+    pub const fn model_folder(self) -> &'static str {
+        match self {
+            Self::KandinskyImageSr => "diffusion_models",
+            Self::Ben3 => "ben3",
+        }
+    }
+
+    /// The roles of the files it loads besides its model file, each once.
+    #[must_use]
+    pub const fn more(self) -> &'static [Role] {
+        match self {
+            Self::KandinskyImageSr => &[Role::Vae],
+            Self::Ben3 => &[],
+        }
+    }
+}
+
+impl Tool {
+    /// The paths of the files the tool cannot be run without that `has` says are not there.
+    pub fn missing(&self, has: impl Fn(&str) -> bool) -> Vec<&str> {
+        missing(&self.files, has)
+    }
+}
+
+/// A model or a tool as the launcher installs it: by its id, with the files it loads.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Entry<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub files: &'a [Use],
+    /// The kind of a tool; none for a model.
+    pub tool: Option<ToolKind>,
+}
+
+impl<'a> From<&'a Model> for Entry<'a> {
+    fn from(model: &'a Model) -> Self {
+        Self {
+            id: &model.id,
+            name: &model.name,
+            files: &model.files,
+            tool: None,
+        }
+    }
+}
+
+impl<'a> From<&'a Tool> for Entry<'a> {
+    fn from(tool: &'a Tool) -> Self {
+        Self {
+            id: &tool.id,
+            name: &tool.name,
+            files: &tool.files,
+            tool: Some(tool.kind),
+        }
+    }
+}
+
+impl<'a> Entry<'a> {
+    /// The paths of the files it cannot do without that `has` says are not there.
+    pub fn missing(&self, has: impl Fn(&str) -> bool) -> Vec<&'a str> {
+        missing(self.files, has)
+    }
+}
+
+/// The paths of `files` that are not optional and that `has` says are not there.
+fn missing(files: &[Use], has: impl Fn(&str) -> bool) -> Vec<&str> {
+    files
+        .iter()
+        .filter(|file| !file.optional && !has(&file.path))
+        .map(|file| file.path.as_str())
+        .collect()
 }
 
 /// The files of a catalog, refusing a path told twice (a map would keep the last of them).
@@ -153,7 +278,7 @@ pub struct File {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
-    /// The model itself: a whole checkpoint, or the diffusion model alone.
+    /// The model itself: a whole checkpoint, the diffusion model alone, or the model of a tool.
     Model,
     TextEncoder,
     Vae,
@@ -269,7 +394,7 @@ pub struct Gacha {
 #[must_use]
 pub const fn folders(role: Role) -> &'static [&'static str] {
     match role {
-        Role::Model => &["checkpoints", "diffusion_models", "unet"],
+        Role::Model => &["checkpoints", "diffusion_models", "unet", "ben3"],
         Role::TextEncoder => &["text_encoders", "clip"],
         Role::Vae => &["vae"],
         Role::Lora => &["loras"],
@@ -309,17 +434,14 @@ impl Catalog {
                 ));
             }
         }
-        if let Some(model) = other
-            .models
-            .iter()
-            .find(|model| self.model(&model.id).is_some())
-        {
-            return Err(format!("model `{}` is in two catalogs", model.id));
+        if let Some(entry) = other.entries().find(|entry| self.entry(entry.id).is_some()) {
+            return Err(format!("`{}` is in two catalogs", entry.id));
         }
         for (path, file) in other.files {
             self.files.entry(path).or_insert(file);
         }
         self.models.extend(other.models);
+        self.tools.extend(other.tools);
         Ok(())
     }
 
@@ -335,53 +457,141 @@ impl Catalog {
         self.models.iter().find(|model| model.id == id)
     }
 
+    /// The tool of `id`, when the catalog has one.
+    #[must_use]
+    pub fn tool(&self, id: &str) -> Option<&Tool> {
+        self.tools.iter().find(|tool| tool.id == id)
+    }
+
+    /// The models, then the tools, as the launcher installs them.
+    pub fn entries(&self) -> impl Iterator<Item = Entry<'_>> {
+        self.models
+            .iter()
+            .map(Entry::from)
+            .chain(self.tools.iter().map(Entry::from))
+    }
+
+    /// The model or the tool of `id`, when the catalog has one.
+    #[must_use]
+    pub fn entry(&self, id: &str) -> Option<Entry<'_>> {
+        self.entries().find(|entry| entry.id == id)
+    }
+
     /// What in the catalog cannot be drawn with or fetched, if anything.
     fn check(&self) -> Result<(), String> {
         for (path, file) in &self.files {
             check_file(path, file).map_err(|error| format!("file `{path}`: {error}"))?;
         }
-        for (at, model) in self.models.iter().enumerate() {
-            if self.models[..at].iter().any(|before| before.id == model.id) {
-                return Err(format!("model `{}` is there twice", model.id));
-            }
+        let ids: Vec<&str> = self.entries().map(|entry| entry.id).collect();
+        if let Some((at, id)) = ids
+            .iter()
+            .enumerate()
+            .find(|(at, id)| ids[..*at].contains(id))
+        {
+            let what = if at < self.models.len() {
+                "model"
+            } else {
+                "tool"
+            };
+            return Err(format!("{what} `{id}` is there twice"));
+        }
+        for model in &self.models {
             self.check_model(model)
                 .map_err(|error| format!("model `{}`: {error}", model.id))?;
         }
+        for tool in &self.tools {
+            self.check_tool(tool)
+                .map_err(|error| format!("tool `{}`: {error}", tool.id))?;
+        }
         if let Some(path) = self.files.keys().find(|path| {
             !self
-                .models
-                .iter()
-                .any(|model| model.files.iter().any(|used| used.path == **path))
+                .entries()
+                .any(|entry| entry.files.iter().any(|used| used.path == **path))
         }) {
-            return Err(format!("file `{path}`: no model loads it"));
+            return Err(format!("file `{path}`: no model or tool loads it"));
+        }
+        Ok(())
+    }
+
+    /// What in the files `entry` loads is not in the catalog or is loaded twice, if anything;
+    /// else the files, each with its description.
+    fn loaded<'a>(&'a self, entry: Entry<'a>) -> Result<Vec<(&'a Use, &'a File)>, String> {
+        check_id(entry.id)?;
+        if entry.name.trim().is_empty() {
+            return Err("the name is empty".into());
+        }
+        let mut loaded = Vec::with_capacity(entry.files.len());
+        for (at, used) in entry.files.iter().enumerate() {
+            let path = &used.path;
+            let file = self
+                .file(path)
+                .ok_or_else(|| format!("file `{path}` is not in the catalog"))?;
+            if entry.files[..at].iter().any(|before| before.path == *path) {
+                return Err(format!("file `{path}` is loaded twice"));
+            }
+            loaded.push((used, file));
+        }
+        Ok(loaded)
+    }
+
+    fn check_tool(&self, tool: &Tool) -> Result<(), String> {
+        let loaded = self.loaded(Entry::from(tool))?;
+        let folder = tool.kind.model_folder();
+        let mut models = 0;
+        let mut more = Vec::new();
+        for (used, file) in loaded {
+            let path = &used.path;
+            if used.optional || used.strength.is_some() {
+                return Err(format!(
+                    "file `{path}`: a tool loads each of its files, as it is: none is optional \
+                     or has a strength"
+                ));
+            }
+            match file.role {
+                Role::Model if path.starts_with(&format!("{folder}/")) => models += 1,
+                Role::Model => {
+                    return Err(format!(
+                        "file `{path}`: the model file of a tool of its kind lies in {folder}/"
+                    ));
+                }
+                role if tool.kind.more().contains(&role) && !more.contains(&role) => {
+                    more.push(role);
+                }
+                role => {
+                    return Err(format!(
+                        "file `{path}`: a tool of its kind loads no other file of the role {}",
+                        word(role)
+                    ));
+                }
+            }
+        }
+        if models != 1 {
+            return Err(format!("it loads {models} model files, not one"));
+        }
+        if let Some(role) = tool.kind.more().iter().find(|role| !more.contains(role)) {
+            return Err(format!(
+                "a tool of its kind loads a file of the role {} as well (a VAE for kandinsky-imagesr)",
+                word(*role)
+            ));
         }
         Ok(())
     }
 
     fn check_model(&self, model: &Model) -> Result<(), String> {
-        let id_char = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c);
-        if !model
-            .id
-            .starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-            || !model.id.chars().all(id_char)
+        let loaded = self.loaded(Entry::from(model))?;
+        if let Some((used, _)) = loaded
+            .iter()
+            .find(|(used, file)| file.role == Role::Model && used.path.starts_with("ben3/"))
         {
-            return Err(
-                "an id is lowercase letters, digits, `.`, `-` and `_`, from a letter or a digit"
-                    .into(),
-            );
-        }
-        if model.name.trim().is_empty() {
-            return Err("the name is empty".into());
+            return Err(format!(
+                "file `{}`: the model file of a model lies in checkpoints/, diffusion_models/ \
+                 or unet/, not ben3/ (which holds the model of a tool)",
+                used.path
+            ));
         }
         let mut models = 0;
-        for (at, used) in model.files.iter().enumerate() {
+        for (used, file) in loaded {
             let path = &used.path;
-            let file = self
-                .file(path)
-                .ok_or_else(|| format!("file `{path}` is not in the catalog"))?;
-            if model.files[..at].iter().any(|before| before.path == *path) {
-                return Err(format!("file `{path}` is loaded twice"));
-            }
             if file.role == Role::Model {
                 if used.optional {
                     return Err("its model file cannot be optional".into());
@@ -502,11 +712,31 @@ fn check_settings(settings: &Settings) -> Result<(), String> {
 impl Model {
     /// The paths of the files the model cannot be drawn without that `has` says are not there.
     pub fn missing(&self, has: impl Fn(&str) -> bool) -> Vec<&str> {
-        self.files
-            .iter()
-            .filter(|file| !file.optional && !has(&file.path))
-            .map(|file| file.path.as_str())
-            .collect()
+        missing(&self.files, has)
+    }
+}
+
+/// Refuses an `id` of a model or a tool of other than lowercase letters, digits, `.`, `-` and
+/// `_`, from a letter or a digit.
+fn check_id(id: &str) -> Result<(), String> {
+    let id_char = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c);
+    if id.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && id.chars().all(id_char)
+    {
+        Ok(())
+    } else {
+        Err("an id is lowercase letters, digits, `.`, `-` and `_`, from a letter or a digit".into())
+    }
+}
+
+/// The word a catalog writes `role` by.
+const fn word(role: Role) -> &'static str {
+    match role {
+        Role::Model => "model",
+        Role::TextEncoder => "text_encoder",
+        Role::Vae => "vae",
+        Role::Lora => "lora",
+        Role::Taesd => "taesd",
     }
 }
 
@@ -1096,6 +1326,185 @@ models:
             assert!(
                 catalog.models.iter().any(|model| model.family == family),
                 "no {family:?} model"
+            );
+        }
+    }
+
+    /// `whole()` with an upscaler and a background remover, each `tools` line put as written.
+    fn tooled(tools: &str) -> String {
+        format!(
+            "{}  diffusion_models/sample-sr.safetensors:
+    url: https://example.com/sample-sr.safetensors
+    sha256: {SUM}
+    size: 10250310160
+    role: model
+  ben3/sample-ben3.pth:
+    url: https://example.com/sample-ben3.pth
+    sha256: {SUM}
+    size: 464534494
+    role: model
+{}tools:
+{tools}",
+            whole().split("models:\n").next().unwrap(),
+            whole()
+                .split_once("models:\n")
+                .map(|(_, models)| format!("models:\n{models}"))
+                .unwrap(),
+        )
+    }
+
+    const TOOLS: &str = "  - id: sample-sr
+    kind: kandinsky-imagesr
+    name: Sample SR
+    files:
+      - path: diffusion_models/sample-sr.safetensors
+      - path: vae/sample-vae.safetensors
+  - id: sample-ben3
+    kind: ben3
+    name: Sample BEN3
+    files:
+      - path: ben3/sample-ben3.pth
+";
+
+    #[test]
+    fn a_tool_is_read_with_the_files_it_loads_and_what_it_does() {
+        let catalog = parse(&tooled(TOOLS)).unwrap();
+        let ids: Vec<_> = catalog.tools.iter().map(|tool| tool.id.as_str()).collect();
+        assert_eq!(ids, ["sample-sr", "sample-ben3"]);
+        let upscaler = catalog.tool("sample-sr").unwrap();
+        assert_eq!(upscaler.kind, ToolKind::KandinskyImageSr);
+        assert_eq!(upscaler.kind.operation(), Operation::Upscale);
+        assert_eq!(upscaler.name, "Sample SR");
+        assert_eq!(upscaler.files.len(), 2);
+        let remover = catalog.tool("sample-ben3").unwrap();
+        assert_eq!(remover.kind.operation(), Operation::Cutout);
+        assert_eq!(
+            remover.missing(|path| path != "ben3/sample-ben3.pth"),
+            ["ben3/sample-ben3.pth"]
+        );
+        assert!(catalog.model("sample-sr").is_none(), "a tool is no model");
+        // the launcher installs both alike
+        let entries: Vec<_> = catalog.entries().map(|entry| entry.id).collect();
+        assert_eq!(
+            entries,
+            ["sample-xl", "sample-turbo-v1.2", "sample-sr", "sample-ben3"]
+        );
+        let entry = catalog.entry("sample-ben3").unwrap();
+        assert_eq!((entry.name, entry.files.len()), ("Sample BEN3", 1));
+        assert_eq!(entry.tool, Some(ToolKind::Ben3));
+        assert_eq!(catalog.entry("sample-xl").unwrap().tool, None);
+    }
+
+    #[test]
+    fn a_tool_loads_the_files_its_nodes_take_and_no_other() {
+        let tool = |kind: &str, files: &[&str]| {
+            let mut text = format!("  - id: odd\n    kind: {kind}\n    name: Odd\n    files:\n");
+            for path in files {
+                text = text + "      - path: " + path + "\n";
+            }
+            tooled(&format!("{TOOLS}{text}"))
+        };
+        let sr = "diffusion_models/sample-sr.safetensors";
+        let vae = "vae/sample-vae.safetensors";
+        let ben3 = "ben3/sample-ben3.pth";
+        refused(&tool("kandinsky-imagesr", &[sr]), &["`odd`", "VAE"]);
+        refused(&tool("kandinsky-imagesr", &[vae]), &["`odd`", "model file"]);
+        refused(
+            &tool("kandinsky-imagesr", &[ben3, vae]),
+            &["`odd`", "diffusion_models"],
+        );
+        refused(
+            &tool(
+                "kandinsky-imagesr",
+                &[sr, vae, "text_encoders/sample-te.safetensors"],
+            ),
+            &["`odd`", "text_encoder"],
+        );
+        refused(&tool("ben3", &[sr]), &["`odd`", "ben3/"]);
+        refused(&tool("ben3", &[ben3, vae]), &["`odd`", "vae"]);
+        refused(&tool("ben3", &[ben3, ben3]), &["`odd`", "twice"]);
+        refused(
+            &tool("ben3", &["ben3/elsewhere.pth"]),
+            &["`odd`", "not in the catalog"],
+        );
+        refused(&tool("upscaler", &[ben3]), &["upscaler"]);
+        refused(
+            &tooled(&TOOLS.replace(
+                "      - path: ben3/sample-ben3.pth\n",
+                "      - path: ben3/sample-ben3.pth\n        optional: true\n",
+            )),
+            &["`sample-ben3`", "optional"],
+        );
+        refused(
+            &tooled(&TOOLS.replace("name: Sample BEN3", "name: ' '")),
+            &["`sample-ben3`", "name"],
+        );
+        refused(
+            &tooled(&TOOLS.replace("id: sample-ben3", "id: Sample BEN3")),
+            &["Sample BEN3", "lowercase"],
+        );
+    }
+
+    #[test]
+    fn a_tool_and_a_model_do_not_share_an_id() {
+        refused(
+            &tooled(&TOOLS.replace("id: sample-ben3", "id: sample-xl")),
+            &["sample-xl", "twice"],
+        );
+        refused(&tooled(&format!("{TOOLS}{TOOLS}")), &["sample-sr", "twice"]);
+    }
+
+    #[test]
+    fn a_file_a_tool_alone_loads_is_loaded_and_one_nothing_loads_is_refused() {
+        assert!(parse(&tooled(TOOLS)).is_ok());
+        refused(
+            &tooled(TOOLS.split("  - id: sample-ben3").next().unwrap()),
+            &["ben3/sample-ben3.pth", "no model or tool loads it"],
+        );
+    }
+
+    #[test]
+    fn a_model_file_of_a_model_lies_where_its_loaders_look() {
+        refused(
+            &tooled(TOOLS).replace(
+                "      - path: checkpoints/sample-xl.safetensors\n",
+                "      - path: ben3/sample-ben3.pth\n",
+            ),
+            &["sample-xl", "ben3/"],
+        );
+    }
+
+    #[test]
+    fn a_merged_catalog_offers_the_tools_of_the_other_after_its_own() {
+        // the tools of another catalog of the same files, without its models
+        let tools_of = |text: &str| Catalog {
+            models: Vec::new(),
+            ..parse(text).unwrap()
+        };
+        let mut catalog = parse(&tooled(TOOLS)).unwrap();
+        catalog
+            .merge(tools_of(&tooled(
+                &TOOLS.replace("id: sample-", "id: other-"),
+            )))
+            .unwrap();
+        let ids: Vec<_> = catalog.tools.iter().map(|tool| tool.id.as_str()).collect();
+        assert_eq!(ids, ["sample-sr", "sample-ben3", "other-sr", "other-ben3"]);
+        let before = catalog.clone();
+        let error = catalog.merge(tools_of(&tooled(TOOLS))).unwrap_err();
+        assert!(error.contains("sample-sr"), "{error}");
+        assert_eq!(catalog, before);
+    }
+
+    #[test]
+    fn the_built_in_catalog_has_a_tool_of_each_operation() {
+        let catalog = parse(BUILT_IN).unwrap();
+        for operation in [Operation::Upscale, Operation::Cutout] {
+            assert!(
+                catalog
+                    .tools
+                    .iter()
+                    .any(|tool| tool.kind.operation() == operation),
+                "no tool that does {operation:?}"
             );
         }
     }

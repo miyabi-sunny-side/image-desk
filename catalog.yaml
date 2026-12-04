@@ -1,9 +1,9 @@
-# The models image-desk offers, built into the server. More catalogs of this form can be added
+# The models and the tools image-desk offers, built into the server. More catalogs of this form can be added
 # in the settings (`catalogs`).
 #
 # files: each file by its path inside the models/ folder of ComfyUI, with where it is fetched
 #   from (pinned to a revision), its SHA-256 and size, and its role: model, text_encoder, vae,
-#   lora or taesd. A role has its own folders (model: checkpoints, diffusion_models or unet;
+#   lora or taesd. A role has its own folders (model: checkpoints, diffusion_models, unet or ben3;
 #   text_encoder: text_encoders or clip; vae: vae; lora: loras; taesd: vae_approx).
 # models: in the order they are offered. Each loads files of the list above (one of role
 #   model; `optional: true` for one it can do without; `strength` for a LoRA), and has the
@@ -13,6 +13,11 @@
 #   of a family that edits pictures (minimax-h3-image, p-h3-image, qwen-image-2.1) draws no
 #   drafts and has no `gacha`; it may be sampled along written-down `sigmas` instead of the
 #   steps of its scheduler.
+# tools: in the order they are offered. Each does one thing with a picture of the shelf and is
+#   run by the nodes of its kind, which load its files: kandinsky-imagesr makes it twice as
+#   large (its model in diffusion_models, and a VAE), ben3 takes its background out (its model
+#   in ben3, a folder of model files of tools alone). A tool loads all its files, none of them
+#   optional.
 
 files:
   # SDXL / Illustrious
@@ -167,6 +172,26 @@ files:
     sha256: bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9
     size: 675509688
     role: vae
+
+  # Kandinsky ImageSR 2.0 (Kandinsky Lab's model as one file for ComfyUI, MIT), with the
+  # FLUX.1 VAE (Apache-2.0) from Comfy-Org's files of Z-Image-Turbo, which needs no account
+  diffusion_models/kandinsky_imagesr_2.0.safetensors:
+    url: https://huggingface.co/hmdlsk/Kandinsky-ImageSR-2.0-ComfyUI-Unofficial/resolve/42c2565e8a03ba0ae5d9d496e6714170710eddd0/kandinsky_imagesr_2.0.safetensors
+    sha256: 56e2a496735be188faf8750a21e5221281e0ddf639ae15bf9947d6942c84fc3c
+    size: 10250310160
+    role: model
+  vae/ae.safetensors:
+    url: https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/vae/ae.safetensors
+    sha256: afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38
+    size: 335304388
+    role: vae
+
+  # BEN3 (PramaLLC, MIT)
+  ben3/ben3.pth:
+    url: https://huggingface.co/PramaLLC/BEN3/resolve/7b3e49e2b12e5ea3fc18ca52a410dc9fe3e9f538/ben3.pth
+    sha256: 9cdac727cb8df75158fc996af8c311b5f61590e638710b6b8af3c6eee4f90e97
+    size: 464534494
+    role: model
 
 models:
   # Illustrious publishes no sampler settings; these are the ones its derivatives recommend.
@@ -354,3 +379,17 @@ models:
       cfg: 1.0
       sampler: euler
       scheduler: simple
+
+tools:
+  - id: kandinsky-imagesr-2.0
+    kind: kandinsky-imagesr
+    name: Kandinsky ImageSR 2.0
+    files:
+      - path: diffusion_models/kandinsky_imagesr_2.0.safetensors
+      - path: vae/ae.safetensors
+
+  - id: ben3
+    kind: ben3
+    name: BEN3
+    files:
+      - path: ben3/ben3.pth

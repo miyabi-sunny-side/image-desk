@@ -138,7 +138,20 @@ async fn models(State(desk): State<Desk>) -> Response {
         .has_nodes(&comfyui::INPAINT_NODES)
         .await
         .unwrap_or(false);
-    Json(models::answer(&desk.catalog, &installed, inpaint)).into_response()
+    // each kind of tool of the catalogs asked once
+    let mut kinds: Vec<(image_desk_catalog::ToolKind, bool)> = Vec::new();
+    for kind in desk.catalog.tools.iter().map(|tool| tool.kind) {
+        if !kinds.iter().any(|(known, _)| *known == kind) {
+            let has = desk
+                .comfyui
+                .has_nodes(comfyui::tool_nodes(kind))
+                .await
+                .unwrap_or(false);
+            kinds.push((kind, has));
+        }
+    }
+    let nodes = |kind| kinds.contains(&(kind, true));
+    Json(models::answer(&desk.catalog, &installed, inpaint, &nodes)).into_response()
 }
 
 async fn api_not_found() -> impl IntoResponse {

@@ -1,7 +1,7 @@
 //! The shelf of finished pictures of the binary, and the edits made from it by a stand-in for
 //! ComfyUI: pictures brought and refused, the pictures of an edit uploaded once into a folder
 //! of its own and loaded by its graph, and a finished picture of a gacha edited by one model
-//! and the result by another.
+//! and the result by another; and the tools, which cut a picture out and make it larger.
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -33,6 +33,17 @@ files:
   checkpoints/xl-one.safetensors: {model}
   text_encoders/te.safetensors: {te}
   vae/vae.safetensors: {vae}
+  diffusion_models/sr.safetensors: {model}
+  ben3/sample-ben3.pth: {model}
+tools:
+  - id: test-sr
+    kind: kandinsky-imagesr
+    name: SR
+    files: [{{path: diffusion_models/sr.safetensors}}, {{path: vae/vae.safetensors}}]
+  - id: test-ben3
+    kind: ben3
+    name: BEN3
+    files: [{{path: ben3/sample-ben3.pth}}]
 models:
   - id: xl-one
     family: sdxl
@@ -68,8 +79,15 @@ const LISTS: &[Listed] = &[
     (
         "UNETLoader",
         "unet_name",
-        &["anima-one.safetensors", "edit-one.safetensors"],
+        &[
+            "anima-one.safetensors",
+            "edit-one.safetensors",
+            "sr.safetensors",
+        ],
     ),
+    ("KandinskySRModelLoader", "model_name", &["sr.safetensors"]),
+    ("KandinskySRUpscale", "image", &[]),
+    ("BEN3RemoveBackground", "model_name", &["sample-ben3.pth"]),
     ("CLIPLoader", "clip_name", &["te.safetensors"]),
     ("VAELoader", "vae_name", &["vae.safetensors"]),
     (
@@ -737,4 +755,207 @@ async fn an_inpaint_is_refused_while_comfyui_lacks_its_nodes() {
         )
         .await;
     assert_eq!(status, 201, "the rest of the desk goes on");
+}
+
+/// The pixels of `png` as RGBA, with its size.
+fn rgba(png: &[u8]) -> ((u32, u32), Vec<u8>) {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().expect("a PNG");
+    let mut data = vec![0; reader.output_buffer_size().expect("a size")];
+    let frame = reader.next_frame(&mut data).expect("its pixels");
+    let channels = frame.color_type.samples();
+    let pixels = data[..frame.buffer_size()]
+        .chunks(channels)
+        .flat_map(|pixel| match channels {
+            4 => pixel.to_vec(),
+            _ => vec![pixel[0], pixel[1], pixel[2], 255],
+        })
+        .collect();
+    ((frame.width, frame.height), pixels)
+}
+
+/// Whether the WebP `webp` has alpha.
+fn webp_alpha(webp: &[u8]) -> bool {
+    image_webp::WebPDecoder::new(std::io::Cursor::new(webp))
+        .expect("a WebP")
+        .has_alpha()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_is_cut_out_and_made_twice_as_large_keeping_what_is_transparent() {
+    let rig = Rig::start().await;
+    let (_, models) = rig.get("/api/models").await;
+    // the built-in tools, whose files the stand-in has not, and those of the test
+    let tools: Vec<(&Value, &Value, &Value)> = models["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| (&tool["id"], &tool["does"], &tool["available"]))
+        .collect();
+    assert_eq!(
+        tools[2..],
+        [
+            (&json!("test-sr"), &json!("upscale"), &json!(true)),
+            (&json!("test-ben3"), &json!("cutout"), &json!(true))
+        ]
+    );
+    assert_eq!(tools[0].2, &json!(false));
+    let (_, brought) = rig.import("sea.png", patterned(64, 48)).await;
+    let (status, cut) = rig
+        .post("/api/cutouts", &json!({"picture": brought["id"]}))
+        .await;
+    assert_eq!(status, 201, "{cut}");
+    assert_eq!(
+        (
+            &cut["recipe"]["tool"],
+            &cut["recipe"]["model"],
+            &cut["recipe"]["inputs"],
+            &cut["finals"][0]["kind"]
+        ),
+        (
+            &json!("cutout"),
+            &json!("test-ben3"),
+            &json!([brought["id"]]),
+            &json!("edit")
+        )
+    );
+    let cut = rig.made(&cut["id"]).await;
+    let made = &cut["finals"][0];
+    assert_eq!((&made["width"], &made["height"]), (&json!(64), &json!(48)));
+    let graph = rig.painter.graph(rig.painter.prompts().last().unwrap());
+    assert_eq!(graph["cutout"]["class_type"], "BEN3RemoveBackground");
+    assert_eq!(graph["cutout"]["inputs"]["model_name"], "sample-ben3.pth");
+    assert_eq!(
+        graph["load"]["inputs"]["image"],
+        rig.upload_name(&brought["id"]).await
+    );
+    // kept, served and shrunk with its transparency
+    let (_, whole) = rig
+        .bytes(
+            &rig.server
+                .url(&format!("/api/finals/{}/picture", made["id"])),
+        )
+        .await;
+    let ((width, _), pixels) = rgba(&whole);
+    let alpha =
+        |pixels: &[u8], width: u32, x: u32, y: u32| pixels[((y * width + x) * 4 + 3) as usize];
+    assert_eq!(
+        (alpha(&pixels, width, 2, 2), alpha(&pixels, width, 60, 40)),
+        (255, 0)
+    );
+    let (_, small) = rig
+        .bytes(&rig.server.url(&format!("/api/finals/{}/small", made["id"])))
+        .await;
+    assert!(
+        webp_alpha(&small),
+        "its small picture is transparent where it is"
+    );
+
+    // made twice as large, it stays transparent where it was
+    let (status, larger) = rig
+        .post("/api/upscales", &json!({"picture": made["id"]}))
+        .await;
+    assert_eq!(status, 201, "{larger}");
+    assert_eq!(
+        (&larger["recipe"]["tool"], &larger["recipe"]["model"]),
+        (&json!("upscale"), &json!("test-sr"))
+    );
+    let larger = rig.made(&larger["id"]).await;
+    let made_larger = &larger["finals"][0];
+    assert_eq!(
+        (&made_larger["width"], &made_larger["height"]),
+        (&json!(128), &json!(96))
+    );
+    let graph = rig.painter.graph(rig.painter.prompts().last().unwrap());
+    assert_eq!(graph["upscale"]["class_type"], "KandinskySRUpscale");
+    assert_eq!(graph["upscale"]["inputs"]["upscale_factor"], "2");
+    assert_eq!(graph["model"]["inputs"]["model_name"], "sr.safetensors");
+    let (_, whole) = rig
+        .bytes(
+            &rig.server
+                .url(&format!("/api/finals/{}/picture", made_larger["id"])),
+        )
+        .await;
+    let ((width, height), pixels) = rgba(&whole);
+    assert_eq!((width, height), (128, 96));
+    assert_eq!(
+        (alpha(&pixels, width, 4, 4), alpha(&pixels, width, 120, 90)),
+        (255, 0)
+    );
+    // both are on the shelf as edits, and neither is a prompt of the history
+    let (_, listed) = rig.get("/api/finals?kind=edit").await;
+    assert_eq!(listed["finals"].as_array().unwrap().len(), 2);
+    let (_, history) = rig.get("/api/history").await;
+    assert_eq!(history["history"], json!([]), "{history}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_is_refused_without_its_nodes_or_files_or_for_a_picture_too_large() {
+    let lists: Vec<Listed> = LISTS
+        .iter()
+        .filter(|(node, _, _)| !node.starts_with("KandinskySR"))
+        .map(|&(node, input, names)| {
+            if node == "BEN3RemoveBackground" {
+                (node, input, &[] as &'static [&'static str])
+            } else {
+                (node, input, names)
+            }
+        })
+        .collect();
+    let rig = Rig::with(&lists).await;
+    let (_, models) = rig.get("/api/models").await;
+    assert_eq!(
+        (
+            &models["tools"][2]["nodes"],
+            &models["tools"][2]["available"]
+        ),
+        (&json!(false), &json!(false))
+    );
+    assert_eq!(
+        models["tools"][3]["missing"],
+        json!(["ben3/sample-ben3.pth"])
+    );
+    let (_, brought) = rig.import("sea.png", patterned(64, 48)).await;
+    let (status, told) = rig
+        .post("/api/upscales", &json!({"picture": brought["id"]}))
+        .await;
+    assert_eq!(status, 409, "{told}");
+    assert!(
+        told["error"]
+            .as_str()
+            .unwrap()
+            .contains("ComfyUI-KSR-Unofficial"),
+        "{told}"
+    );
+    let (status, told) = rig
+        .post("/api/cutouts", &json!({"picture": brought["id"]}))
+        .await;
+    assert_eq!(status, 400, "{told}");
+    assert!(
+        told["error"]
+            .as_str()
+            .unwrap()
+            .contains("does not have ben3/"),
+        "{told}"
+    );
+    let (status, _) = rig.post("/api/cutouts", &json!({"picture": 987_654})).await;
+    assert_eq!(status, 404);
+    let (status, told) = rig
+        .post(
+            "/api/cutouts",
+            &json!({"picture": brought["id"], "tool": "test-sr"}),
+        )
+        .await;
+    assert_eq!(status, 400, "{told}");
+
+    // twice as large is more than a picture of the shelf
+    let rig = Rig::start().await;
+    let (status, wide) = rig.import("wide.png", png(4100, 16)).await;
+    assert_eq!(status, 201, "{wide}");
+    let (status, told) = rig
+        .post("/api/upscales", &json!({"picture": wide["id"]}))
+        .await;
+    assert_eq!(status, 400, "{told}");
+    assert!(told["error"].as_str().unwrap().contains("8192"), "{told}");
 }

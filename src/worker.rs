@@ -38,8 +38,8 @@ pub struct Worker {
 /// What the worker remembers from one job to the next.
 #[derive(Default)]
 struct Memory {
-    /// The family of the model last given to `ComfyUI`.
-    last: Option<image_desk_catalog::Family>,
+    /// What the job last given to `ComfyUI` had it hold.
+    last: Option<crate::orders::Holds>,
     /// The files `ComfyUI` has of the model last drawn, by its id, and since when.
     files: Option<(String, Instant, Installed)>,
     /// The pictures uploaded, by their names, as `LoadImage` loads them, and when.
@@ -50,8 +50,8 @@ impl Worker {
     /// Draws the jobs, as long as the desk runs.
     pub async fn work(self) {
         let mut memory = Memory {
-            last: self.jobs.last_family().unwrap_or_else(|error| {
-                tracing::error!(?error, "the family last drawn could not be read");
+            last: self.jobs.last_holds().unwrap_or_else(|error| {
+                tracing::error!(?error, "what was last drawn with could not be read");
                 None
             }),
             files: None,
@@ -157,14 +157,15 @@ impl Worker {
         run: &mut Run,
         memory: &mut Memory,
     ) -> Step {
-        let family = job.recipe.family;
-        if queue::free_before(self.manage_models, memory.last, family) {
-            tracing::info!(from = ?memory.last, to = ?family, "ComfyUI lets go of its models");
-            if let Err(why) = self.comfyui.let_go().await {
-                return Step::Unavailable(why);
+        if let Some(holds) = job.recipe.holds() {
+            if queue::free_before(self.manage_models, memory.last, holds) {
+                tracing::info!(from = ?memory.last, to = ?holds, "ComfyUI lets go of its models");
+                if let Err(why) = self.comfyui.let_go().await {
+                    return Step::Unavailable(why);
+                }
             }
+            memory.last = Some(holds);
         }
-        memory.last = Some(family);
         tracing::info!(job = job.id, %prompt, seed = job.seed, "given to ComfyUI");
         run.sent(self.comfyui.submit(graph, prompt).await)
     }
@@ -172,6 +173,9 @@ impl Worker {
     /// The graph that draws `job`, or what to do instead.
     async fn graph(&self, job: &Job, memory: &mut Memory) -> Result<serde_json::Value, Step> {
         let recipe = &job.recipe;
+        if let Some(operation) = recipe.tool {
+            return self.tool_graph(recipe, operation, memory).await;
+        }
         let model = self.catalog.model(&recipe.model).ok_or_else(|| {
             Step::Fail(format!(
                 "there is no model `{}` in the catalogs any more",
@@ -249,6 +253,45 @@ impl Worker {
         graph.map_err(Step::Fail)
     }
 
+    /// The graph that has the tool of `recipe` do `operation` to its picture, or what to do
+    /// instead.
+    async fn tool_graph(
+        &self,
+        recipe: &crate::orders::Recipe,
+        operation: image_desk_catalog::Operation,
+        memory: &mut Memory,
+    ) -> Result<serde_json::Value, Step> {
+        let tool = self
+            .catalog
+            .tool(&recipe.model)
+            .filter(|tool| tool.kind.operation() == operation)
+            .ok_or_else(|| {
+                Step::Fail(format!(
+                    "there is no tool `{}` that does a {} in the catalogs any more",
+                    recipe.model,
+                    crate::orders::operation_word(operation)
+                ))
+            })?;
+        let installed = self
+            .comfyui
+            .installed(tool.files.iter().map(|used| used.path.as_str()))
+            .await
+            .map_err(Step::Unavailable)?;
+        let missing = tool.missing(|path| installed.has(path));
+        if !missing.is_empty() {
+            return Err(Step::Fail(format!(
+                "ComfyUI does not have {}",
+                missing.join(", ")
+            )));
+        }
+        let pictures = self.uploaded(&recipe.inputs, memory).await?;
+        let picture = pictures
+            .first()
+            .ok_or_else(|| Step::Fail("the work of a tool on no picture".into()))?;
+        let listed = |path: &str| installed.name(path).map(str::to_owned);
+        graph::tool(&self.catalog, tool, picture, &listed).map_err(Step::Fail)
+    }
+
     /// Uploads the finished pictures `inputs` an edit is made from into the folder [`UPLOADS`]
     /// of the input of `ComfyUI`, but those uploaded lately, and answers with the names
     /// `LoadImage` loads them by.
@@ -309,13 +352,30 @@ impl Worker {
         picture::kept_outside(&original, drawn, &mask)
     }
 
+    /// `larger`, the picture `ComfyUI` showed for the upscale `job`, with the alpha its
+    /// picture has grown to its size.
+    fn alpha_grown(&self, job: &Job, larger: &[u8]) -> Result<Vec<u8>, String> {
+        let input = *job
+            .recipe
+            .inputs
+            .first()
+            .ok_or("the work of a tool on no picture")?;
+        let original = self
+            .jobs
+            .picture(Kind::Final, input, crate::jobs::Size::Whole)
+            .map_err(|error| format!("picture {input} cannot be read: {error:?}"))?;
+        picture::alpha_grown(&original, larger)
+    }
+
     /// Keeps `bytes`, the picture `ComfyUI` showed for `job`, as a small WebP, and a finished
     /// picture as the PNG it is beside it.
     fn keep(&self, job: &Job, bytes: &[u8]) {
-        // an inpaint keeps what its mask does not paint as it was, to the bit
-        let kept = match job.recipe.strength {
-            Some(_) => self.kept_outside(job, bytes),
-            None => Ok(bytes.to_vec()),
+        let kept = match (job.recipe.strength, job.recipe.tool) {
+            // an inpaint keeps what its mask does not paint as it was, to the bit
+            (Some(_), _) => self.kept_outside(job, bytes),
+            // an upscale keeps what of its picture is transparent, which its nodes lose
+            (_, Some(image_desk_catalog::Operation::Upscale)) => self.alpha_grown(job, bytes),
+            _ => Ok(bytes.to_vec()),
         };
         let bytes = match kept {
             Ok(bytes) => bytes,

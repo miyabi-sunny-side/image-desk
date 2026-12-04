@@ -36,6 +36,7 @@ pub fn lister(path: &str) -> Option<(Lister, String)> {
         "vae" => lister("VAELoader", "vae_name"),
         "vae_approx" => return Some((lister("VAELoader", "vae_name"), tiny(inside))),
         "loras" => lister("LoraLoaderModelOnly", "lora_name"),
+        "ben3" => lister("BEN3RemoveBackground", "model_name"),
         _ => return None,
     };
     Some((by, inside.to_owned()))
@@ -666,6 +667,30 @@ pub const INPAINT_NODES: [&str; 2] = ["InpaintCropImproved", "InpaintStitchImpro
 pub const INPAINT_PACKAGE: &str =
     "lquesada/ComfyUI-Inpaint-CropAndStitch at 6005efc02f7745649118edd89cdd084c2b9bd3ae";
 
+/// The nodes a tool of `kind` is run by, which ComfyUI does not bring.
+#[must_use]
+pub const fn tool_nodes(kind: image_desk_catalog::ToolKind) -> &'static [&'static str] {
+    match kind {
+        image_desk_catalog::ToolKind::KandinskyImageSr => {
+            &["KandinskySRModelLoader", "KandinskySRUpscale"]
+        }
+        image_desk_catalog::ToolKind::Ben3 => &["BEN3RemoveBackground"],
+    }
+}
+
+/// The custom nodes a tool of `kind` needs, at the commit the desk is run with.
+#[must_use]
+pub const fn tool_package(kind: image_desk_catalog::ToolKind) -> &'static str {
+    match kind {
+        image_desk_catalog::ToolKind::KandinskyImageSr => {
+            "the-aSak/ComfyUI-KSR-Unofficial at d4d6038c91edf41ce6785ab36b848fe557d4c55e"
+        }
+        image_desk_catalog::ToolKind::Ben3 => {
+            "custom nodes that have BEN3RemoveBackground, as the README tells"
+        }
+    }
+}
+
 /// The name `LoadImage` loads an upload by, as `ComfyUI` answered it: its folder and its
 /// name.
 fn uploaded_name(answer: &Value) -> Result<String, String> {
@@ -772,6 +797,15 @@ mod tests {
             ("text_encoders/a.gguf", CLIP_GGUF, "a.gguf"),
             ("vae/a.safetensors", VAE, "a.safetensors"),
             ("loras/Sub/a.safetensors", LORAS, "Sub/a.safetensors"),
+            // the model of a tool, by the node that loads it
+            (
+                "ben3/ben3.pth",
+                Lister {
+                    node: "BEN3RemoveBackground",
+                    input: "model_name",
+                },
+                "ben3.pth",
+            ),
         ] {
             assert_eq!(lister(path), Some((by, name.to_owned())), "{path}");
         }

@@ -266,6 +266,11 @@ const MIGRATIONS: &[&str] = &[
         png BLOB NOT NULL
     );
     ",
+    // 9: the work of the tools: an edit of one picture by a tool of the catalogs (its id kept
+    // as the model), which tells what it did and has no family
+    "
+    ALTER TABLE orders ADD COLUMN tool TEXT CHECK (tool IN ('upscale', 'cutout'));
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the

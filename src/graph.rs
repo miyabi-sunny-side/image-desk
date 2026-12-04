@@ -2,7 +2,7 @@
 //! families of models differ in how they are loaded and in their empty latent; the sampling
 //! is the same for all of them, so that a draft and the finished picture of one seed are the
 //! same picture at two points of one schedule.
-use image_desk_catalog::{Catalog, Family, Gacha, Model, Role, Settings};
+use image_desk_catalog::{Catalog, Family, Gacha, Model, Role, Settings, Tool, ToolKind};
 use serde_json::{Map, Value, json};
 
 use crate::picture;
@@ -533,6 +533,74 @@ pub fn inpaint(
         "PreviewImage",
         json!({"images": link("stitch", 0)}),
     );
+    Ok(Value::Object(nodes.0))
+}
+
+/// The graph that has `tool` of `catalog` do its work on `picture` (as `LoadImage` loads it),
+/// with the settings of its makers' reference: Kandinsky `ImageSR` makes it twice as large (at
+/// creativity 4 of 8, its tiles overlapping by a quarter, its weights as they are), BEN3 takes
+/// its background out, leaving it transparent. `listed` names a file as [`graph`] says.
+///
+/// # Errors
+///
+/// Tells which file of the tool is not there.
+pub fn tool(
+    catalog: &Catalog,
+    tool: &Tool,
+    picture: &str,
+    listed: &dyn Fn(&str) -> Option<String>,
+) -> Result<Value, String> {
+    // the name each file of a role goes by in its loader's list
+    let named = |role: Role| -> Result<String, String> {
+        let path = tool
+            .files
+            .iter()
+            .map(|used| used.path.as_str())
+            .find(|path| catalog.file(path).is_some_and(|file| file.role == role))
+            .ok_or_else(|| format!("`{}` loads no file of the role {role:?}", tool.id))?;
+        listed(path).ok_or_else(|| format!("ComfyUI does not have {path}"))
+    };
+    let mut nodes = Nodes::default();
+    nodes.add("load", "LoadImage", json!({"image": picture}));
+    let made = match tool.kind {
+        ToolKind::KandinskyImageSr => {
+            nodes.add(
+                "model",
+                "KandinskySRModelLoader",
+                json!({"model_name": named(Role::Model)?, "weight_dtype": "default"}),
+            );
+            nodes.add("vae", "VAELoader", json!({"vae_name": named(Role::Vae)?}));
+            nodes.add(
+                "upscale",
+                "KandinskySRUpscale",
+                json!({
+                    "sr_model": link("model", 0),
+                    "vae": link("vae", 0),
+                    "image": link("load", 0),
+                    "upscale_factor": "2",
+                    "creativity": 4,
+                    "overlap": 0.25,
+                    "tile_batch_size": 1,
+                }),
+            );
+            "upscale"
+        }
+        ToolKind::Ben3 => {
+            nodes.add(
+                "cutout",
+                "BEN3RemoveBackground",
+                json!({
+                    "image": link("load", 0),
+                    "model_name": named(Role::Model)?,
+                    "background": "transparent",
+                    "batch_size": 1,
+                    "precision": "fp16",
+                }),
+            );
+            "cutout"
+        }
+    };
+    nodes.add(PICTURE, "PreviewImage", json!({"images": link(made, 0)}));
     Ok(Value::Object(nodes.0))
 }
 
@@ -1155,6 +1223,112 @@ models:
             class(&graph, source(&graph, sample, "sigmas").0),
             "ManualSigmas"
         );
+    }
+
+    /// A catalog of a tool of each kind, of made-up files, in subfolders as ComfyUI lists them.
+    fn tools() -> Catalog {
+        image_desk_catalog::parse(&format!(
+            "\
+files:
+  diffusion_models/sr/sample-sr.safetensors: {{url: https://example.com/f, sha256: {SUM}, size: 1, role: model}}
+  vae/sample-ae.safetensors: {{url: https://example.com/f, sha256: {SUM}, size: 1, role: vae}}
+  ben3/sample-ben3.pth: {{url: https://example.com/f, sha256: {SUM}, size: 1, role: model}}
+tools:
+  - id: sr
+    kind: kandinsky-imagesr
+    name: SR
+    files: [{{path: diffusion_models/sr/sample-sr.safetensors}}, {{path: vae/sample-ae.safetensors}}]
+  - id: ben3
+    kind: ben3
+    name: BEN3
+    files: [{{path: ben3/sample-ben3.pth}}]
+"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_upscale_makes_the_picture_twice_as_large_with_kandinsky_imagesr() {
+        let catalog = tools();
+        let sr = catalog.tool("sr").unwrap();
+        let graph = tool(&catalog, sr, "image-desk/aa.png", &everything).unwrap();
+        whole(&graph);
+        let (upscale, slot) = source(&graph, PICTURE, "images");
+        assert_eq!(class(&graph, PICTURE), "PreviewImage");
+        assert_eq!(
+            (class(&graph, upscale).as_str(), slot),
+            ("KandinskySRUpscale", 0)
+        );
+        let inputs = &node(&graph, upscale)["inputs"];
+        // the settings of the reference: twice, its middle creativity, a quarter of overlap
+        for (input, value) in [
+            ("upscale_factor", json!("2")),
+            ("creativity", json!(4)),
+            ("overlap", json!(0.25)),
+            ("tile_batch_size", json!(1)),
+        ] {
+            assert_eq!(inputs[input], value, "{input}");
+        }
+        let (image, _) = source(&graph, upscale, "image");
+        assert_eq!(
+            node(&graph, image),
+            &json!({"class_type": "LoadImage", "inputs": {"image": "image-desk/aa.png"}})
+        );
+        let (model, _) = source(&graph, upscale, "sr_model");
+        assert_eq!(
+            node(&graph, model),
+            &json!({"class_type": "KandinskySRModelLoader", "inputs": {"model_name": "sr/sample-sr.safetensors", "weight_dtype": "default"}})
+        );
+        let (vae, _) = source(&graph, upscale, "vae");
+        assert_eq!(
+            node(&graph, vae),
+            &json!({"class_type": "VAELoader", "inputs": {"vae_name": "sample-ae.safetensors"}})
+        );
+    }
+
+    #[test]
+    fn a_cutout_takes_the_background_out_with_ben3_leaving_it_transparent() {
+        let catalog = tools();
+        let ben3 = catalog.tool("ben3").unwrap();
+        let graph = tool(&catalog, ben3, "image-desk/aa.png", &everything).unwrap();
+        whole(&graph);
+        let (cutout, slot) = source(&graph, PICTURE, "images");
+        assert_eq!(
+            (class(&graph, cutout).as_str(), slot),
+            ("BEN3RemoveBackground", 0),
+            "its picture, not its mask"
+        );
+        let inputs = &node(&graph, cutout)["inputs"];
+        for (input, value) in [
+            ("model_name", json!("sample-ben3.pth")),
+            ("background", json!("transparent")),
+            ("batch_size", json!(1)),
+            ("precision", json!("fp16")),
+        ] {
+            assert_eq!(inputs[input], value, "{input}");
+        }
+        let (image, _) = source(&graph, cutout, "image");
+        assert_eq!(node(&graph, image)["inputs"]["image"], "image-desk/aa.png");
+    }
+
+    #[test]
+    fn a_tool_is_not_run_without_its_files() {
+        let catalog = tools();
+        for (id, path) in [
+            ("sr", "vae/sample-ae.safetensors"),
+            ("sr", "diffusion_models/sr/sample-sr.safetensors"),
+            ("ben3", "ben3/sample-ben3.pth"),
+        ] {
+            let paths: &'static [&'static str] = Box::leak(Box::new([path]));
+            let error = tool(
+                &catalog,
+                catalog.tool(id).unwrap(),
+                "a.png",
+                &all_but(paths),
+            )
+            .unwrap_err();
+            assert!(error.contains(path), "{error}");
+        }
     }
 
     #[test]

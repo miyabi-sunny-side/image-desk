@@ -412,7 +412,7 @@ mod tests {
     fn recipe(model: &str, positive: &str, negative: &str, width: u32) -> Recipe {
         Recipe {
             model: model.into(),
-            family: Family::Anima,
+            family: Some(Family::Anima),
             positive: positive.into(),
             negative: negative.into(),
             sent: Prompts {
@@ -431,6 +431,7 @@ mod tests {
             gacha: Some(Gacha { cut: 0.4 }),
             inputs: Vec::new(),
             strength: None,
+            tool: None,
         }
     }
 
@@ -489,7 +490,7 @@ mod tests {
                 positive: prompt.into(),
                 negative: String::new(),
             },
-            family: Family::PH3Image,
+            family: Some(Family::PH3Image),
             gacha: None,
             inputs,
             ..recipe("editor", prompt, "", 1024)

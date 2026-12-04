@@ -2,7 +2,6 @@
 //! next, how a job that is drawn goes on from what `ComfyUI` answers (after a restart too),
 //! and whether `ComfyUI` lets go of its models before the next one. `ComfyUI` is given one job
 //! at a time.
-use image_desk_catalog::Family;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -62,10 +61,11 @@ pub fn next(open: &[Open]) -> Option<i64> {
 }
 
 /// Whether `ComfyUI` is to let go of the models it holds before a job of `next` is drawn,
-/// when the last job given to it was of `last`: when the family changes, and only where the
-/// desk manages the models (`manage`), not where a router in front of `ComfyUI` does.
+/// when the last job given to it was of `last`: when the family (or the tool) changes, and
+/// only where the desk manages the models (`manage`), not where a router in front of `ComfyUI`
+/// does.
 #[must_use]
-pub fn free_before(manage: bool, last: Option<Family>, next: Family) -> bool {
+pub fn free_before<T: PartialEq + Copy>(manage: bool, last: Option<T>, next: T) -> bool {
     manage && last.is_some_and(|last| last != next)
 }
 
@@ -275,7 +275,9 @@ mod tests {
 
     #[test]
     fn comfyui_lets_go_of_its_models_when_the_family_changes_and_the_desk_manages_them() {
-        use Family::{Anima, MossImage, Sdxl};
+        use crate::orders::Holds;
+        use image_desk_catalog::Family::{Anima, MossImage, Sdxl};
+        use image_desk_catalog::Operation::{Cutout, Upscale};
         assert!(free_before(true, Some(Anima), MossImage));
         assert!(free_before(true, Some(MossImage), Sdxl));
         assert!(!free_before(true, Some(Anima), Anima), "the same family");
@@ -283,6 +285,22 @@ mod tests {
         assert!(!free_before(true, None, Anima));
         // a router in front of ComfyUI lets go of them itself
         assert!(!free_before(false, Some(Anima), MossImage));
+        // a tool is held as a family is
+        assert!(free_before(
+            true,
+            Some(Holds::Family(Anima)),
+            Holds::Tool(Upscale)
+        ));
+        assert!(free_before(
+            true,
+            Some(Holds::Tool(Upscale)),
+            Holds::Tool(Cutout)
+        ));
+        assert!(!free_before(
+            true,
+            Some(Holds::Tool(Cutout)),
+            Holds::Tool(Cutout)
+        ));
     }
 
     #[test]

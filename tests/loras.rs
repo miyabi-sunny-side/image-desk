@@ -71,11 +71,6 @@ const LISTS: &[Listed] = &[
     ),
     ("CLIPLoader", "clip_name", &["te.safetensors"]),
     ("VAELoader", "vae_name", &["vae.safetensors"]),
-    (
-        "LoraLoaderModelOnly",
-        "lora_name",
-        &["image-desk/civitai-2002.safetensors"],
-    ),
 ];
 
 /// The file of a made-up LoRA: bytes of no meaning.
@@ -145,7 +140,29 @@ impl Rig {
             http: reqwest::Client::new(),
         };
         rig.restart();
+        // ComfyUI lists the LoRA of version 2002 where this desk installs it
+        let listed: &'static str = Box::leak(rig.lora_name(2002).into_boxed_str());
+        let names: &'static [&'static str] = Box::leak(Box::new([listed]));
+        rig.painter
+            .world()
+            .lists
+            .push(("LoraLoaderModelOnly", "lora_name", names));
         rig
+    }
+
+    /// The folder of the LoRAs of this desk, in `loras/`: the number of its database.
+    fn folder(&self) -> String {
+        let database = self.home.path().join("state/image-desk/image-desk.sqlite3");
+        let instance: i64 = rusqlite::Connection::open(database)
+            .expect("the database of the desk")
+            .query_row("SELECT instance FROM desk", [], |row| row.get(0))
+            .expect("its number");
+        format!("image-desk/{:016x}", instance.cast_unsigned())
+    }
+
+    /// The name ComfyUI lists the LoRA of version `id` by, as this desk installs it.
+    fn lora_name(&self, id: u64) -> String {
+        format!("{}/civitai-{id}.safetensors", self.folder())
     }
 
     /// Ends the binary as a crash would, if it runs, and starts it again.
@@ -170,7 +187,7 @@ impl Rig {
     fn file(&self, id: u64) -> PathBuf {
         self.home
             .path()
-            .join(format!("models/loras/image-desk/civitai-{id}.safetensors"))
+            .join(format!("models/loras/{}", self.lora_name(id)))
     }
 
     fn part(&self, id: u64) -> PathBuf {
@@ -476,7 +493,7 @@ async fn a_lora_is_drawn_with_alike_in_a_draft_and_its_finished_picture() {
     assert_eq!(status, 201, "{gacha}");
     assert_eq!(
         gacha["recipe"]["loras"],
-        json!([{"name": "sea_view", "file": "loras/image-desk/civitai-2002.safetensors",
+        json!([{"name": "sea_view", "file": format!("loras/{}", rig.lora_name(2002)),
                 "strength": 0.5}])
     );
     rig.until(&format!("/api/gachas/{}", gacha["id"]), "drawn", |gacha| {
@@ -500,7 +517,7 @@ async fn a_lora_is_drawn_with_alike_in_a_draft_and_its_finished_picture() {
         .iter()
         .map(|prompt| rig.painter.graph(prompt))
         .collect();
-    let with = vec![(json!("image-desk/civitai-2002.safetensors"), json!(0.5))];
+    let with = vec![(json!(rig.lora_name(2002)), json!(0.5))];
     assert_eq!(
         graphs.iter().map(loras).collect::<Vec<_>>(),
         [Vec::new(), with.clone(), with],

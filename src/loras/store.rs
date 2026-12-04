@@ -8,7 +8,8 @@ use crate::tags::lookup::Refused;
 
 type Result<T> = std::result::Result<T, Refused>;
 
-/// The folder of the `loras` of ComfyUI the desk keeps its LoRAs in.
+/// The folder of the `loras` of ComfyUI the desks keep their LoRAs in, each in a folder of its
+/// own in it (see [`file_of`]).
 pub const FOLDER: &str = "loras/image-desk";
 
 /// The strength a LoRA is drawn at when a prompt does not tell.
@@ -69,10 +70,13 @@ pub struct Changes {
 #[serde(transparent)]
 pub struct Chosen(pub Option<Family>);
 
-/// The file of the version `version_id` in the models folder of ComfyUI.
+/// The file of the version `version_id` in the models folder of ComfyUI, as the desk of the
+/// database `instance` installs it: in a folder of that desk, named by the number of its
+/// database, so that desks that share a ComfyUI (and its models folder) never share a LoRA,
+/// nor its part while it is fetched. A LoRA installed before keeps the file it was given.
 #[must_use]
-pub fn file_of(version_id: u64) -> String {
-    format!("{FOLDER}/civitai-{version_id}.safetensors")
+pub fn file_of(instance: u64, version_id: u64) -> String {
+    format!("{FOLDER}/{instance:016x}/civitai-{version_id}.safetensors")
 }
 
 /// Adds the LoRA of `version`, asked for at `site`, as `name`, at `now`, to be fetched.
@@ -104,6 +108,7 @@ pub fn add(
             version.id, version.model
         )));
     }
+    let instance: i64 = conn.query_row("SELECT instance FROM main.desk", [], |row| row.get(0))?;
     conn.execute(
         "INSERT INTO main.loras (name, site, model_id, version_id, title, version, base_model, \
          family, trained_words, images, strength, file, url, sha256, size, state, created, \
@@ -121,7 +126,7 @@ pub fn add(
             json(&version.trained_words),
             json(&version.images),
             STRENGTH,
-            file_of(version.id),
+            file_of(instance.cast_unsigned(), version.id),
             version.file.url,
             version.file.sha256,
             version.file.size.cast_signed(),
@@ -460,6 +465,31 @@ mod tests {
     }
 
     #[test]
+    fn a_lora_lies_in_a_folder_of_the_desk_that_installed_it_and_one_from_before_where_it_was() {
+        assert_eq!(
+            file_of(0x0123_4567_89ab_cdef, 678),
+            "loras/image-desk/0123456789abcdef/civitai-678.safetensors"
+        );
+        // two desks on one ComfyUI install the same version each into a file of its own
+        let (one, other) = (crate::db::memory(), crate::db::memory());
+        let (one, other) = (added(&one, 678, "sample"), added(&other, 678, "sample"));
+        assert_ne!(one.file, other.file);
+        assert!(one.file.starts_with("loras/image-desk/"), "{}", one.file);
+        // one installed before is drawn from, and deleted, where it lies
+        let conn = crate::db::memory();
+        let earlier = added(&conn, 679, "earlier");
+        conn.execute(
+            "UPDATE main.loras SET file = 'loras/image-desk/civitai-679.safetensors' WHERE id = ?1",
+            [earlier.id],
+        )
+        .unwrap();
+        assert_eq!(
+            get(&conn, earlier.id).unwrap().unwrap().file,
+            "loras/image-desk/civitai-679.safetensors"
+        );
+    }
+
+    #[test]
     fn a_lora_is_added_to_wait_for_its_fetch_with_what_civitai_tells_of_it() {
         let conn = crate::db::memory();
         let lora = added(&conn, 678, "sample");
@@ -478,7 +508,7 @@ mod tests {
                 trained_words: vec!["sample style".into()],
                 images: version(678).images,
                 strength: STRENGTH,
-                file: "loras/image-desk/civitai-678.safetensors".into(),
+                file: file_of(crate::store::instance(&conn).unwrap(), 678),
                 url: "https://civitai.com/api/download/models/678".into(),
                 sha256: "ab".repeat(32),
                 size: 2560,

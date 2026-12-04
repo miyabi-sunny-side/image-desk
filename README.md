@@ -235,7 +235,7 @@ places of the user's system, unless the command line names others.
   | `comfyui` | `http://127.0.0.1:8188` | The ComfyUI API the server draws with and asks for its model files. |
   | `catalogs` | none | More model catalogs, offered after the built-in one: file paths (relative to the folder of the settings file) or `https://` addresses (`http://` only to this machine: `127.0.0.1`, `[::1]` or `localhost`). |
   | `manage_models` | `true` | Whether the server asks ComfyUI to unload its models (`POST /free`) before it draws with a model of another family. Set it to `false` when a proxy in front of ComfyUI unloads models itself. |
-  | `comfyui_models` | none | The `models` folder of the ComfyUI the server draws with (a path relative to the folder of the settings file, or an absolute one), into whose `loras/image-desk/` [LoRAs](#loras) are installed. Without it no LoRA is installed; everything else works. |
+  | `comfyui_models` | none | The `models` folder of the ComfyUI the server draws with (a path relative to the folder of the settings file, or an absolute one), into whose `loras/image-desk/<desk>/` [LoRAs](#loras) are installed. Without it no LoRA is installed; everything else works. |
   | `llm` | none | An LLM of an API like OpenAI's that [converts prompts](#converting-prompts) when asked: `url` (the base of its API, which `/chat/completions` follows, such as `http://127.0.0.1:8000/v1`), and as needed `model`, `api_key` (sent as a bearer token, and told nowhere else) and `timeout` (seconds, 120 when not told). Without it, nothing is converted; everything else works. |
   | `tag_sources` | none | A file of the form of [`tags.yaml`](tags.yaml) (a path relative to the folder of the settings file) that pins the sources of the [tag dictionary](#tag-dictionary) instead of the built-in one, for example to fetch them from a mirror. |
   | `hosts` | none | More names the server is opened by, such as `desk.example.ts.net` (letters, digits, `.`, `-` and `_`), beside those it always answers: see [Names it answers](#names-it-answers). |
@@ -548,7 +548,11 @@ first opens the database.
 
 With `comfyui_models` set, the server installs LoRAs (including LyCORIS and DoRA) from
 [Civitai](https://civitai.com) or [Civitai.red](https://civitai.red) into
-`loras/image-desk/civitai-<version>.safetensors` of the models folder of ComfyUI. A LoRA is asked
+`loras/image-desk/<desk>/civitai-<version>.safetensors` of the models folder of ComfyUI, `<desk>`
+being the number of the database of the server (16 hex digits). So servers that share a ComfyUI
+and its models folder (each with a state directory of its own) never share a LoRA, nor its part
+while it is fetched: one deletes its own file alone. A LoRA installed by an earlier version, in
+`loras/image-desk/` itself, stays there and is drawn from and deleted there. A LoRA is asked
 for by the address of its model (`https://civitai.com/models/12345`, with `?modelVersionId=` or
 not), by the address of a download (`/api/download/models/<version>`), by the number of its model,
 or as `<model>@<version>`. A `version` given beside it takes the place of the one in the address;

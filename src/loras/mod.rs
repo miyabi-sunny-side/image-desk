@@ -811,12 +811,14 @@ mod tests {
         let (told, used) = checked(&loras, "a lighthouse, <lora:SEA:0.6>", Family::Sdxl);
         assert_eq!(told, [("SEA".to_owned(), Some(0.6), None)]);
         assert_eq!(
-            used,
-            [Used {
-                name: "sea".into(),
-                file: "loras/image-desk/civitai-1.safetensors".into(),
-                strength: 0.6
-            }]
+            (used[0].name.as_str(), used[0].strength, used.len()),
+            ("sea", 0.6, 1)
+        );
+        assert!(
+            used[0].file.starts_with("loras/image-desk/")
+                && used[0].file.ends_with("/civitai-1.safetensors"),
+            "the file it was installed as: {}",
+            used[0].file
         );
         let (told, _) = checked(&loras, "<lora:sea>", Family::Sdxl);
         assert_eq!(told[0].1, Some(store::STRENGTH));

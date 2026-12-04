@@ -6,6 +6,19 @@ use image_desk_catalog::is_web;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// The variables of the environment the server reads as it starts, by name: the launcher sets
+/// them when it starts the server.
+pub mod env {
+    /// The address it listens on (every interface when unset).
+    pub const HOST: &str = "HOST";
+    /// The port it listens on (5020 when unset).
+    pub const PORT: &str = "PORT";
+    /// Whether finished pictures can be handed on to video-desk.
+    pub const VIDEO_DESK: &str = "IMAGE_DESK_VIDEO_DESK";
+    /// Whether the restricted category dictionary is offered.
+    pub const RESTRICTED_CATEGORIES: &str = "IMAGE_DESK_RESTRICTED_CATEGORIES";
+}
+
 /// The settings of the desk. Every setting has a default, so an empty file is a whole one.
 /// Settings it does not know are refused, so that a mistyped one is not silently left out.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]

@@ -3,9 +3,9 @@ use serde::Serialize;
 use std::ffi::{OsStr, OsString};
 
 /// Hands pictures on to video-desk.
-pub const VIDEO_DESK: &str = "IMAGE_DESK_VIDEO_DESK";
+pub const VIDEO_DESK: &str = image_desk_config::env::VIDEO_DESK;
 /// Offers the restricted category dictionary. Each place the desk runs in says whether.
-pub const RESTRICTED_CATEGORIES: &str = "IMAGE_DESK_RESTRICTED_CATEGORIES";
+pub const RESTRICTED_CATEGORIES: &str = image_desk_config::env::RESTRICTED_CATEGORIES;
 
 /// What is turned on. Both are off unless the environment turns them on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]

@@ -12,6 +12,31 @@ const LAUNCHER_FILE: &str = "launcher.yaml";
 /// The log of the launcher, in the state directory of the desk.
 const LAUNCHER_LOG: &str = "launcher.log";
 
+/// What the server keeps in its state directory, by name. On Windows the state directory is by
+/// default the launcher's install folder too, so these names stay apart from the launcher's.
+pub mod in_state {
+    /// The database (SQLite, with its `-wal` and `-shm` files beside it).
+    pub const DATABASE: &str = "image-desk.sqlite3";
+    /// The drafts and the finished pictures.
+    pub const PICTURES: &str = "pictures";
+    /// The tag dictionary (SQLite).
+    pub const TAG_DICTIONARY: &str = "tags.sqlite3";
+    /// The folder the sources of the tag dictionary are fetched into.
+    pub const TAG_FETCH: &str = "tags-fetch";
+
+    /// Every name the server keeps in its state directory.
+    pub const ALL: [&str; 4] = [DATABASE, PICTURES, TAG_DICTIONARY, TAG_FETCH];
+}
+
+/// The server's executable in the folder `folder`: the launcher looks for it beside itself.
+#[must_use]
+pub fn server_program(folder: &std::path::Path, system: System) -> PathBuf {
+    folder.join(match system {
+        System::Unix => NAME.to_owned(),
+        System::Windows => format!("{NAME}.exe"),
+    })
+}
+
 /// Whose conventions the places follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum System {
@@ -222,5 +247,18 @@ mod tests {
             assert_eq!(launcher_log(system, &unset), None, "{system:?}");
             assert_eq!(install(system, &unset), None, "{system:?}");
         }
+    }
+
+    #[test]
+    fn the_server_lies_beside_the_launcher_by_the_name_of_its_system() {
+        let folder = std::path::Path::new("/opt/image-desk");
+        assert_eq!(
+            server_program(folder, System::Unix),
+            folder.join("image-desk")
+        );
+        assert_eq!(
+            server_program(folder, System::Windows),
+            folder.join("image-desk.exe")
+        );
     }
 }

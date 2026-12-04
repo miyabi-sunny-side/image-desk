@@ -55,6 +55,7 @@ async fn main() -> ExitCode {
 /// Reads the environment and the settings, opens the state, and serves until a stop signal.
 async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), String> {
     let port = port::from_env()?;
+    let host = port::host_from_env()?;
     let switches = switches::read(|key| std::env::var_os(key))?;
     let system = System::this();
     let (config_path, named) = match config {
@@ -118,7 +119,7 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
         .work(),
     );
 
-    let bind_addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let bind_addr = SocketAddr::new(host, port);
     let listener = TcpListener::bind(bind_addr)
         .await
         .map_err(|error| format!("{bind_addr}: {error}"))?;

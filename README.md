@@ -13,8 +13,8 @@ pictures, and draws the finished PNG of a chosen draft. For writing prompts it k
 romaji, kana, kanji or English.
 
 On Windows, the [launcher](#launcher) comes with the server: a window that installs ComfyUI
-with everything it runs in, and starts and stops it. Installing the models and starting the
-server from it are yet to come.
+with everything it runs in and the models, starts and stops ComfyUI and the server, and opens
+the page in the browser.
 
 ## Install
 
@@ -50,7 +50,8 @@ Expand-Archive image-desk-windows-x86_64.zip -DestinationPath image-desk
 Then open <http://127.0.0.1:5020>. `GET /healthz` answers `ok`, `GET /api/info` answers the
 version and the [switches](#environment) of the running server as JSON, and `GET /api/models`
 answers the [models](#models) with whether each can be drawn with. Stop the server with
-<kbd>Ctrl</kbd>+<kbd>C</kbd>. The server listens on all IPv4 interfaces of the machine.
+<kbd>Ctrl</kbd>+<kbd>C</kbd>. The server listens on all IPv4 interfaces of the machine, unless
+`HOST` names one.
 
 ```text
 usage: image-desk [--config FILE] [--state DIR]
@@ -120,12 +121,15 @@ places of the user's system, unless the command line names others.
   folder `pictures`, with each draft as `<id>.webp` and each finished picture as `<id>.png`. It
   is made on the first start. A database written by a newer version of image-desk is refused
   instead of being changed. Once it is fetched, the [tag dictionary](#tag-dictionary) is kept
-  there as `tags.sqlite3`.
+  there as `tags.sqlite3`, fetched by way of `tags-fetch/`. On Windows the state directory is the
+  same folder as the default install folder of the [launcher](#launcher); none of the names the
+  launcher puts there is one of these.
 
 ### Environment
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `HOST` | `0.0.0.0` | The IP address to listen on, such as `127.0.0.1` for this machine alone. Any other value stops the start. |
 | `PORT` | `5020` | HTTP port, a decimal number from 1 to 65535. Any other value stops the start. |
 | `LOG_LEVEL` | `info` | `off`, `error`, `warn`, `info`, `debug` or `trace`. Other values mean `info`. |
 | `IMAGE_DESK_VIDEO_DESK` | off | Whether finished pictures can be handed on to video-desk. |
@@ -331,11 +335,21 @@ settings. It needs neither Git nor Python nor a compiler on the machine: it fetc
 installs from where it is published, each file pinned to its version and checked against its
 SHA-256.
 
+The top of the window stays in view while the rest scrolls. It shows a lamp for ComfyUI and one
+for the server, each with its state in words: 稼働中 (it answers), 起動中 (started, not answering
+yet), 応答なし (started, and it does not answer now), 異常終了 (it ended on its own) or 停止中.
+The launcher asks both every two seconds, so a ComfyUI or a server started by another hand on the
+same ports is lit as well. **まとめて起動** starts ComfyUI and the server, those of them not
+started yet. It cannot be pressed while ComfyUI is not installed or is 要更新, and the top says so;
+when no model can be drawn with yet, it starts them all the same and says that the models are
+fetched below. **ブラウザで開く** opens the page in the browser of the system once both answer.
+
 **ComfyUI** shows where ComfyUI stands: 未導入 (not installed), 要更新 (installed by an earlier
 launcher with other versions), 導入中 (being installed), 停止中 (stopped), 起動中 (started; it says
-when ComfyUI answers), 異常終了 (it ended on its own, with its exit code) or 削除中 (being
-removed). **導入** installs ComfyUI into the install folder in seven stages, showing the stage,
-how much of each download has come and how long the stage has taken.
+when ComfyUI answers), 異常終了 (it ended on its own, with its exit code and, when it failed, the
+last error it wrote) or 削除中 (being removed). **導入** installs ComfyUI into the install folder
+in seven stages, showing the stage, how much of each download has come and how long the stage
+has taken.
 
 1. [uv](https://github.com/astral-sh/uv) 0.12.10, a single executable that installs the rest
 2. ComfyUI v0.47.1, from the source archive of its release
@@ -363,7 +377,26 @@ install writes nothing outside the install folder.
 
 **アンインストール** removes the program (ComfyUI, Python, its environment, uv and the record of
 the install) after telling what goes and what stays, and asking. The models, ComfyUI's own data,
-the logs and the launcher's settings stay. It cannot be pressed while ComfyUI runs.
+the logs, the launcher's settings, and the server's settings and data (the pictures and their
+history) stay. It cannot be pressed while ComfyUI runs.
+
+**サーバー** starts the server (`image-desk.exe` beside the launcher) and shows where it stands
+as ComfyUI's group does: 停止中, 起動中 (it says when the server answers), 停止しています or
+異常終了, with why: a port taken by another program is named, and otherwise the exit code with
+the last error the server wrote. A server executable that is not there is told with the path it
+was looked for at. The server listens on this machine alone (`HOST=127.0.0.1`), so that Windows
+asks nothing of its firewall, on port 5020 or `server_port`, with the
+[restricted categories](#restricted-categories) on and video-desk off unless the settings file
+says otherwise. It is given neither `--config` nor `--state`: it reads the settings file the
+launcher writes into and keeps the pictures in its own state directory, so they stay where they
+are when the install folder changes. **停止** stops it, **ログを開く** opens `logs/server.log`, and
+the window shows the last lines it wrote. The server stops when the launcher is closed.
+
+A box of lines follows the new ones while it is scrolled to its end, also as the window is
+resized; scrolled up to read, it stays where it is. The wheel over a box scrolls the box, and the page only once the box is at
+its end. Every log the launcher writes (`launcher.log`, and `install.log`,
+`comfyui.log`, `server.log` and `models.log` in `logs/`) is begun anew once it has grown past
+1 MiB, the one before kept as `<name>.old.log`.
 
 **モデル** lists the models of the catalogs by family. Each shows 未導入 (not there), 取得中 (being
 fetched, with the file, how much of it has come and how fast), 取得待ち (waiting for the one
@@ -436,13 +469,16 @@ The theme of the window follows Windows (自動), or is light or dark as chosen.
 The launcher writes its settings file whenever a choice changes. A missing file means the
 defaults. A file it cannot read is reported in the window, which opens with the defaults and
 replaces the file on the next change. Besides the choices of the window, the file can set the
-port ComfyUI answers on.
+port ComfyUI answers on and how the server is started.
 
 ```yaml
-comfyui_port: 8190   # 8188 when not set
-catalogs:            # the catalogs added in the window, in their order
+comfyui_port: 8190            # 8188 when not set
+catalogs:                     # the catalogs added in the window, in their order
   - https://example.com/models.yaml
   - D:\catalogs\more.yaml
+server_port: 5021             # 5020 when not set
+restricted_categories: false  # true when not set
+video_desk: true              # false when not set
 ```
 
 The install folder holds the following. The program is kept apart from what is the user's, so
@@ -453,7 +489,7 @@ models/                    # the models, a file of a catalog at its path in it
   .marks/                  #   a mark for each file checked, and for each model asked for
 comfyui-data/              # ComfyUI's user folder (settings, workflows, database),
                            #   input, output, temp and previews
-logs/                      # install.log, comfyui.log and models.log
+logs/                      # install.log, comfyui.log, server.log and models.log
 comfyui/                   # the program: ComfyUI, replaced whole when it changes
   custom_nodes/ComfyUI-GGUF/
 python/                    #   the Python uv fetched
@@ -466,6 +502,17 @@ extra_model_paths.yaml     #   written as ComfyUI starts: it reads the models fr
 `cache/` and `downloads/` hold what is fetched while an install goes on, and are removed once it
 is done. The launcher's own log also records any crash of the launcher; on Windows a crash is
 shown in a message box as well.
+
+On Windows the default install folder, `%LOCALAPPDATA%\image-desk`, is also the state directory
+of the server and the folder of the launcher's log, so the three share it without sharing a
+name:
+
+```text
+%LOCALAPPDATA%\image-desk\
+  models\ comfyui-data\ logs\ comfyui\ python\ venv\ tools\ setup\ ...   # the launcher's install
+  launcher.log, launcher.old.log                                        # the launcher's log
+  image-desk.sqlite3, pictures\, tags.sqlite3, tags-fetch\               # the server's state
+```
 
 ## Models
 
@@ -579,8 +626,8 @@ a GitHub Release.
 ├── client/             # The page: Svelte 5, Vite, jsdom tests and the npm lockfile
 ├── crates/catalog/     # The model catalog: the built-in one, its types, reading and checking
 ├── crates/config/      # The settings file of the server, read by it and written by the launcher
-├── crates/launcher/    # The launcher: its GPUI window, settings, the install of ComfyUI and
-│                       #   the download of the models
+├── crates/launcher/    # The launcher: its GPUI window, settings, the install of ComfyUI, the
+│                       #   download of the models and the start of the server
 ├── crates/paths/       # Where the server and the launcher keep their files on each system
 ├── src/                # The server: HTTP routes, the queue and its worker, settings, database,
 │                       #   the tag dictionary (src/tags/)

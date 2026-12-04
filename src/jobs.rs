@@ -26,7 +26,7 @@ use crate::queue::{self, Kind, State};
 use crate::store::{self, FinalView, GachaView, Job, Refused};
 
 /// The folder of the state directory the pictures are kept in.
-pub const PICTURES: &str = "pictures";
+pub const PICTURES: &str = image_desk_paths::in_state::PICTURES;
 
 /// The jobs of the desk. Clones share them.
 #[derive(Debug, Clone)]

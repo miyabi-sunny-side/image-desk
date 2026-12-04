@@ -4,7 +4,7 @@ use rusqlite::Connection;
 use std::path::Path;
 
 /// The database file in the state directory.
-pub const FILE: &str = "image-desk.sqlite3";
+pub const FILE: &str = image_desk_paths::in_state::DATABASE;
 
 /// The steps from an empty database to the schema of this build, in order. The schema of a
 /// database is the number of steps it has taken (`PRAGMA user_version`). A step that was

@@ -1,9 +1,28 @@
-use std::env;
+use std::{
+    env,
+    net::{IpAddr, Ipv4Addr},
+};
 
 const INVALID_PORT: &str = "PORT must be a decimal TCP port from 1 to 65535";
+const INVALID_HOST: &str = "HOST must be an IP address to listen on, such as 127.0.0.1";
+
+/// The address the server listens on: every interface unless `HOST` names one.
+pub fn host_from_env() -> Result<IpAddr, &'static str> {
+    match env::var(image_desk_config::env::HOST) {
+        Ok(value) => host(Some(&value)),
+        Err(env::VarError::NotPresent) => host(None),
+        Err(env::VarError::NotUnicode(_)) => Err(INVALID_HOST),
+    }
+}
+
+fn host(value: Option<&str>) -> Result<IpAddr, &'static str> {
+    value.map_or(Ok(IpAddr::V4(Ipv4Addr::UNSPECIFIED)), |value| {
+        value.parse().map_err(|_| INVALID_HOST)
+    })
+}
 
 pub fn from_env() -> Result<u16, &'static str> {
-    match env::var("PORT") {
+    match env::var(image_desk_config::env::PORT) {
         Ok(value) => parse(Some(&value)),
         Err(env::VarError::NotPresent) => parse(None),
         Err(env::VarError::NotUnicode(_)) => Err(INVALID_PORT),
@@ -26,7 +45,24 @@ fn parse(value: Option<&str>) -> Result<u16, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::{host, parse};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn absent_host_listens_on_every_interface() {
+        assert_eq!(host(None), Ok(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+    }
+
+    #[test]
+    fn a_host_is_an_ip_address_to_listen_on() {
+        assert_eq!(host(Some("127.0.0.1")), Ok(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert_eq!(host(Some("::1")), Ok(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+        assert_eq!(host(Some("0.0.0.0")), Ok(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+        for value in ["", "localhost", "127.0.0.1:5020", " 127.0.0.1", "256.0.0.1"] {
+            let error = host(Some(value)).expect_err(value);
+            assert!(error.contains("HOST"), "{value:?}: {error}");
+        }
+    }
 
     #[test]
     fn absent_port_defaults_to_5020() {

@@ -19,7 +19,7 @@ use super::readings::Reader;
 use super::sources;
 
 /// The folder of the state directory the sources are fetched into.
-pub const WORK: &str = "tags-fetch";
+pub const WORK: &str = image_desk_paths::in_state::TAG_FETCH;
 
 /// Where a fetch stands.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]

@@ -12,7 +12,7 @@ use super::sources::Entry;
 use super::text::{compact, fold};
 
 /// The file of the dictionary in the state directory.
-pub const FILE: &str = "tags.sqlite3";
+pub const FILE: &str = image_desk_paths::in_state::TAG_DICTIONARY;
 
 /// The tables of a dictionary. `hidden` marks what is kept out of sight while the restricted
 /// categories are off, and is copied to the terms so that a search leaves them out as it goes.

@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     chooseModel,
+    drawsGachas,
     groups,
     loadModels,
     models,
@@ -18,8 +19,10 @@
     }
   });
 
-  const grouped = $derived(groups(models.list));
-  const lacking = $derived(models.list.filter((model) => !model.available));
+  // the models of the gachas: those that edit pictures are chosen on the edits
+  const gachaModels = $derived(models.list.filter(drawsGachas));
+  const grouped = $derived(groups(gachaModels));
+  const lacking = $derived(gachaModels.filter((model) => !model.available));
 </script>
 
 <section class="models" data-state={models.state}>
@@ -36,7 +39,8 @@
     </div>
   {:else}
     <label class="field">
-      <span class="label">モデル</span>
+      <!-- the tabs of the desks stand where the label stood: the name stays for what reads it -->
+      <span class="label hidden">モデル</span>
       <select
         value={models.chosen ?? ""}
         onchange={(event) => chooseModel(event.currentTarget.value)}
@@ -87,6 +91,14 @@
 </section>
 
 <style lang="sass">
+  .hidden
+    position: absolute
+    width: 1px
+    height: 1px
+    overflow: hidden
+    clip-path: inset(50%)
+    white-space: nowrap
+
   .models
     display: flex
     flex-direction: column

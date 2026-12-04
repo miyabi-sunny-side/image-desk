@@ -116,11 +116,11 @@
       ),
   );
   /** The LoRAs the prompt names already: a LoRA goes into the prompt, never the negative. */
-  const heldLoras = $derived(lorasIn(form.draft.positive));
+  const heldLoras = $derived(lorasIn(fields.values.positive));
   /** How many rows the words show. */
   const count = $derived(onLoras ? loraRows.length : words.length);
   /** The tags the field the words go to names already. */
-  const held = $derived(names(form.draft[fields.last]));
+  const held = $derived(names(fields.values[fields.last]));
   const searching = $derived(everywhere && typed.trim() !== "");
 
   // the categories, read again with the dictionary, and the first slot to begin with

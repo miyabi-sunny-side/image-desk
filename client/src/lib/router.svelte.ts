@@ -1,10 +1,12 @@
 // The screens of the page, each at a path of its own: a reload stays on it, and the browser's
 // Back goes to the one before.
 
-export type Screen = "gacha" | "settings" | "sets" | "loras";
+export type Screen = "gacha" | "edit" | "shelf" | "settings" | "sets" | "loras";
 
 export const PATHS: Record<Screen, string> = {
   gacha: "/",
+  edit: "/edit",
+  shelf: "/shelf",
   settings: "/settings",
   sets: "/sets",
   loras: "/loras",
@@ -47,4 +49,9 @@ export function follow(): () => void {
   };
   window.addEventListener("popstate", moved);
   return () => window.removeEventListener("popstate", moved);
+}
+
+/** Whether `screen` is a desk of the form and the pictures: the gachas or the edits. */
+export function onDesk(screen: Screen = current.screen): boolean {
+  return screen === "gacha" || screen === "edit";
 }

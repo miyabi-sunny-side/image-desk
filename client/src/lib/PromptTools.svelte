@@ -1,0 +1,108 @@
+<script lang="ts">
+  // Beside the label of a prompt: the words by their categories, a set kept of it, and with an
+  // LLM on the server, the prompt converted into words or tags. They stand out of the order of
+  // Tab, as their keys (Ctrl+/, Ctrl+S) reach them; the conversion is reached by Tab.
+  import { converting } from "./convert.svelte";
+  import { desk } from "./desk.svelte";
+  import { fields, type FieldId } from "./fields.svelte";
+  import Icon from "./Icon.svelte";
+  import { panels } from "./panels.svelte";
+
+  let { id }: { id: FieldId } = $props();
+
+  const converts = $derived(id === "positive" && desk.info?.llm === true);
+</script>
+
+<span class="tools">
+  {#if converts}
+    <button
+      class="convert"
+      type="button"
+      disabled={converting.to !== null}
+      aria-busy={converting.to === "words"}
+      onclick={() => void converting.convert("words")}
+    >
+      {#if converting.to === "words"}<span class="spinner" aria-hidden="true"
+        ></span>{/if}文章に
+    </button>
+    <button
+      class="convert"
+      type="button"
+      disabled={converting.to !== null}
+      aria-busy={converting.to === "tags"}
+      onclick={() => void converting.convert("tags")}
+    >
+      {#if converting.to === "tags"}<span class="spinner" aria-hidden="true"
+        ></span>{/if}タグに
+    </button>
+  {/if}
+  <button
+    class="icon-btn browse"
+    type="button"
+    tabindex="-1"
+    aria-label="分類から語を選ぶ"
+    title="分類から語を選ぶ"
+    aria-expanded={panels.tags}
+    onclick={() => {
+      fields.last = id;
+      if (panels.tags) {
+        panels.closeTags();
+      } else {
+        panels.openTags(fields.element(id));
+      }
+    }}
+  >
+    <Icon name="book" />
+  </button>
+  <button
+    class="icon-btn browse"
+    type="button"
+    tabindex="-1"
+    aria-label="セットとして保存"
+    title="セットとして保存"
+    onclick={() => panels.save(id)}
+  >
+    <Icon name="bookmark" />
+  </button>
+</span>
+
+<style lang="sass">
+  // clear of the field below, the label's row as high as it was
+  .tools
+    display: flex
+    align-items: center
+    gap: 2px
+    margin: -4px -5px -4px 0
+
+  .browse
+    width: 26px
+    height: 26px
+    color: var(--c-muted)
+
+    :global(.icon)
+      width: 18px
+      height: 18px
+
+  // a quiet button of words, as high as the icons beside it
+  .convert
+    display: inline-flex
+    align-items: center
+    gap: 2px
+    height: 26px
+    padding: 0 var(--sp-2)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface-raised)
+    color: var(--c-on-surface)
+    font: inherit
+    font-size: var(--fs-xs)
+    cursor: pointer
+
+    &:disabled
+      opacity: 0.5
+      cursor: default
+
+    .spinner
+      width: 12px
+      height: 12px
+</style>

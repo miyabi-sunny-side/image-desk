@@ -7,6 +7,7 @@
   import { action, editable } from "./keys";
   import Modal from "./Modal.svelte";
   import Recipe from "./RecipeList.svelte";
+  import { kindOf, KIND_NAMES, sizeOf } from "./shelf";
   import { finalLayout } from "./viewer";
   import { stateName } from "./words";
 
@@ -14,11 +15,14 @@
     id,
     onmove,
     onclose,
+    onrelay,
   }: {
     id: number;
     /** Shows another finished picture of the list. */
     onmove: (id: number) => void;
     onclose: () => void;
+    /** Hands the picture on to an edit, as one of its pictures. */
+    onrelay?: (id: number) => void;
   } = $props();
 
   // one older than the finished pictures listed is read by itself, again on each change
@@ -50,8 +54,8 @@
       : finalLayout(
           innerWidth,
           innerHeight,
-          final.recipe.settings.width,
-          final.recipe.settings.height,
+          sizeOf(final).width,
+          sizeOf(final).height,
         ),
   );
 
@@ -163,7 +167,9 @@
 
 {#if final !== null && layout !== null}
   <Modal
-    title={index >= 0 ? `本番 ${index + 1}/${feed.finals.length}` : "本番"}
+    title={index >= 0
+      ? `${KIND_NAMES[kindOf(final)]} ${index + 1}/${feed.finals.length}`
+      : KIND_NAMES[kindOf(final)]}
     size={layout.beside ? "fit" : "full"}
     {onclose}
   >
@@ -215,6 +221,16 @@
               >
                 <Icon name="download" />保存
               </a>
+              {#if onrelay !== undefined}
+                <button
+                  class="btn"
+                  type="button"
+                  data-relay
+                  onclick={() => onrelay?.(final.id)}
+                >
+                  加工へ渡す
+                </button>
+              {/if}
             {/if}
             {#if final.state === "waiting" || final.state === "running"}
               <button
@@ -274,8 +290,8 @@
           <img
             src={finalPicture(final.id)}
             alt="本番 seed {final.seed}"
-            width={final.recipe.settings.width}
-            height={final.recipe.settings.height}
+            width={sizeOf(final).width}
+            height={sizeOf(final).height}
           />
         </div>
       {:else}
@@ -287,7 +303,7 @@
         </p>
       {/if}
       <div class="recipe">
-        <Recipe recipe={final.recipe} seed={final.seed} />
+        <Recipe recipe={final.recipe} seed={final.seed} {final} />
       </div>
     </div>
   </Modal>

@@ -3,12 +3,13 @@
   // them, the last used first. One chosen comes back into the form, the prompts alone or with
   // the model, size and count it was drawn with last; the browser's undo takes each field back
   // to what it held.
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
 
   import {
     HISTORY_READ,
     deleteHistory,
     fetchHistory,
+    finalSmall,
     type HistoryEntry,
   } from "./api";
   import ConfirmModal from "./ConfirmModal.svelte";
@@ -23,8 +24,11 @@
     now,
     onrestore,
     onclose,
+    first = "gacha",
   }: {
     now: number;
+    /** The kind of prompts shown first: those of the desk the history opened on. */
+    first?: "gacha" | "edit";
     /** Brings `entry` back into the form; `whole` with the model, size and count. */
     onrestore: (entry: HistoryEntry, whole: boolean) => void;
     onclose: () => void;
@@ -34,6 +38,7 @@
   const REST = 120;
 
   const mac = onMac();
+  let kind = $state<"gacha" | "edit">(untrack(() => first));
   let typed = $state("");
   let entries = $state<HistoryEntry[]>([]);
   let reading = $state<"loading" | "ready" | "error">("loading");
@@ -49,6 +54,7 @@
 
   $effect(() => {
     void typed;
+    void kind;
     const timer = setTimeout(() => void read(false), REST);
     return () => clearTimeout(timer);
   });
@@ -67,6 +73,7 @@
         typed,
         next ? entries.length : 0,
         mine.signal,
+        kind,
       );
       if (turn !== asked) {
         return;
@@ -147,6 +154,18 @@
 
 <Modal title="プロンプト履歴" size="wide" {onclose}>
   <div class="history">
+    <div class="kinds" role="group" aria-label="履歴の種類">
+      <button
+        type="button"
+        aria-pressed={kind === "gacha"}
+        onclick={() => (kind = "gacha")}>ガチャ</button
+      >
+      <button
+        type="button"
+        aria-pressed={kind === "edit"}
+        onclick={() => (kind = "edit")}>加工</button
+      >
+    </div>
     <input
       id="history-search"
       type="search"
@@ -201,6 +220,19 @@
             {/if}
           </span>
           <span class="text">
+            {#if entry.inputs !== undefined && entry.inputs.length > 0}
+              <span
+                class="inputs"
+                aria-label="入力の絵 {entry.inputs.length}枚"
+              >
+                {#each entry.inputs.slice(0, 4) as input, index (index)}
+                  <img src={finalSmall(input)} alt="" loading="lazy" />
+                {/each}
+                {#if entry.inputs.length > 4}<span class="rest"
+                    >+{entry.inputs.length - 4}</span
+                  >{/if}
+              </span>
+            {/if}
             <span class="prompt">{entry.positive}</span>
             {#if index === at && entry.negative !== ""}
               <span class="negative">ネガティブ: {entry.negative}</span>
@@ -270,6 +302,47 @@
     display: flex
     flex-direction: column
     gap: var(--sp-2)
+
+  // the kinds of the history side by side, the one shown pressed in
+  .kinds
+    display: flex
+    align-self: flex-start
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    overflow: hidden
+
+    button
+      min-height: 32px
+      padding: 0 var(--sp-3)
+      border: none
+      background: var(--c-surface-raised)
+      color: var(--c-muted)
+      font: inherit
+      font-size: var(--fs-sm)
+      cursor: pointer
+
+      & + button
+        border-left: 1px solid var(--c-border)
+
+      &[aria-pressed="true"]
+        background: var(--c-accent-subtle)
+        color: var(--c-on-surface)
+        font-weight: 600
+
+  .inputs
+    display: flex
+    align-items: center
+    gap: 2px
+
+    img
+      width: 24px
+      height: 24px
+      object-fit: cover
+      border-radius: 2px
+
+  .rest
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
 
   input
     width: 100%

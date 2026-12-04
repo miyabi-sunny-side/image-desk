@@ -12,6 +12,7 @@ import {
   fetchQueue,
   type Asked,
   type Final,
+  type FinalKind,
   type Gacha,
 } from "./api";
 
@@ -47,8 +48,10 @@ export class Feed {
   gachas = $state<Gacha[]>([]);
   /** Whether there may be older gachas than those shown. */
   moreGachas = $state(false);
-  /** The finished pictures, the last asked for first. */
+  /** The finished pictures of the shelf, the last asked for first, of the kind shown. */
   finals = $state<Final[]>([]);
+  /** The kind of finished pictures the shelf shows, all when null. */
+  finalKind = $state<FinalKind | null>(null);
   moreFinals = $state(false);
   /** Why ComfyUI cannot be reached, while it cannot. */
   comfyuiError = $state<string | null>(null);
@@ -114,7 +117,7 @@ export class Feed {
     const finalLimit = reach(this.finals.length, FINAL_PAGE);
     const [gachas, finals] = await Promise.all([
       fetchGachas(null, gachaLimit, signal),
-      fetchFinals(null, finalLimit, signal),
+      fetchFinals(null, finalLimit, signal, this.finalKind),
     ]);
     // an answer to an older read is left for the newer one
     if (mine !== this.#generation) {
@@ -158,9 +161,25 @@ export class Feed {
     this.moreGachas = older.length === GACHA_PAGE;
   }
 
+  /** Shows the finished pictures of `kind` alone, or all of them. */
+  async showKind(kind: FinalKind | null): Promise<void> {
+    if (kind === this.finalKind) {
+      return;
+    }
+    this.finalKind = kind;
+    this.finals = [];
+    this.currentFinal = null;
+    await this.refresh();
+  }
+
   /** Reads the finished pictures older than those shown. */
   async moreOfFinals(): Promise<void> {
-    const older = await fetchFinals(this.finals.at(-1)?.id ?? null, FINAL_PAGE);
+    const older = await fetchFinals(
+      this.finals.at(-1)?.id ?? null,
+      FINAL_PAGE,
+      undefined,
+      this.finalKind,
+    );
     const shown = new Set(this.finals.map((final) => final.id));
     this.finals = [
       ...this.finals,

@@ -66,6 +66,40 @@ export const MODELS: Model[] = [
     },
     gacha: { cut: 0.25 },
   },
+  {
+    id: "two-edit",
+    family: "p-h3-image",
+    name: "Two Edit",
+    available: true,
+    missing: [],
+    recommended: {
+      width: 1024,
+      height: 1024,
+      steps: 8,
+      cfg: 1,
+      sampler: "euler",
+      scheduler: "simple",
+    },
+    gacha: { cut: 0.4 },
+    pictures: 2,
+  },
+  {
+    id: "many-edit",
+    family: "minimax-h3-image",
+    name: "Many Edit",
+    available: true,
+    missing: [],
+    recommended: {
+      width: 1024,
+      height: 1024,
+      steps: 8,
+      cfg: 1,
+      sampler: "euler",
+      scheduler: "simple",
+    },
+    gacha: { cut: 0.4 },
+    pictures: 16,
+  },
 ];
 
 function json(payload: unknown, status = 200): Response {
@@ -165,6 +199,48 @@ export class FakeDesk {
   civitaiKey = false;
   /** Why the next gachas are refused, if they are. */
   refusing: string | null = null;
+  /** Whether an LLM converts prompts, and why it fails when it does. */
+  llm = false;
+  converting: string | null = null;
+  /** Whether the models that edit pictures can be drawn with. */
+  editsAvailable = true;
+  /** Why a picture brought is refused, when one is. */
+  importRefusal: string | null = null;
+
+  /** Has a picture of the shelf of `kind`, drawn, first in the list. */
+  shelved(kind: "gacha" | "edit" | "import", more: Partial<Final> = {}): Final {
+    const id = (this.#id += 1);
+    const final: Final = {
+      id,
+      kind,
+      gacha: null,
+      candidate: null,
+      seed: kind === "import" ? 0 : 7,
+      state: "done",
+      error: null,
+      created: Date.now(),
+      started: null,
+      finished: null,
+      width: 1024,
+      height: 768,
+      name: kind === "import" ? "brought.png" : null,
+      recipe:
+        kind === "import"
+          ? null
+          : {
+              model: kind === "edit" ? "many-edit" : "square-turbo",
+              family: kind === "edit" ? "minimax-h3-image" : "anima",
+              positive: kind === "edit" ? "make it night" : "a lighthouse",
+              negative: "",
+              settings: { ...MODELS[0].recommended },
+              gacha: kind === "edit" ? null : { cut: 0.4 },
+              ...(kind === "edit" ? { inputs: [] } : {}),
+            },
+      ...more,
+    };
+    this.finals.unshift(final);
+    return final;
+  }
 
   /** Has a LoRA of `given`, ready to be drawn with unless it says otherwise. */
   lora(given: Partial<Lora> & { name: string }): Lora {
@@ -446,10 +522,15 @@ export class FakeDesk {
           .toLowerCase()
           .split(/\s+/)
           .filter((word) => word !== "");
-        const found = this.history.filter((entry) =>
-          words.every((word) =>
-            `${entry.positive} ${entry.negative}`.toLowerCase().includes(word),
-          ),
+        const kind = searchParams.get("kind");
+        const found = this.history.filter(
+          (entry) =>
+            (kind === null || (entry.kind ?? "gacha") === kind) &&
+            words.every((word) =>
+              `${entry.positive} ${entry.negative}`
+                .toLowerCase()
+                .includes(word),
+            ),
         );
         const offset = Number(searchParams.get("offset") ?? "0");
         const limit = Number(searchParams.get("limit") ?? "30");
@@ -733,7 +814,9 @@ export class FakeDesk {
         ? this.#waits.get(searchParams.get("q") ?? "")
         : route === "GET /api/history"
           ? this.#waits.get(`history:${searchParams.get("q") ?? ""}`)
-          : undefined;
+          : route === "POST /api/prompts/convert"
+            ? this.#waits.get("convert")
+            : undefined;
     if (waiting !== undefined) {
       await waiting;
     }
@@ -753,9 +836,22 @@ export class FakeDesk {
               version: "0.1.0",
               video_desk: false,
               restricted_categories: false,
+              llm: this.llm,
             });
       case "GET /api/models":
-        return json({ comfyui_error: null, models: MODELS });
+        return json({
+          comfyui_error: null,
+          inpaint: true,
+          models: MODELS.map((model) =>
+            (model.pictures ?? 0) > 0 && !this.editsAvailable
+              ? {
+                  ...model,
+                  available: false,
+                  missing: ["diffusion_models/edit.safetensors"],
+                }
+              : model,
+          ),
+        });
       case "GET /api/queue":
         return this.#queue(searchParams.get("after"), init.signal);
       case "GET /api/gachas":
@@ -791,12 +887,86 @@ export class FakeDesk {
         this.bump();
         return new Response(null, { status: 204 });
       }
-      case "GET /api/finals":
+      case "GET /api/finals": {
+        const kind = searchParams.get("kind");
         return json({
           finals: structuredClone(
-            this.finals.filter((final) => final.id < before).slice(0, limit),
+            this.finals
+              .filter(
+                (final) =>
+                  final.id < before &&
+                  (kind === null || (final.kind ?? "gacha") === kind),
+              )
+              .slice(0, limit),
           ),
         });
+      }
+      case "POST /api/imports": {
+        const type = new Headers(init.headers).get("content-type") ?? "";
+        if (!["image/png", "image/jpeg", "image/webp"].includes(type)) {
+          return json({ error: "the picture is no PNG, JPEG or WebP" }, 400);
+        }
+        if (this.importRefusal !== null) {
+          return json({ error: this.importRefusal }, 400);
+        }
+        const final = this.shelved("import", {
+          name: searchParams.get("name") ?? "brought.png",
+        });
+        this.bump();
+        return json(final, 201);
+      }
+      case "POST /api/edits": {
+        const asked = body as {
+          model: string;
+          inputs: number[];
+          prompt: string;
+          count: number;
+        };
+        for (const input of asked.inputs) {
+          const there = this.finals.find((final) => final.id === input);
+          if (there === undefined) {
+            return json({ error: `no picture ${input} is on the shelf` }, 404);
+          }
+          if (there.state !== "done") {
+            return json({ error: `picture ${input} is not drawn yet` }, 409);
+          }
+        }
+        const model = MODELS.find((one) => one.id === asked.model)!;
+        const recipe = {
+          model: model.id,
+          family: model.family,
+          positive: asked.prompt,
+          negative: "",
+          settings: { ...model.recommended },
+          gacha: null,
+          inputs: [...asked.inputs],
+        };
+        const made = Array.from({ length: asked.count }, () =>
+          this.shelved("edit", { state: "waiting", recipe }),
+        );
+        this.bump();
+        return json(
+          { id: (this.#id += 1), created: Date.now(), recipe, finals: made },
+          201,
+        );
+      }
+      case "POST /api/prompts/convert": {
+        const asked = body as { text: string; to: "words" | "tags" };
+        if (!this.llm) {
+          return json({ error: "no LLM is set" }, 409);
+        }
+        if (this.converting !== null) {
+          return json({ error: this.converting }, 502);
+        }
+        return json({
+          text:
+            asked.to === "words"
+              ? `A picture of ${asked.text}.`
+              : asked.text.toLowerCase().replace(/\.$/, ""),
+          to: asked.to,
+          elapsed: 1200,
+        });
+      }
       case "GET /api/finals/:id": {
         const final = this.finals.find((one) => one.id === id);
         return final === undefined

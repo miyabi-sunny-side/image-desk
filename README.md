@@ -107,6 +107,18 @@ came. The keys of the weight step the strength of the LoRA at the caret, the box
 sent tells each LoRA with its strength or why it cannot be drawn with, and a refusal of the
 server for a LoRA is told under the prompt.
 
+The shelf beside the form holds every finished picture: those of the gachas, those of the edits
+and those brought, each marked by its kind, narrowed to one kind when asked, and listed whole on
+its own screen (棚, from the menu, at `/shelf`). Pictures are brought onto it by a file chosen
+(取り込む), dropped on the page or pasted, and what is refused is told with why. The tabs at the
+head of the form switch between the gachas and the edits (`/edit`): an edit takes a model that
+edits pictures, the pictures of the shelf in the order its instruction counts them
+(`<Picture 1>`, ...), the instruction, written as a prompt is, how many and the seed. A picture
+is handed on to an edit from its viewer (加工へ渡す), by <kbd>a</kbd> on its cell, or chosen from
+the shelf in the edit; what an edit makes goes onto the shelf, and can be handed on to the next.
+With an LLM in the settings, the prompt can be converted into words or tags (文章に, タグに), and
+the browser's undo takes it back.
+
 <kbd>Ctrl</kbd>+<kbd>R</kbd> (<kbd>Control</kbd>+<kbd>R</kbd> on macOS), wherever the keys are,
 or プロンプト履歴 in the menu, opens the history of the prompts in place of reloading the page.
 Every word typed narrows it, the last used first, each with its picture, model, size, when it
@@ -136,6 +148,7 @@ to the dictionary. The page works the same without a dictionary.
 | <kbd>Alt</kbd>+<kbd>S</kbd> (<kbd>⌥</kbd>+<kbd>S</kbd> on macOS) | In them: narrow within the slot or the whole dictionary |
 | <kbd>j</kbd> <kbd>k</kbd> (<kbd>↓</kbd> <kbd>↑</kbd>), <kbd>l</kbd> <kbd>h</kbd> (<kbd>→</kbd> <kbd>←</kbd>) | In them: move among the slots or the words, into the words and back |
 | <kbd>Enter</kbd> or <kbd>Space</kbd>, <kbd>e</kbd>, <kbd>/</kbd>, <kbd>Esc</kbd> | In them: put a word in or take it out, open its override, go to the filter, close them |
+| <kbd>a</kbd> | On a picture of the shelf: hand it on to the edit |
 | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Keep what is chosen in a prompt, or the whole of it (from outside the prompts, the one used last), as a prompt set |
 | <kbd>Ctrl</kbd>+<kbd>R</kbd> | Open the history of the prompts, from anywhere |
 | <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>Ctrl</kbd>+<kbd>J</kbd> <kbd>K</kbd>, <kbd>Enter</kbd>, <kbd>Shift</kbd>+<kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>D</kbd> (<kbd>⌘</kbd>+<kbd>D</kbd> on macOS) | In the history: move, bring the prompts back, bring them back with the model and size, remove one |

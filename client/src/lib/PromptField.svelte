@@ -33,6 +33,7 @@
     element = $bindable(null),
     aside,
     model,
+    note,
   }: {
     id: string;
     label: string;
@@ -40,6 +41,8 @@
     model?: string | null;
     /** What stands beside the label of a prompt of the form, given which it is. */
     aside?: Snippet<[FieldId]>;
+    /** What is told under the field without marking it wrong. */
+    note?: string;
     value?: string;
     rows?: number;
     error?: string;
@@ -70,6 +73,13 @@
   const prompt: FieldId | null = $derived(
     id === "positive" || id === "negative" ? id : null,
   );
+
+  // what it holds, for what reads the prompt of the form shown
+  $effect(() => {
+    if (prompt !== null) {
+      fields.values[prompt] = value;
+    }
+  });
 
   // known as a prompt field of the page while it is there
   $effect(() => {
@@ -345,6 +355,9 @@
   {/if}
   {#if error !== undefined}
     <p class="error" id="{id}-error">{error}</p>
+  {/if}
+  {#if note !== undefined}
+    <p class="error" role="alert">{note}</p>
   {/if}
 </div>
 

@@ -11,7 +11,7 @@
   import GachaFeed from "./lib/GachaFeed.svelte";
   import GachaForm from "./lib/GachaForm.svelte";
   import { dictionary } from "./lib/dictionary.svelte";
-  import { follow, go, router } from "./lib/router.svelte";
+  import { follow, go, onDesk, router } from "./lib/router.svelte";
   import Settings from "./lib/Settings.svelte";
   import { stageName } from "./lib/tagwords";
   import { moved, type Way } from "./lib/grid";
@@ -26,6 +26,10 @@
   import SetEditor from "./lib/SetEditor.svelte";
   import SetsScreen from "./lib/SetsScreen.svelte";
   import LorasScreen from "./lib/LorasScreen.svelte";
+  import EditForm from "./lib/EditForm.svelte";
+  import ShelfScreen from "./lib/ShelfScreen.svelte";
+  import { edit } from "./lib/edit.svelte";
+  import { imports } from "./lib/imports.svelte";
   import { loras } from "./lib/loras.svelte";
 
   type Region = "candidates" | "finals";
@@ -123,6 +127,54 @@
     viewing = { kind: "final", id };
   }
 
+  /** Hands finished picture `id` on to the edit, as its last picture: the edit is shown, and
+   * the keys stay where they were, to hand on more. */
+  function relay(id: number, fromViewer: boolean) {
+    if (fromViewer) {
+      closeViewer();
+    }
+    if (router.screen !== "edit") {
+      go("edit");
+    }
+    edit.add(id);
+  }
+
+  /** Pictures dropped on the desks or the shelf are brought onto it. */
+  function dropping(event: DragEvent): boolean {
+    return (
+      (onDesk(router.screen) || router.screen === "shelf") &&
+      event.dataTransfer?.types.includes("Files") === true
+    );
+  }
+
+  function ondragover(event: DragEvent) {
+    if (dropping(event)) {
+      event.preventDefault();
+    }
+  }
+
+  function ondrop(event: DragEvent) {
+    if (dropping(event)) {
+      event.preventDefault();
+      void imports.bring(event.dataTransfer?.files ?? []);
+    }
+  }
+
+  /** A picture pasted, wherever it is pasted, is brought onto the shelf: what is pasted as
+   * words is left to the field. */
+  function onpaste(event: ClipboardEvent) {
+    if (!(onDesk(router.screen) || router.screen === "shelf")) {
+      return;
+    }
+    const pictures = [...(event.clipboardData?.files ?? [])].filter((file) =>
+      file.type.startsWith("image/"),
+    );
+    if (pictures.length > 0) {
+      event.preventDefault();
+      void imports.bring(pictures);
+    }
+  }
+
   function closeViewer() {
     viewing = null;
     const to = back;
@@ -216,7 +268,7 @@
     if (everywhere === "save") {
       event.preventDefault();
       if (
-        router.screen === "gacha" &&
+        onDesk(router.screen) &&
         document.querySelector('[aria-modal="true"]') === null
       ) {
         panels.save(
@@ -238,10 +290,11 @@
       openKeys();
       return;
     }
-    // dialogs and the menu answer their own keys; the keys of the list are the gachas'
+    // dialogs and the menu answer their own keys; the keys of the list are the desks' and the
+    // shelf's
     if (
       document.querySelector('[aria-modal="true"], nav.menu') !== null ||
-      router.screen !== "gacha"
+      !(onDesk(router.screen) || router.screen === "shelf")
     ) {
       return;
     }
@@ -251,13 +304,17 @@
       return;
     }
     if (editable(target)) {
-      if (target?.closest("form.gacha-form") == null) {
+      if (target?.closest("form.gacha-form, form.edit-form") == null) {
         return;
       }
       const act = action(event, "field");
       if (act === "submit") {
         event.preventDefault();
-        void form.submit(models.chosen);
+        if (router.screen === "edit") {
+          void edit.submit();
+        } else {
+          void form.submit(models.chosen);
+        }
       } else if (act === "leave") {
         event.preventDefault();
         (target as HTMLElement).blur();
@@ -301,6 +358,12 @@
         event.preventDefault();
         form.focus();
         return;
+      case "relay":
+        if (cell !== null && region === "finals") {
+          event.preventDefault();
+          relay(Number(cell.dataset.id), false);
+        }
+        return;
     }
   }
 
@@ -327,7 +390,7 @@
       document.getElementById("history-search")?.focus();
       return;
     }
-    if (router.screen !== "gacha") {
+    if (!onDesk(router.screen)) {
       go("gacha");
     }
     beforeHistory =
@@ -347,8 +410,17 @@
   async function recall(entry: HistoryEntry, whole: boolean) {
     panels.history = false;
     beforeHistory = null;
+    // an edit comes back on the edits, a gacha's prompts on the gachas
+    const to = entry.kind === "edit" ? "edit" : "gacha";
+    if (router.screen !== to) {
+      go(to);
+    }
     await tick();
-    form.recall(entry, whole);
+    if (to === "edit") {
+      await edit.recall(entry);
+    } else {
+      form.recall(entry, whole);
+    }
   }
 
   /** The set kept, or not: the keys go back to the prompt it came from. */
@@ -362,13 +434,13 @@
   $effect(() => {
     document.documentElement.classList.toggle(
       "sheet-open",
-      panels.tags && router.screen === "gacha",
+      panels.tags && onDesk(router.screen),
     );
   });
 
   // the panel is of the gachas
   $effect(() => {
-    if (router.screen !== "gacha") {
+    if (!onDesk(router.screen)) {
       panels.tags = false;
     }
   });
@@ -392,7 +464,7 @@
   }
 </script>
 
-<svelte:window {onkeydown} />
+<svelte:window {onkeydown} {ondragover} {ondrop} {onpaste} />
 
 <svelte:head>
   <title>image-desk</title>
@@ -403,6 +475,11 @@
   onhome={home}
   {activity}
   screens={[
+    {
+      label: "棚",
+      current: router.screen === "shelf",
+      onopen: () => go("shelf"),
+    },
     {
       label: "プロンプト履歴",
       current: false,
@@ -428,8 +505,8 @@
 
 <main
   class="content desk"
-  class:gacha={router.screen === "gacha"}
-  class:beside={router.screen === "gacha" && panels.tags}
+  class:gacha={onDesk(router.screen)}
+  class:beside={onDesk(router.screen) && panels.tags}
   data-state={desk.state}
   data-screen={router.screen}
 >
@@ -450,9 +527,15 @@
     <SetsScreen />
   {:else if router.screen === "loras"}
     <LorasScreen />
+  {:else if router.screen === "shelf"}
+    <ShelfScreen onopen={(id) => openFinal(id)} />
   {:else}
     <aside class="side">
-      <GachaForm />
+      {#if router.screen === "edit"}
+        <EditForm />
+      {:else}
+        <GachaForm />
+      {/if}
     </aside>
     <div class="pictures">
       <FinalList onopen={(id) => openFinal(id)} />
@@ -476,11 +559,17 @@
     id={viewing.id}
     onmove={(id) => openFinal(id)}
     onclose={closeViewer}
+    onrelay={(id) => relay(id, true)}
   />
 {/if}
 
 {#if panels.history && desk.state === "ready"}
-  <HistoryModal {now} onrestore={recall} onclose={closeHistory} />
+  <HistoryModal
+    {now}
+    onrestore={recall}
+    onclose={closeHistory}
+    first={router.screen === "edit" ? "edit" : "gacha"}
+  />
 {/if}
 
 {#if panels.saving !== null}

@@ -90,9 +90,13 @@ describe("App", () => {
       "25",
     );
     expect((screen.getByLabelText("seed") as HTMLInputElement).value).toBe("");
-    expect(screen.getByRole("heading", { name: "本番" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "棚" })).toBeTruthy();
     // each empty list tells what it is the list of
-    expect(await screen.findByText("本番はまだありません")).toBeTruthy();
+    expect(
+      await screen.findByText(
+        "棚はまだ空です。本番を描くか、絵を取り込むとここに並びます",
+      ),
+    ).toBeTruthy();
     expect(
       screen.getByText(
         "ガチャはまだありません。プロンプトを書いて回すと、ここに候補が並びます",

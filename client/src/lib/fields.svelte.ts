@@ -5,6 +5,8 @@ export type FieldId = "positive" | "negative";
 class Fields {
   /** The field used last. */
   last = $state<FieldId>("positive");
+  /** What each prompt field holds now, of whichever form shows it. */
+  values = $state<Record<FieldId, string>>({ positive: "", negative: "" });
   #elements = new Map<FieldId, HTMLTextAreaElement>();
 
   /** Keeps `element` as the field `id` while it is there. */

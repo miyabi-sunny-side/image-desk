@@ -3,11 +3,13 @@
 
   import { form } from "./draft.svelte";
   import Icon from "./Icon.svelte";
+  import DeskTabs from "./DeskTabs.svelte";
   import ModelPicker from "./ModelPicker.svelte";
   import { models } from "./models.svelte";
-  import { fields, type FieldId } from "./fields.svelte";
-  import { panels } from "./panels.svelte";
+  import type { FieldId } from "./fields.svelte";
+  import { converting } from "./convert.svelte";
   import PromptField from "./PromptField.svelte";
+  import PromptTools from "./PromptTools.svelte";
   import SentPreview from "./SentPreview.svelte";
 
   // the size the chosen model recommends, once it is chosen
@@ -38,41 +40,13 @@
 </script>
 
 <form class="gacha-form" novalidate {onsubmit}>
+  <DeskTabs />
   <ModelPicker />
   {#if form.errors.model !== undefined}
     <p class="error">{form.errors.model}</p>
   {/if}
   {#snippet browse(id: FieldId)}
-    <span class="tools">
-      <button
-        class="icon-btn browse"
-        type="button"
-        tabindex="-1"
-        aria-label="分類から語を選ぶ"
-        title="分類から語を選ぶ"
-        aria-expanded={panels.tags}
-        onclick={() => {
-          fields.last = id;
-          if (panels.tags) {
-            panels.closeTags();
-          } else {
-            panels.openTags(fields.element(id));
-          }
-        }}
-      >
-        <Icon name="book" />
-      </button>
-      <button
-        class="icon-btn browse"
-        type="button"
-        tabindex="-1"
-        aria-label="セットとして保存"
-        title="セットとして保存"
-        onclick={() => panels.save(id)}
-      >
-        <Icon name="bookmark" />
-      </button>
-    </span>
+    <PromptTools {id} />
   {/snippet}
   <PromptField
     id="positive"
@@ -81,6 +55,7 @@
     bind:value={form.draft.positive}
     bind:element={form.prompt}
     error={form.errors.positive ?? loraRefusal}
+    note={converting.failure ?? undefined}
     aside={browse}
     model={models.chosen}
   />
@@ -262,20 +237,5 @@
     margin: 0
     color: var(--c-danger)
     font-size: var(--fs-sm)
-
-  // the ways to the words by their categories and to a set, beside the label of a prompt: out
-  // of the order of Tab (Ctrl+/ and Ctrl+S reach them), and clear of the field below
-  .tools
-    display: flex
-    margin: -4px -5px -4px 0
-
-  .browse
-    width: 26px
-    height: 26px
-    color: var(--c-muted)
-
-    :global(.icon)
-      width: 18px
-      height: 18px
 
 </style>

@@ -1,7 +1,12 @@
 <script lang="ts">
-  import { finalSmall, type Final } from "./api";
+  import { finalSmall, type Final, type FinalKind } from "./api";
   import { feed } from "./feed.svelte";
+  import { imports } from "./imports.svelte";
+  import { go } from "./router.svelte";
+  import { kindOf, KIND_NAMES } from "./shelf";
   import Icon from "./Icon.svelte";
+  import ImportButton from "./ImportButton.svelte";
+  import { sizeOf } from "./shelf";
   import { stateName } from "./words";
 
   let { onopen }: { onopen: (id: number) => void } = $props();
@@ -24,7 +29,7 @@
   }
 
   function wide(final: Final): number {
-    const { width, height } = final.recipe.settings;
+    const { width, height } = sizeOf(final);
     return Math.round((HIGH * width) / height);
   }
 
@@ -46,9 +51,43 @@
   aria-labelledby="finals-title"
   data-state={feed.state}
 >
-  <h2 id="finals-title">本番</h2>
+  <div class="head">
+    <h2 id="finals-title">棚</h2>
+    <select
+      class="kind"
+      aria-label="棚の絵の種類"
+      value={feed.finalKind ?? ""}
+      onchange={(event) =>
+        void feed.showKind(
+          event.currentTarget.value === ""
+            ? null
+            : (event.currentTarget.value as FinalKind),
+        )}
+    >
+      <option value="">すべて</option>
+      {#each Object.entries(KIND_NAMES) as [kind, label] (kind)}
+        <option value={kind}>{label}</option>
+      {/each}
+    </select>
+    <ImportButton />
+    <a
+      class="all"
+      href="/shelf"
+      onclick={(event) => {
+        event.preventDefault();
+        go("shelf");
+      }}>一覧</a
+    >
+  </div>
+  {#each imports.failures as why (why)}
+    <p class="error" role="alert">取り込めませんでした: {why}</p>
+  {/each}
   {#if feed.state === "ready" && feed.finals.length === 0}
-    <p class="empty">本番はまだありません</p>
+    <p class="empty">
+      {feed.finalKind === null
+        ? "棚はまだ空です。本番を描くか、絵を取り込むとここに並びます"
+        : `${KIND_NAMES[feed.finalKind]}の絵はまだありません`}
+    </p>
   {:else if feed.finals.length > 0}
     <!-- the cells scroll it as the keys move among them: it is no stop of Tab itself -->
     <ul class="cells strip" tabindex="-1">
@@ -62,7 +101,10 @@
             data-state={final.state}
             style:width="{wide(final)}px"
             tabindex={final.id === current ? 0 : -1}
-            aria-label="本番 seed {final.seed} {stateName(final.state)}"
+            data-kind={kindOf(final)}
+            aria-label="{KIND_NAMES[kindOf(final)]} {kindOf(final) === 'import'
+              ? (final.name ?? '')
+              : `seed ${final.seed}`} {stateName(final.state)}"
             onclick={() => onopen(final.id)}
             onfocus={(event) => focused(final.id, event.currentTarget)}
           >
@@ -86,6 +128,11 @@
               </span>
             {:else}
               <span class="note" aria-hidden="true">取り消し</span>
+            {/if}
+            {#if kindOf(final) !== "gacha"}
+              <span class="mark" aria-hidden="true"
+                >{KIND_NAMES[kindOf(final)]}</span
+              >
             {/if}
           </button>
         </li>
@@ -111,11 +158,42 @@
     gap: var(--sp-2)
     min-width: 0
 
+  .head
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: var(--sp-2)
+
   h2
     margin: 0
     font-size: var(--fs-md)
     font-weight: 600
     line-height: 1.3
+
+  .kind
+    min-height: 32px
+    padding: 0 var(--sp-2)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface-raised)
+    color: var(--c-on-surface)
+    font: inherit
+    font-size: var(--fs-sm)
+
+  .all
+    font-size: var(--fs-sm)
+
+  // the kind of a picture that is no gacha's, told in a word over its corner
+  .mark
+    position: absolute
+    left: 4px
+    bottom: 4px
+    padding: 0 4px
+    border-radius: var(--radius-sm)
+    background: var(--c-surface-raised)
+    color: var(--c-on-surface)
+    font-size: var(--fs-xs)
+    font-weight: 600
 
   .empty
     margin: 0

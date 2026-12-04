@@ -1,0 +1,204 @@
+// The edit as the page fills it in: a model that edits pictures, the pictures of the shelf it
+// is made from in their order, the instruction, how many and the seed; kept in the browser
+// between visits, sent, and brought back from the history.
+import {
+  Refused,
+  askEdit,
+  fetchFinal,
+  type HistoryEntry,
+  type Model,
+} from "./api";
+import { write } from "./editing";
+import { added, moved, taken } from "./edits";
+import { feed } from "./feed.svelte";
+import { fields } from "./fields.svelte";
+import { editsPictures, models } from "./models.svelte";
+
+export const EDIT_STORAGE_KEY = "image-desk:edit";
+
+/** How many pictures an edit makes when nothing else is told, and at most. */
+export const EDIT_COUNT = 2;
+export const EDIT_MOST = 16;
+
+export interface EditDraft {
+  model: string | null;
+  inputs: number[];
+  prompt: string;
+  count: number | null;
+  seed: number | null;
+}
+
+function emptyEdit(): EditDraft {
+  return { model: null, inputs: [], prompt: "", count: EDIT_COUNT, seed: null };
+}
+
+function kept(): EditDraft {
+  try {
+    const read = JSON.parse(
+      window.localStorage.getItem(EDIT_STORAGE_KEY) ?? "{}",
+    ) as Partial<EditDraft>;
+    return {
+      ...emptyEdit(),
+      model: typeof read.model === "string" ? read.model : null,
+      inputs: Array.isArray(read.inputs)
+        ? read.inputs.filter((id) => Number.isInteger(id))
+        : [],
+      prompt: typeof read.prompt === "string" ? read.prompt : "",
+      count: typeof read.count === "number" ? read.count : EDIT_COUNT,
+    };
+  } catch {
+    return emptyEdit();
+  }
+}
+
+class EditDesk {
+  draft = $state<EditDraft>(kept());
+  /** What of the edit cannot be asked for, by what it is of. */
+  errors = $state<{ prompt?: string; count?: string; inputs?: string }>({});
+  /** Why the desk refused the last edit sent. */
+  refused = $state<string | null>(null);
+  /** What the page tells of the pictures, such as one more than the model takes. */
+  note = $state<string | null>(null);
+  sending = $state(false);
+
+  /** The models that edit pictures, and the one chosen if it can be drawn with. */
+  get models(): Model[] {
+    return models.list.filter(editsPictures);
+  }
+
+  get model(): Model | null {
+    const usable = this.models.filter((model) => model.available);
+    return (
+      usable.find((model) => model.id === this.draft.model) ?? usable[0] ?? null
+    );
+  }
+
+  /** How many pictures the model chosen takes. */
+  get limit(): number {
+    return this.model?.pictures ?? 0;
+  }
+
+  keep(): void {
+    try {
+      const { seed: _seed, ...draft } = $state.snapshot(this.draft);
+      window.localStorage.setItem(EDIT_STORAGE_KEY, JSON.stringify(draft));
+    } catch {
+      // Keeping it is best-effort.
+    }
+  }
+
+  choose(id: string): void {
+    this.draft.model = id;
+    this.note =
+      this.draft.inputs.length > this.limit
+        ? `このモデルは${this.limit}枚までです。多い分を外してください`
+        : null;
+  }
+
+  /** Adds finished picture `id` as the last picture; tells why when it cannot be. */
+  add(id: number): boolean {
+    const next = added(this.draft.inputs, id, this.limit);
+    this.note = next.refused;
+    this.draft.inputs = next.inputs;
+    return next.refused === null;
+  }
+
+  move(index: number, step: -1 | 1): void {
+    this.draft.inputs = moved(this.draft.inputs, index, step);
+  }
+
+  remove(index: number): void {
+    this.draft.inputs = taken(this.draft.inputs, index);
+    this.note = null;
+  }
+
+  /** Sends the edit; the pictures it makes go onto the shelf. */
+  async submit(): Promise<boolean> {
+    if (this.sending) {
+      return false;
+    }
+    const model = this.model;
+    const errors: EditDesk["errors"] = {};
+    if (this.draft.prompt.trim() === "") {
+      errors.prompt = "指示を入力してください";
+    }
+    const count = this.draft.count;
+    if (
+      count === null ||
+      !Number.isInteger(count) ||
+      count < 1 ||
+      count > EDIT_MOST
+    ) {
+      errors.count = `枚数は1から${EDIT_MOST}で入力してください`;
+    }
+    if (model !== null && this.draft.inputs.length > this.limit) {
+      errors.inputs = `このモデルは${this.limit}枚までです`;
+    }
+    this.errors = errors;
+    this.refused = null;
+    if (model === null || Object.keys(errors).length > 0) {
+      return false;
+    }
+    this.sending = true;
+    try {
+      await askEdit({
+        model: model.id,
+        inputs: [...this.draft.inputs],
+        prompt: this.draft.prompt,
+        count: count as number,
+        ...(this.draft.seed === null ? {} : { seed: this.draft.seed }),
+      });
+      await feed.refresh();
+      return true;
+    } catch (error) {
+      this.refused =
+        error instanceof Refused ? error.message : "サーバーに接続できません";
+      return false;
+    } finally {
+      this.sending = false;
+    }
+  }
+
+  /** Brings `entry` of the history back: its instruction written into the field as typing
+   * would, so that the undo takes it back, its model and its pictures, telling of those the
+   * shelf no longer has. */
+  async recall(entry: HistoryEntry): Promise<void> {
+    const field = fields.element("positive");
+    if (field === null) {
+      this.draft.prompt = entry.positive;
+    } else if (field.value !== entry.positive) {
+      write(field, {
+        from: 0,
+        to: field.value.length,
+        insert: entry.positive,
+        caret: entry.positive.length,
+      });
+    }
+    if (this.models.some((model) => model.id === entry.model)) {
+      this.draft.model = entry.model;
+    }
+    const wanted = entry.inputs ?? [];
+    const there = await Promise.all(
+      wanted.map((id) =>
+        fetchFinal(id).then(
+          () => true,
+          (error: unknown) =>
+            !(error instanceof Refused && error.status === 404),
+        ),
+      ),
+    );
+    this.draft.inputs = wanted.filter((_, index) => there[index]);
+    const gone = wanted
+      .map((_, index) => index + 1)
+      .filter((_, index) => !there[index]);
+    this.note =
+      gone.length === 0
+        ? null
+        : `${gone.join("・")}枚目の絵は棚にもうありません`;
+    this.draft.count = entry.count;
+    field?.focus();
+  }
+}
+
+/** The edit of the page. */
+export const edit = new EditDesk();

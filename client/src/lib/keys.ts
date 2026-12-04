@@ -15,7 +15,8 @@ export type Action =
   | "leave"
   | "tags"
   | "history"
-  | "save";
+  | "save"
+  | "relay";
 
 /** Where a key is pressed: among the cells, in the viewer of a candidate, or in a field. */
 export type Where = "list" | "viewer" | "field";
@@ -43,6 +44,7 @@ const LIST: Record<string, Action> = {
   f: "final",
   i: "prompt",
   t: "tags",
+  a: "relay",
   "?": "help",
 };
 
@@ -271,7 +273,7 @@ export interface Shortcut {
 
 /** The groups of the keys each screen has, in the order the help lists them. */
 export const GROUPS: Record<
-  "gacha" | "settings" | "sets" | "loras",
+  "gacha" | "edit" | "shelf" | "settings" | "sets" | "loras",
   Shortcut["group"][]
 > = {
   gacha: [
@@ -284,6 +286,17 @@ export const GROUPS: Record<
     "履歴",
     "全般",
   ],
+  edit: [
+    "一覧",
+    "拡大中",
+    "入力",
+    "補完の候補",
+    "重み",
+    "語を選ぶ",
+    "履歴",
+    "全般",
+  ],
+  shelf: ["一覧", "拡大中", "履歴", "全般"],
   settings: ["語を探す", "履歴", "全般"],
   sets: ["履歴", "全般"],
   loras: ["履歴", "全般"],
@@ -405,6 +418,11 @@ const SHORTCUTS: readonly Shortcut[] = [
     group: "拡大中",
   },
   { keys: ["i"], description: "プロンプトへ", group: "入力" },
+  {
+    keys: ["a"],
+    description: "棚の絵を加工の入力へ渡す（加工の画面へ移る）",
+    group: "一覧",
+  },
   {
     keys: ["Ctrl+Enter"],
     description: "回す（一覧が出ていても）",

@@ -26,17 +26,37 @@ export function chosenFamily(): string | null {
   );
 }
 
+/** The families of the models that edit pictures, by the names their makers use. */
+const EDIT_FAMILIES: [string, string][] = [
+  ["minimax-h3-image", "H3-Image"],
+  ["p-h3-image", "P-Image"],
+  ["qwen-image-2.1", "Qwen-Image 2.1"],
+];
+
 /** The name the makers of `family` use. */
 export function familyLabel(family: string): string {
-  return FAMILIES.find(([name]) => name === family)?.[1] ?? family;
+  return (
+    [...FAMILIES, ...EDIT_FAMILIES].find(([name]) => name === family)?.[1] ??
+    family
+  );
 }
 
 /** `wanted` while it can be drawn with, else the first model that can be; null if none can. */
 export function pick(list: Model[], wanted: string | null): string | null {
-  const usable = list.filter((model) => model.available);
+  const usable = list.filter((model) => model.available && drawsGachas(model));
   return (
     usable.find((model) => model.id === wanted)?.id ?? usable[0]?.id ?? null
   );
+}
+
+/** Whether `model` draws gachas: one that edits pictures takes them, and draws no drafts. */
+export function drawsGachas(model: Model): boolean {
+  return (model.pictures ?? 0) === 0;
+}
+
+/** Whether `model` edits pictures. */
+export function editsPictures(model: Model): boolean {
+  return (model.pictures ?? 0) > 0;
 }
 
 /** The models under their families: the known ones first, in their order. */
@@ -65,7 +85,14 @@ const current = $state<{
   list: Model[];
   comfyuiError: string | null;
   chosen: string | null;
-}>({ state: "loading", list: [], comfyuiError: null, chosen: null });
+  inpaint: boolean;
+}>({
+  state: "loading",
+  list: [],
+  comfyuiError: null,
+  chosen: null,
+  inpaint: false,
+});
 
 /** The models the desk offers and the one chosen to draw with. */
 export const models = {
@@ -82,6 +109,10 @@ export const models = {
   /** The model to draw with, or null when none can be drawn with. */
   get chosen(): string | null {
     return current.chosen;
+  },
+  /** Whether ComfyUI has the nodes an inpaint is drawn with. */
+  get inpaint(): boolean {
+    return current.inpaint;
   },
 };
 
@@ -108,6 +139,7 @@ export async function loadModels(quietly = false): Promise<void> {
     const answer = await fetchModels(mine.signal);
     current.list = answer.models;
     current.comfyuiError = answer.comfyui_error;
+    current.inpaint = answer.inpaint === true;
     current.chosen = pick(answer.models, current.chosen ?? kept());
     current.state = "ready";
   } catch {

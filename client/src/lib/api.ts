@@ -6,6 +6,8 @@ export interface Info {
   video_desk: boolean;
   /** Whether the restricted category dictionary is offered. */
   restricted_categories: boolean;
+  /** Whether an LLM converts prompts between tags and words. */
+  llm?: boolean;
 }
 
 /** How a picture is drawn with a model. */
@@ -31,12 +33,16 @@ export interface Model {
   recommended: Settings;
   /** The share of the schedule of the finished picture a quick draft runs. */
   gacha: { cut: number };
+  /** How many pictures an edit by it takes at most: 0 for a model that draws gachas. */
+  pictures?: number;
 }
 
 export interface Models {
   /** Why ComfyUI could not tell which files it has, when it could not. */
   comfyui_error: string | null;
   models: Model[];
+  /** Whether ComfyUI has the nodes an inpaint is drawn with. */
+  inpaint?: boolean;
 }
 
 /** Where a job stands: a candidate or a finished picture. */
@@ -49,7 +55,12 @@ export interface Recipe {
   positive: string;
   negative: string;
   settings: Settings;
-  gacha: { cut: number };
+  /** How a draft is drawn: an edit draws none. */
+  gacha: { cut: number } | null;
+  /** The finished pictures an edit is made from, the first the one it edits. */
+  inputs?: number[];
+  /** How strongly an inpaint draws again what its mask paints. */
+  strength?: number;
 }
 
 /** A finished picture, by its id, and where it stands. */
@@ -80,9 +91,17 @@ export interface Gacha {
   candidates: Candidate[];
 }
 
-/** A finished picture, drawn whole from a candidate as it was drawn. */
+/** What a finished picture of the shelf is: drawn from a gacha, made by an edit, or brought. */
+export type FinalKind = "gacha" | "edit" | "import";
+
+/** A finished picture of the shelf: drawn whole from a candidate, made by an edit, or brought. */
 export interface Final {
   id: number;
+  kind?: FinalKind;
+  width?: number;
+  height?: number;
+  /** The name of a picture brought. */
+  name?: string | null;
   /** The gacha and the candidate it was asked from, while they are there. */
   gacha: number | null;
   candidate: number | null;
@@ -92,7 +111,8 @@ export interface Final {
   created: number;
   started: number | null;
   finished: number | null;
-  recipe: Recipe;
+  /** How it was drawn: a picture brought has none. */
+  recipe: Recipe | null;
 }
 
 /** Where the queue stands (`GET /api/queue`). */
@@ -192,9 +212,10 @@ export async function fetchFinals(
   before: number | null,
   limit: number,
   signal?: AbortSignal,
+  kind: FinalKind | null = null,
 ): Promise<Final[]> {
   const answer = await requestJson<{ finals: Final[] }>(
-    `/api/finals?${page(before, limit)}`,
+    `/api/finals?${page(before, limit)}${kind === null ? "" : `&kind=${kind}`}`,
     signal,
   );
   return answer.finals;
@@ -576,6 +597,9 @@ export async function deleteSet(id: number): Promise<void> {
 /** A prompt asked for before, with what it was drawn with last. */
 export interface HistoryEntry {
   id: number;
+  kind?: "gacha" | "edit";
+  /** The pictures an edit was made from last, in their order. */
+  inputs?: number[];
   positive: string;
   negative: string;
   model: string;
@@ -599,11 +623,15 @@ export async function fetchHistory(
   typed: string,
   offset: number,
   signal?: AbortSignal,
+  kind: "gacha" | "edit" | null = null,
 ): Promise<HistoryEntry[]> {
   const query = new URLSearchParams({
     offset: String(offset),
     limit: String(HISTORY_READ),
   });
+  if (kind !== null) {
+    query.set("kind", kind);
+  }
   if (typed.trim() !== "") {
     query.set("q", typed);
   }
@@ -696,4 +724,43 @@ export async function putCivitaiKey(key: string): Promise<void> {
 
 export async function deleteCivitaiKey(): Promise<void> {
   await send("DELETE", "/api/civitai/key");
+}
+
+/** Keeps a picture brought (PNG, JPEG or WebP) on the shelf. */
+export function importPicture(file: Blob, name: string): Promise<Final> {
+  return request<Final>(`/api/imports?${new URLSearchParams({ name })}`, {
+    method: "POST",
+    headers: { "content-type": file.type || "application/octet-stream" },
+    body: file,
+  }) as Promise<Final>;
+}
+
+/** An edit as it is asked for (`POST /api/edits`). */
+export interface EditAsked {
+  model: string;
+  /** Ids of the shelf, in the order the prompt counts them. */
+  inputs: number[];
+  prompt: string;
+  count: number;
+  seed?: number;
+}
+
+/** An edit: the finished pictures a model makes from pictures of the shelf. */
+export interface Edit {
+  id: number;
+  created: number;
+  recipe: Recipe;
+  finals: Final[];
+}
+
+export function askEdit(asked: EditAsked): Promise<Edit> {
+  return send("POST", "/api/edits", asked);
+}
+
+/** A prompt converted between tags and words by the LLM of the server. */
+export function convertPrompt(
+  text: string,
+  to: "words" | "tags",
+): Promise<{ text: string; to: string; elapsed: number }> {
+  return send("POST", "/api/prompts/convert", { text, to });
 }

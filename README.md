@@ -581,13 +581,15 @@ share of restricted tags among the general tags of the slot that a group holds:
   are held by a group, and the taxonomy's slot for the tags it could not place
   (`other:unclassified`), leave them out.
 
-The `word_lists` of `tags.yaml`, the groups that list tags by the words they are (verbs and
-gerunds, names of more than one thing) rather than by what they show, hold a tag without placing
-it: it counts as a tag no group holds. As the tags of the slots that are not strict are judged by
-their groups and their slot, a few restricted ones may be shown all the same; add groups to
-`restricted`, or lower `strict_share`, to show fewer. A change to these groups or shares makes
-another version of the dictionary, which the page then offers to fetch. With the sources pinned
-now, 152,110 of the 171,768 tags are shown. While the switch is on, every tag is shown.
+Whatever its type, groups or slot, a tag is also left out when its name holds a restricted
+part: a word between underscores that `part_fewest` (5) or more general tags hold in their
+names, of which `part_share` (half) or more are restricted. It catches the names that join a
+restricted word to others, those of characters and works among them. As the tags of the slots
+that are not strict are judged by their groups and their slot, a few restricted ones may be
+shown all the same; add groups to `restricted`, or lower `strict_share` or `part_share`, to show
+fewer. A change to these groups or shares makes another version of the dictionary, which the
+page then offers to fetch. With the sources pinned now, 152,172 of the 171,768 tags are shown.
+While the switch is on, every tag is shown.
 
 ### Overrides
 

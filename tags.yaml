@@ -22,26 +22,30 @@
 # each the slug of a page of `groups`, or the slug and a section path (`slug > Section > Sub`)
 # for that section and those under it.
 #
-# word_lists: the groups that list tags by the words they are (verbs and gerunds, names of more
-# than one thing) rather than by what they show. Holding a tag, they do not place it: it counts
-# as a tag no group holds.
-#
 # restricted_share: a general tag no group holds is hidden while the switch is off when this
 # share or more of the general tags of its slot (in the taxonomy) that a group holds are
 # restricted, and shown below it. A slot of fewer than 20 such tags, and the taxonomy's slot of
 # the tags it could not place (other:unclassified), hide them. With the sources pinned here the
-# shares of the slots fall from 4.5% straight to 8.7%, the clearest break below the slots that
-# are mostly restricted; above it they climb in small steps to 27.6%.
+# shares of the slots fall from 4.0% straight to 8.7%, the clearest break below the slots that
+# are mostly restricted; above it they climb in small steps to 25.5%.
 #
 # strict_share: a slot where this share or more of the general tags a group holds are restricted
 # shows, while the switch is off, only the general tags of the groups `cleared` for it, as being
 # placed by another group tells too little there. With the sources pinned here the shares jump
-# from 27.6% to 43.8% (appearance:anatomy), above which there are only 89.5% (clothing:underwear)
-# and 90.5% (pose:physiological).
+# from 25.5% to 42.6% (appearance:anatomy), above which there are only 83.0%
+# (pose:physiological) and 89.2% (clothing:underwear).
 #
 # cleared: by slot, the groups (as in `restricted`) whose general tags a strict slot shows, each
 # chosen by its heading as plainly about something else: hair, eyes, ears, the face, wings, the
 # colour of the skin. A strict slot not named here shows none of its general tags.
+#
+# part_share, part_fewest: a part of names (a word between underscores) is restricted when
+# `part_fewest` or more general tags of the taxonomy hold it in their names and `part_share` or
+# more of those are restricted. A tag whose name holds a restricted part is hidden while the
+# switch is off, whatever its type, groups or slot: it catches the names that join a restricted
+# word to others. With the sources pinned here 0.5 (most of the tags that hold the part) makes
+# 95 parts restricted and hides none of the plainly harmless tags of a list kept to check it;
+# 0.3 hides some of them, and 0.4 about three times as many names of characters as 0.5.
 #
 # categories: the order the categories of the taxonomy are listed in. Others follow by name.
 
@@ -71,13 +75,12 @@ sources:
     license: MIT (Lindera); IPADIC under its own notice, NOTICE.txt in the archive
     home: https://github.com/lindera/lindera
 
-word_lists:
-  - tag_group:verbs_and_gerunds
-  - list_of_disambiguation_pages
-
 restricted_share: 0.05
 
 strict_share: 0.35
+
+part_share: 0.5
+part_fewest: 5
 
 cleared:
   appearance:anatomy:
@@ -95,6 +98,7 @@ cleared:
     - tag_group:wings
     - tag_group:skin_color
     - tag_group:makeup
+    - tag_group:image_composition > Subject matter > Framing the body
     - tag_group:accessories > Decorations
     - tag_group:cats > Cat girls / Cat people / Cat attire / Cat body parts
     - tag_group:dogs > Dog girls / Dog people / Dog attire / Dog body parts
@@ -107,7 +111,6 @@ cleared:
     - tag_group:eyes_tags
     - tag_group:hair
     - tag_group:symbols > Symbols of emotions
-    - tag_group:food_tags > Actions, Activities, Misc.
 
 restricted:
   - tag_group:sex_acts

@@ -142,7 +142,7 @@ pub fn pins(publisher: &Publisher, files: &[(&str, &str, &[u8])]) -> String {
         );
     }
     text.push_str(
-        "restricted: [tag_group:sample_kept]\nrestricted_share: 0.05\nstrict_share: 0.35\n",
+        "restricted: [tag_group:sample_kept]\nrestricted_share: 0.05\nstrict_share: 0.35\npart_share: 0.5\npart_fewest: 5\n",
     );
     text.push_str("categories: [appearance, scenery, pose, other]\n");
     text

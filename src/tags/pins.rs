@@ -30,10 +30,11 @@ pub struct Pins {
     /// By slot, the groups whose general tags a strict slot shows.
     #[serde(default)]
     pub cleared: BTreeMap<String, Vec<String>>,
-    /// The groups that list tags by the words they are rather than by what they show: they
-    /// place no tag.
-    #[serde(default)]
-    pub word_lists: Vec<String>,
+    /// A part of names (a word between underscores) is restricted when this share or more of
+    /// the general tags whose name holds it are restricted...
+    pub part_share: f64,
+    /// ...and this many general tags or more hold it.
+    pub part_fewest: u32,
     /// The order of the categories of the taxonomy.
     #[serde(default)]
     pub categories: Vec<String>,
@@ -80,7 +81,6 @@ impl Pins {
     pub fn named(&self) -> Named {
         Named {
             restricted: self.restricted.clone(),
-            word_lists: self.word_lists.clone(),
             cleared: self.cleared.clone(),
         }
     }
@@ -91,6 +91,8 @@ impl Pins {
         Limits {
             clear: self.restricted_share,
             strict: self.strict_share,
+            part: self.part_share,
+            part_fewest: self.part_fewest,
         }
     }
 
@@ -118,9 +120,9 @@ impl Pins {
                 whole.update(format!("\0{group}"));
             }
         }
-        for list in &self.word_lists {
-            whole.update(format!("\x02{list}"));
-        }
+        // the rule of the parts of names
+        whole.update(self.part_share.to_le_bytes());
+        whole.update(self.part_fewest.to_le_bytes());
         let digest = whole.finalize();
         crate::fetch::hex(&digest[..8])
     }
@@ -159,9 +161,6 @@ pub fn parse(text: &str) -> Result<Pins, String> {
     if empty(&pins.restricted) {
         return Err("restricted: a group is empty".to_owned());
     }
-    if empty(&pins.word_lists) {
-        return Err("word_lists: a group is empty".to_owned());
-    }
     if let Some((slot, _)) = pins
         .cleared
         .iter()
@@ -169,9 +168,13 @@ pub fn parse(text: &str) -> Result<Pins, String> {
     {
         return Err(format!("cleared: {slot:?} names an empty slot or group"));
     }
+    if pins.part_fewest == 0 {
+        return Err("part_fewest: a part is held by one tag at least".to_owned());
+    }
     for (name, share) in [
         ("restricted_share", pins.restricted_share),
         ("strict_share", pins.strict_share),
+        ("part_share", pins.part_share),
     ] {
         if !(0.0..=1.0).contains(&share) {
             return Err(format!("{name}: {share} is not a share from 0 to 1"));
@@ -205,7 +208,7 @@ mod tests {
             )
         };
         format!(
-            "sources:\n{}{}{}{}restricted: {restricted}\nrestricted_share: 0.05\nstrict_share: 0.35\n",
+            "sources:\n{}{}{}{}restricted: {restricted}\nrestricted_share: 0.05\nstrict_share: 0.35\npart_share: 0.5\npart_fewest: 5\n",
             source("taxonomy"),
             source("translations"),
             source("groups"),
@@ -240,16 +243,18 @@ mod tests {
         assert_eq!(read.sources.readings.home, None);
         assert_eq!(read.restricted, ["tag_group:one", "tag_group:two > Part"]);
         assert!(read.categories.is_empty());
-        assert!(read.cleared.is_empty() && read.word_lists.is_empty());
+        assert!(read.cleared.is_empty());
         assert_eq!(
             read.limits(),
             Limits {
                 clear: 0.05,
-                strict: 0.35
+                strict: 0.35,
+                part: 0.5,
+                part_fewest: 5
             }
         );
         let more = format!(
-            "{}cleared:\n  pose:posture: [tag_group:three, tag_group:four > Calm]\nword_lists: [list_of_words]\n",
+            "{}cleared:\n  pose:posture: [tag_group:three, tag_group:four > Calm]\n",
             pins("[tag_group:one]")
         );
         let named = parse(&more).unwrap().named();
@@ -257,7 +262,6 @@ mod tests {
             named.cleared["pose:posture"],
             ["tag_group:three", "tag_group:four > Calm"]
         );
-        assert_eq!(named.word_lists, ["list_of_words"]);
     }
 
     #[test]
@@ -277,22 +281,22 @@ mod tests {
         .unwrap();
         assert_ne!(one.version(), other_share.version());
         let mut seen = vec![one.version(), other_share.version()];
-        for more in [
-            "",
-            "cleared:\n  pose:posture: [tag_group:three]\n",
-            "cleared:\n  pose:gesture: [tag_group:three]\n",
-            "word_lists: [tag_group:three]\n",
+        // each a line of the pins changed, or lines added
+        for (from, to) in [
+            ("strict_share: 0.35", "strict_share: 0.4"),
+            ("part_share: 0.5", "part_share: 0.6"),
+            ("part_fewest: 5", "part_fewest: 6"),
+            ("", "cleared:\n  pose:posture: [tag_group:three]\n"),
+            ("", "cleared:\n  pose:gesture: [tag_group:three]\n"),
         ] {
-            let text = format!("{}{more}", pins("[tag_group:one]")).replace(
-                "strict_share: 0.35",
-                if more.is_empty() {
-                    "strict_share: 0.4"
-                } else {
-                    "strict_share: 0.35"
-                },
-            );
+            let base = pins("[tag_group:one]");
+            let text = if from.is_empty() {
+                format!("{base}{to}")
+            } else {
+                base.replace(from, to)
+            };
             let version = parse(&text).unwrap().version();
-            assert!(!seen.contains(&version), "{more:?}");
+            assert!(!seen.contains(&version), "{to:?}");
             seen.push(version);
         }
     }
@@ -321,7 +325,7 @@ mod tests {
 
     #[test]
     fn a_share_of_restricted_tags_is_from_none_to_all() {
-        for name in ["restricted_share", "strict_share"] {
+        for name in ["restricted_share", "strict_share", "part_share"] {
             let set = pins("[tag_group:one]");
             let line = set
                 .lines()
@@ -344,13 +348,15 @@ mod tests {
     #[test]
     fn an_empty_group_or_slot_is_refused_by_its_list() {
         for (more, told) in [
-            ("word_lists: [\"\"]\n", "word_lists"),
             ("cleared:\n  pose:posture: [\" \"]\n", "cleared"),
             ("cleared:\n  \"\": [tag_group:three]\n", "cleared"),
         ] {
             let error = parse(&format!("{}{more}", pins("[tag_group:one]"))).expect_err(more);
             assert!(error.contains(told), "{more:?}: {error}");
         }
+        let none = pins("[tag_group:one]").replace("part_fewest: 5", "part_fewest: 0");
+        let error = parse(&none).unwrap_err();
+        assert!(error.contains("part_fewest"), "{error}");
     }
 
     #[test]

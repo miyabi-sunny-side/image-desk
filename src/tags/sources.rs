@@ -42,8 +42,6 @@ pub struct Translated {
 pub struct Named {
     /// Their tags are restricted.
     pub restricted: Vec<String>,
-    /// They list tags by the words they are, not by what they show: they place no tag.
-    pub word_lists: Vec<String>,
     /// By slot, the groups whose general tags a strict slot shows.
     pub cleared: BTreeMap<String, Vec<String>>,
 }
@@ -202,7 +200,6 @@ pub fn translations(reader: impl Read) -> Result<HashMap<String, Translated>, St
 #[derive(Debug, Clone, Copy)]
 enum Role<'a> {
     Restricted,
-    WordList,
     /// Cleared for the slot.
     Cleared(&'a str),
 }
@@ -212,15 +209,13 @@ impl Role<'_> {
     fn told(self, key: &str) -> String {
         match self {
             Role::Restricted => format!("the restricted group {key:?}"),
-            Role::WordList => format!("the word list {key:?}"),
             Role::Cleared(slot) => format!("the group {key:?} cleared for {slot}"),
         }
     }
 }
 
 /// The tags of the groups (JSON), told apart by the groups `named`: a restricted group holds a
-/// tag, another group places it, or a word list alone holds it, and the groups cleared for a
-/// slot hold it.
+/// tag or another group places it, and the groups cleared for a slot hold it.
 ///
 /// # Errors
 ///
@@ -232,7 +227,6 @@ pub fn groups(reader: impl Read, named: &Named) -> Result<Grouped, String> {
         .restricted
         .iter()
         .map(|key| (Role::Restricted, key))
-        .chain(named.word_lists.iter().map(|key| (Role::WordList, key)))
         .chain(
             named
                 .cleared
@@ -258,14 +252,13 @@ pub fn groups(reader: impl Read, named: &Named) -> Result<Grouped, String> {
                 .skip(1)
                 .map(|part| part.trim())
                 .collect();
-            let (mut restricted, mut word_list) = (false, false);
+            let mut restricted = false;
             let mut cleared: Vec<&str> = Vec::new();
             for (at, (role, _, slug, under)) in keys.iter().enumerate() {
                 if *slug == page.slug && path.starts_with(under) {
                     found[at] = true;
                     match role {
                         Role::Restricted => restricted = true,
-                        Role::WordList => word_list = true,
                         Role::Cleared(slot) => cleared.push(slot),
                     }
                 }
@@ -282,9 +275,7 @@ pub fn groups(reader: impl Read, named: &Named) -> Result<Grouped, String> {
                     .or_default()
                     .extend(tags.clone());
             }
-            if !word_list {
-                grouped.others.extend(tags);
-            }
+            grouped.others.extend(tags);
         }
     }
     if let Some(at) = found.iter().position(|found| !found) {
@@ -337,6 +328,35 @@ fn facts(grouped: &Grouped, name: &str, aliases: &[String], kind: Kind, slot: &s
             .get(slot)
             .is_some_and(|cleared| all().any(|name| cleared.contains(name))),
         slot: restricted::Slot::default(),
+        marked: false,
+    }
+}
+
+/// What the slot of a tag and the parts of its name tell of it, which the tags `listed` (and
+/// what the groups tell of each, `found`) and the `limits` decide: given its facts, its slot and
+/// its name, its whole facts.
+fn judge(
+    listed: &[Listed],
+    found: &[Facts],
+    limits: Limits,
+) -> impl Fn(Facts, &str, &str) -> Facts + use<> {
+    let shares = restricted::shares(
+        listed
+            .iter()
+            .zip(found)
+            .map(|(tag, facts)| (tag.slot.as_str(), *facts)),
+    );
+    let marked = restricted::marked(
+        listed
+            .iter()
+            .zip(found)
+            .map(|(tag, facts)| (tag.name.as_str(), *facts)),
+        limits,
+    );
+    move |facts: Facts, slot: &str, name: &str| Facts {
+        slot: restricted::judged(slot, &shares, limits),
+        marked: !restricted::parts(name).is_disjoint(&marked),
+        ..facts
     }
 }
 
@@ -377,16 +397,7 @@ pub fn merge<S: std::hash::BuildHasher>(
         .iter()
         .map(|tag| facts(grouped, &tag.name, &tag.aliases, tag.kind, &tag.slot))
         .collect();
-    let shares = restricted::shares(
-        listed
-            .iter()
-            .zip(&found)
-            .map(|(tag, facts)| (tag.slot.as_str(), *facts)),
-    );
-    let of_slot = |facts: Facts, slot: &str| Facts {
-        slot: restricted::judged(slot, &shares, limits),
-        ..facts
-    };
+    let of_slot = judge(&listed, &found, limits);
     let known: HashSet<&str> = listed
         .iter()
         .flat_map(|tag| std::iter::once(&tag.name).chain(&tag.aliases))
@@ -411,6 +422,7 @@ pub fn merge<S: std::hash::BuildHasher>(
                 hidden: restricted::hidden(of_slot(
                     facts(grouped, name, &translation.aliases, Kind::Artist, ARTIST),
                     ARTIST,
+                    name,
                 )),
             }
         })
@@ -423,7 +435,7 @@ pub fn merge<S: std::hash::BuildHasher>(
                 .get(&tag.name)
                 .or_else(|| tag.aliases.iter().find_map(|alias| translated.get(alias)));
             let (ja, ja_more, readings) = names(translation);
-            let hidden = restricted::hidden(of_slot(facts, &tag.slot));
+            let hidden = restricted::hidden(of_slot(facts, &tag.slot, &tag.name));
             Entry {
                 name: tag.name,
                 kind: tag.kind,
@@ -488,12 +500,6 @@ sample_hero,4,85,
     {"title": "Lamps", "path": ["Lights", "Lamps"], "tags": [
       {"label": "lantern", "canonical_name": "new_lantern", "url": "", "notes": null, "source": "wiki"}
     ], "children": []}
-  ]},
-  {"title": "Words", "kind": "list", "slug": "list_of_words", "url": "", "sections": [
-    {"title": "Verbs", "path": ["Words", "Verbs"], "tags": [
-      {"label": "shining", "canonical_name": "shining", "url": "", "notes": null, "source": "wiki"},
-      {"label": "lighthouse", "canonical_name": "lighthouse", "url": "", "notes": null, "source": "wiki"}
-    ], "children": []}
   ]}
 ]}"#;
 
@@ -509,10 +515,15 @@ sample_hero,4,85,
         }
     }
 
-    /// The limits with `clear` as the share below which a slot is clear, and no slot strict
-    /// unless all its tags a group holds are restricted.
+    /// The limits with `clear` as the share below which a slot is clear, no slot strict
+    /// unless all its tags a group holds are restricted, and no part of names restricted.
     fn limits(clear: f64) -> Limits {
-        Limits { clear, strict: 1.0 }
+        Limits {
+            clear,
+            strict: 1.0,
+            part: 1.0,
+            part_fewest: u32::MAX,
+        }
     }
 
     #[test]
@@ -583,8 +594,7 @@ sample_hero,4,85,
             HashSet::from([
                 "red_hair".to_owned(),
                 "lighthouse".to_owned(),
-                "new_lantern".to_owned(),
-                "shining".to_owned()
+                "new_lantern".to_owned()
             ])
         );
         let grouped = groups(GROUPS.as_bytes(), &restricted(&["tag_group:postures"])).unwrap();
@@ -618,21 +628,6 @@ sample_hero,4,85,
     }
 
     #[test]
-    fn a_word_list_places_no_tag() {
-        let named = Named {
-            word_lists: strings(&["list_of_words"]),
-            ..Named::default()
-        };
-        let grouped = groups(GROUPS.as_bytes(), &named).unwrap();
-        assert!(!grouped.others.contains("shining"));
-        assert!(
-            grouped.others.contains("lighthouse"),
-            "another group places it"
-        );
-        assert!(grouped.restricted.is_empty() && grouped.cleared.is_empty());
-    }
-
-    #[test]
     fn the_groups_cleared_for_a_slot_hold_their_tags_for_it() {
         let named = Named {
             restricted: strings(&["tag_group:postures > Common > Kept"]),
@@ -643,7 +638,6 @@ sample_hero,4,85,
                 ),
                 ("scenery:props".to_owned(), strings(&["list_of_lights"])),
             ]),
-            ..Named::default()
         };
         let grouped = groups(GROUPS.as_bytes(), &named).unwrap();
         assert_eq!(
@@ -659,13 +653,7 @@ sample_hero,4,85,
     }
 
     #[test]
-    fn a_word_list_or_a_cleared_group_the_groups_do_not_have_is_refused() {
-        let named = Named {
-            word_lists: strings(&["list_of_missing"]),
-            ..Named::default()
-        };
-        let error = groups(GROUPS.as_bytes(), &named).unwrap_err();
-        assert!(error.contains("list_of_missing"), "{error}");
+    fn a_cleared_group_the_groups_do_not_have_is_refused() {
         let named = Named {
             cleared: BTreeMap::from([(
                 "scenery:props".to_owned(),
@@ -745,6 +733,7 @@ sample_hero,4,85,
             kind: Kind::Character,
             cleared: false,
             slot: restricted::Slot::Mixed,
+            marked: false,
         });
         assert_eq!(entry(&entries, "sample_hero").hidden, expected);
     }
@@ -829,8 +818,8 @@ sample_hero,4,85,
         );
         let shown = |strict: f64| -> Vec<String> {
             let limits = Limits {
-                clear: 0.05,
                 strict,
+                ..limits(0.05)
             };
             merge(listed.clone(), &HashMap::new(), &grouped, limits, |_| {
                 Vec::new()
@@ -846,6 +835,51 @@ sample_hero,4,85,
             "cleared and not restricted"
         );
         assert_eq!(shown(0.5).len(), 13, "40% is below 50%");
+    }
+
+    #[test]
+    fn a_tag_whose_name_holds_a_part_of_restricted_names_is_hidden() {
+        let mut listed = vec![
+            general("sample_restricted", "scenery:setting"),
+            general("sample_restricted_thing", "scenery:setting"),
+            general("sample_thing", "scenery:setting"),
+        ];
+        listed.push(Listed {
+            kind: Kind::Character,
+            ..general("sample_restricted_(hero)", "other:character")
+        });
+        let mut grouped = Grouped::default();
+        grouped.restricted.insert("sample_restricted".to_owned());
+        for name in ["sample_restricted_thing", "sample_thing"] {
+            grouped.others.insert(name.to_owned());
+        }
+        let hidden = |part: f64| -> Vec<String> {
+            let limits = Limits {
+                part,
+                part_fewest: 2,
+                ..limits(0.05)
+            };
+            let mut hidden: Vec<String> =
+                merge(listed.clone(), &HashMap::new(), &grouped, limits, |_| {
+                    Vec::new()
+                })
+                .into_iter()
+                .filter(|entry| entry.hidden)
+                .map(|entry| entry.name)
+                .collect();
+            hidden.sort();
+            hidden
+        };
+        // restricted: 1 of 2 general tags; sample: 1 of 3; thing: 0 of 2
+        assert_eq!(
+            hidden(0.5),
+            [
+                "sample_restricted",
+                "sample_restricted_(hero)",
+                "sample_restricted_thing"
+            ]
+        );
+        assert_eq!(hidden(0.6), ["sample_restricted"]);
     }
 
     /// `entries` as the taxonomy lists them.

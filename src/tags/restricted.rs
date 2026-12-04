@@ -3,19 +3,21 @@
 //! list and tree of the desk reads it through.
 //!
 //! A tag is restricted when a restricted group of Danbooru's tag groups (named in `tags.yaml`)
-//! holds it, and is then hidden. Danbooru's other groups place a tag outside them, but for the
-//! word lists, which list tags by the words they are (verbs, names of more than one thing) and
-//! so tell nothing of what a tag shows. A tag is shown when its type says what it is (the name
-//! of a work, a character or an artist, a tag about the picture file, or the user's own). A
-//! general one is judged by the share of restricted tags among the general tags of its slot in
-//! the taxonomy that a group holds:
+//! holds it, and is then hidden. Danbooru's other groups place a tag outside them. A tag is
+//! shown when its type says what it is (the name of a work, a character or an artist, a tag
+//! about the picture file, or the user's own). A general one is judged by the share of
+//! restricted tags among the general tags of its slot in the taxonomy that a group holds:
 //!
 //! - a strict slot, at `strict_share` or above, shows only those a group cleared for the slot
 //!   holds;
 //! - another slot shows those a group places, and, below `restricted_share`, those no group
 //!   holds as well.
+//!
+//! Whatever its type, groups or slot, a tag is hidden when its name holds a restricted part: a
+//! word between underscores most of whose general tags are restricted (`part_share`,
+//! `part_fewest`), as a name that joins a restricted word to others tells what it shows.
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::sources::UNCLASSIFIED;
 
@@ -63,11 +65,16 @@ pub struct Facts {
     /// A group cleared for its slot holds it.
     pub cleared: bool,
     pub slot: Slot,
+    /// Its name holds a restricted part: see [`marked`].
+    pub marked: bool,
 }
 
 /// Whether the tag of `facts` is kept out of sight while the restricted categories are off.
 #[must_use]
 pub fn hidden(facts: Facts) -> bool {
+    if facts.marked {
+        return true;
+    }
     match (facts.held, facts.kind, facts.slot) {
         (Held::Restricted, ..) | (Held::Unplaced, Kind::General, Slot::Mixed | Slot::Strict) => {
             true
@@ -85,6 +92,47 @@ pub struct Limits {
     /// At it or above, a slot shows only the general tags a group cleared for it holds
     /// (`strict_share`).
     pub strict: f64,
+    /// At it or above, a part of names is restricted (`part_share`)...
+    pub part: f64,
+    /// ...when this many general tags or more hold it (`part_fewest`).
+    pub part_fewest: u32,
+}
+
+/// The parts of the name of a tag: its words between underscores, in lower case, each once.
+#[must_use]
+pub fn parts(name: &str) -> HashSet<String> {
+    name.split('_')
+        .filter(|part| !part.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// The restricted parts of names: of the general tags of `tags` (each its name and facts) whose
+/// name holds the part, `limits.part_fewest` or more, of which `limits.part` or more are
+/// restricted. A tag whose name holds one is hidden, whatever its type.
+#[must_use]
+pub fn marked<'a>(
+    tags: impl IntoIterator<Item = (&'a str, Facts)>,
+    limits: Limits,
+) -> HashSet<String> {
+    // each part: how many general tags hold it, and how many of them are restricted
+    let mut held: HashMap<String, (u32, u32)> = HashMap::new();
+    for (name, facts) in tags {
+        if facts.kind != Kind::General {
+            continue;
+        }
+        for part in parts(name) {
+            let (all, restricted) = held.entry(part).or_default();
+            *all += 1;
+            *restricted += u32::from(facts.held == Held::Restricted);
+        }
+    }
+    held.into_iter()
+        .filter(|(_, (all, restricted))| {
+            *all >= limits.part_fewest && f64::from(*restricted) >= limits.part * f64::from(*all)
+        })
+        .map(|(part, _)| part)
+        .collect()
 }
 
 /// How few general tags a group holds of a slot tell too little of it: below this, one tag
@@ -191,6 +239,7 @@ mod tests {
             kind,
             cleared: false,
             slot: Slot::Mixed,
+            marked: false,
         }
     }
 
@@ -244,7 +293,7 @@ mod tests {
         )));
         assert!(
             hidden(strict_slot(facts(false, false, Kind::General), true)),
-            "a word list cleared for the slot holds it, and no group places it"
+            "cleared, yet no group places it"
         );
         assert!(
             hidden(strict_slot(facts(true, true, Kind::General), true)),
@@ -256,6 +305,78 @@ mod tests {
                 "{kind:?} is told by its type"
             );
         }
+    }
+
+    #[test]
+    fn a_tag_whose_name_holds_a_restricted_part_is_hidden_whatever_its_type_or_groups() {
+        for kind in [
+            Kind::General,
+            Kind::Character,
+            Kind::Copyright,
+            Kind::Artist,
+            Kind::Meta,
+        ] {
+            let marked = |facts: Facts| Facts {
+                marked: true,
+                ..facts
+            };
+            assert!(hidden(marked(facts(false, true, kind))), "{kind:?}");
+            assert!(
+                hidden(marked(clear_slot(facts(false, false, kind)))),
+                "{kind:?}"
+            );
+            assert!(
+                hidden(marked(strict_slot(facts(false, true, kind), true))),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_parts_of_a_name_are_its_words_between_underscores() {
+        assert_eq!(
+            parts("Sample_kept__thing_(sample)_thing"),
+            HashSet::from(["sample", "kept", "thing", "(sample)"].map(str::to_owned))
+        );
+        assert!(parts("_").is_empty());
+    }
+
+    #[test]
+    fn a_part_most_of_whose_general_tags_are_restricted_is_restricted() {
+        let general = |restricted| facts(restricted, !restricted, Kind::General);
+        let tags = [
+            ("sample_kept", general(true)),
+            ("kept_thing", general(true)),
+            ("kept_lamp", general(false)),
+            ("plain_lamp", general(false)),
+            ("plain_view", general(false)),
+            // no general tag: it counts for no share
+            ("kept_hero", facts(false, false, Kind::Character)),
+            ("plain_hero", facts(false, false, Kind::Character)),
+        ];
+        let limits = |part, part_fewest| Limits {
+            clear: 0.05,
+            strict: 0.35,
+            part,
+            part_fewest,
+        };
+        // kept: 2 of 3; sample and thing: 1 of 1; lamp: 0 of 2; plain: 0 of 2
+        assert_eq!(
+            marked(tags, limits(0.5, 3)),
+            HashSet::from(["kept".to_owned()])
+        );
+        assert_eq!(
+            marked(tags, limits(0.5, 1)),
+            HashSet::from(["kept", "sample", "thing"].map(str::to_owned))
+        );
+        assert!(
+            marked(tags, limits(0.7, 3)).is_empty(),
+            "2 of 3 is below 70%"
+        );
+        assert!(
+            marked(tags, limits(0.5, 4)).is_empty(),
+            "3 tags are too few"
+        );
     }
 
     #[test]
@@ -361,6 +482,8 @@ mod tests {
         let limits = Limits {
             clear: 0.05,
             strict: 0.35,
+            part: 0.5,
+            part_fewest: 5,
         };
         assert_eq!(judged("pose:posture", &shares, limits), Slot::Strict);
         assert_eq!(judged("pose:gesture", &shares, limits), Slot::Mixed);
@@ -368,6 +491,7 @@ mod tests {
         let backwards = Limits {
             clear: 0.5,
             strict: 0.3,
+            ..limits
         };
         assert_eq!(judged("pose:posture", &shares, backwards), Slot::Strict);
     }

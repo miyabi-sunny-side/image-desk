@@ -9,7 +9,7 @@ import {
   type Model,
 } from "./api";
 import { write } from "./editing";
-import { added, moved, taken } from "./edits";
+import { added, bundled, moved, taken } from "./edits";
 import { feed } from "./feed.svelte";
 import { fields } from "./fields.svelte";
 import { editsPictures, models } from "./models.svelte";
@@ -101,6 +101,17 @@ class EditDesk {
     this.note = next.refused;
     this.draft.inputs = next.inputs;
     return next.refused === null;
+  }
+
+  /** Puts the pictures of character `name`, `ids` in their order, after the pictures, from
+   * the first, up to what the model takes; tells how many were left out. */
+  bring(name: string, ids: readonly number[]): void {
+    const next = bundled(this.draft.inputs, ids, this.limit);
+    this.draft.inputs = next.inputs;
+    this.note =
+      next.left > 0
+        ? `「${name}」の${ids.length}枚中${next.added}枚を入れました。残りの${next.left}枚はこのモデルの${this.limit}枚を超えます`
+        : null;
   }
 
   move(index: number, step: -1 | 1): void {

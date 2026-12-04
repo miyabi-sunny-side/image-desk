@@ -1,12 +1,14 @@
 // The screens of the page, each at a path of its own: a reload stays on it, and the browser's
 // Back goes to the one before.
 
-export type Screen = "gacha" | "edit" | "shelf" | "settings" | "sets" | "loras";
+export type Screen =
+  "gacha" | "edit" | "shelf" | "characters" | "settings" | "sets" | "loras";
 
 export const PATHS: Record<Screen, string> = {
   gacha: "/",
   edit: "/edit",
   shelf: "/shelf",
+  characters: "/characters",
   settings: "/settings",
   sets: "/sets",
   loras: "/loras",

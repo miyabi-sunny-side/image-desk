@@ -764,6 +764,8 @@ async fn final_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
         (1440, 900, FINALS - 1, true, 0.6),
         (768, 1024, FINALS - 1, false, 0.5),
         (375, 812, 0, false, 0.29),
+        // a low one, where the rows of the controls leave the picture less room
+        (375, 640, 0, false, 0.2),
     ] {
         let look = format!("{width}x{height} picture {which}");
         page.look("dark", width, height).await;
@@ -808,6 +810,11 @@ async fn final_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
             assert!(
                 controls[1] <= picture[2],
                 "{look}: the controls are not above the picture: {at}"
+            );
+            // however many rows the controls take, the picture is seen whole without scrolling
+            assert!(
+                picture[2] + picture[1] <= f64::from(height) - dialog[3] + 0.5,
+                "{look}: the picture goes below the viewer: {at}"
             );
         }
         assert_eq!(at["pageWidth"], width, "{look}: {at}");

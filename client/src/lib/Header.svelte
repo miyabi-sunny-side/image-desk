@@ -11,8 +11,14 @@
     /** Opens the list of the keys of the page, from the menu: the keys go back to the menu
      * button once it closes. */
     onkeys?: (back: HTMLElement | undefined) => void;
-    /** The screens the menu leads to, the one shown marked. */
-    screens?: { label: string; current: boolean; onopen: () => void }[];
+    /** The screens the menu leads to, the one shown marked: those of one `group` together,
+     * set apart from the next. */
+    screens?: {
+      label: string;
+      current: boolean;
+      onopen: () => void;
+      group?: string;
+    }[];
     /** Shows the home screen without loading the page anew. */
     onhome?: () => void;
     /** What runs in the background, told beside the menu while it runs. */
@@ -115,9 +121,11 @@
             キー操作
           </button>
         {/if}
-        {#each screens as screen (screen.label)}
+        {#each screens as screen, index (screen.label)}
           <button
             class="menu-item"
+            class:apart={index === 0 ||
+              screen.group !== screens[index - 1].group}
             type="button"
             aria-current={screen.current ? "page" : undefined}
             onclick={() => openScreen(screen.onopen)}
@@ -213,4 +221,8 @@
 
     &[aria-current="page"]
       box-shadow: inset 2px 0 0 var(--c-accent)
+
+    // a group of screens, set apart from what is before it
+    &.apart
+      border-top: 1px solid var(--c-border)
 </style>

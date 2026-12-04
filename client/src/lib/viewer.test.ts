@@ -47,6 +47,16 @@ describe("the viewer of a finished picture", () => {
     expect(layout.height).toBeLessThanOrEqual(layout.high);
   });
 
+  it("leaves the room its controls take as they are laid out, where they take more than two rows", () => {
+    const fewer = finalLayout(375, 700, 1024, 1344);
+    const more = finalLayout(375, 700, 1024, 1344, 160);
+    expect(more.high).toBe(Math.floor(700 * 0.8 - 84 - 160));
+    expect(more.height).toBeLessThanOrEqual(more.high);
+    expect(more.height).toBeLessThan(fewer.height);
+    // they take two rows at least
+    expect(finalLayout(375, 700, 1024, 1344, 40)).toEqual(fewer);
+  });
+
   it("never shows the picture higher than the room it fits in, however the pixels round", () => {
     for (const [innerWidth, innerHeight] of [
       [1280, 800],

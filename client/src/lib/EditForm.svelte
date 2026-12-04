@@ -3,14 +3,15 @@
   // order its instruction counts them, the instruction, how many and the seed. Its prompt field
   // is the prompt of the page, with the candidates, the words by their categories, the sets,
   // the history and the text sent (DESIGN.md, 加工の画面).
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
 
   import { finalSmall } from "./api";
+  import CharacterChooser from "./CharacterChooser.svelte";
   import { converting } from "./convert.svelte";
   import DeskTabs from "./DeskTabs.svelte";
   import { edit, EDIT_MOST } from "./edit.svelte";
   import { write } from "./editing";
-  import { pictureTag } from "./edits";
+  import { bundled, fitting, pictureTag } from "./edits";
   import { fields, type FieldId } from "./fields.svelte";
   import Icon from "./Icon.svelte";
   import { familyLabel, loadModels } from "./models.svelte";
@@ -22,6 +23,7 @@
   let { oninpaint }: { oninpaint?: (id: number) => void } = $props();
 
   let picking = $state(false);
+  let choosing = $state(false);
 
   // the models are read when the page opens on the edits, as the gachas read them
   $effect(() => {
@@ -40,6 +42,21 @@
   function onsubmit(event: SubmitEvent) {
     event.preventDefault();
     void edit.submit();
+  }
+
+  /** The characters closed: the keys go back to the button that opened them, else, the model
+   * taking no more, on to the instruction. */
+  async function chosen() {
+    choosing = false;
+    await tick();
+    const opener = document.querySelector<HTMLButtonElement>(
+      "[data-from-character]",
+    );
+    if (opener !== null && !opener.disabled) {
+      opener.focus();
+    } else {
+      fields.element("positive")?.focus();
+    }
   }
 
   /** Writes the name of picture `n` into the instruction at its caret. */
@@ -109,7 +126,16 @@
           disabled={edit.draft.inputs.length >= edit.limit}
           onclick={() => (picking = true)}
         >
-          <Icon name="plus" />棚から選ぶ
+          棚から選ぶ
+        </button>
+        <button
+          class="btn small"
+          type="button"
+          data-from-character
+          disabled={edit.draft.inputs.length >= edit.limit}
+          onclick={() => (choosing = true)}
+        >
+          キャラクターから入れる
         </button>
       </span>
     </div>
@@ -235,7 +261,39 @@
 </form>
 
 {#if picking}
-  <ShelfPicker onclose={() => (picking = false)} />
+  <ShelfPicker
+    lead="選んだ順に入力の後ろへ足します（{edit.draft.inputs
+      .length}/{edit.limit}枚）"
+    chosen={edit.draft.inputs}
+    note={edit.note}
+    onpick={(id) => edit.add(id)}
+    onclose={() => (picking = false)}
+  />
+{/if}
+
+{#if choosing}
+  <CharacterChooser
+    title="キャラクターから入れる"
+    lead="束の絵を先頭から入力の後ろへ入れます（{edit.draft.inputs
+      .length}/{edit.limit}枚）"
+    tell={(character) =>
+      fitting(
+        character.pictures.length,
+        bundled(
+          edit.draft.inputs,
+          character.pictures.map((picture) => picture.id),
+          edit.limit,
+        ),
+      )}
+    onchoose={(character) => {
+      edit.bring(
+        character.name,
+        character.pictures.map((picture) => picture.id),
+      );
+      void chosen();
+    }}
+    onclose={() => void chosen()}
+  />
 {/if}
 
 <style lang="sass">
@@ -294,6 +352,7 @@
 
   .head
     display: flex
+    flex-wrap: wrap
     align-items: center
     justify-content: space-between
     gap: var(--sp-2)
@@ -304,6 +363,7 @@
 
   .head-actions
     display: flex
+    flex-wrap: wrap
     gap: var(--sp-1)
 
   .count

@@ -37,6 +37,11 @@
   import { edit } from "./lib/edit.svelte";
   import { imports } from "./lib/imports.svelte";
   import { loras } from "./lib/loras.svelte";
+  import CharactersScreen from "./lib/CharactersScreen.svelte";
+  import CharacterChooser from "./lib/CharacterChooser.svelte";
+  import CharacterEditor from "./lib/CharacterEditor.svelte";
+  import { bundling } from "./lib/bundling.svelte";
+  import { selection } from "./lib/selection.svelte";
 
   type Region = "candidates" | "finals";
 
@@ -389,6 +394,25 @@
           relay(Number(cell.dataset.id), false);
         }
         return;
+      // the pictures of the shelf are chosen, a drawn one at a time, to do one thing with
+      case "select":
+        if (
+          cell !== null &&
+          region === "finals" &&
+          router.screen === "shelf" &&
+          cell.dataset.state === "done"
+        ) {
+          event.preventDefault();
+          selection.toggle(Number(cell.dataset.id));
+        }
+        return;
+      case "unselect":
+        if (router.screen === "shelf" && selection.on) {
+          event.preventDefault();
+          selection.stop();
+          void focusCell("finals", feed.currentFinal);
+        }
+        return;
     }
   }
 
@@ -504,26 +528,37 @@
       label: "棚",
       current: router.screen === "shelf",
       onopen: () => go("shelf"),
+      group: "pictures",
     },
     {
-      label: "プロンプト履歴",
-      current: false,
-      onopen: openHistory,
+      label: "キャラクター",
+      current: router.screen === "characters",
+      onopen: () => go("characters"),
+      group: "pictures",
     },
     {
       label: "プロンプトセット",
       current: router.screen === "sets",
       onopen: () => go("sets"),
+      group: "prompts",
     },
     {
       label: "LoRA",
       current: router.screen === "loras",
       onopen: () => go("loras"),
+      group: "prompts",
+    },
+    {
+      label: "プロンプト履歴",
+      current: false,
+      onopen: openHistory,
+      group: "prompts",
     },
     {
       label: "設定",
       current: router.screen === "settings",
       onopen: () => go("settings"),
+      group: "settings",
     },
   ]}
 />
@@ -552,6 +587,8 @@
     <SetsScreen />
   {:else if router.screen === "loras"}
     <LorasScreen />
+  {:else if router.screen === "characters"}
+    <CharactersScreen />
   {:else if router.screen === "shelf"}
     <ShelfScreen onopen={(id) => openFinal(id)} />
   {:else}
@@ -586,6 +623,28 @@
     onclose={closeViewer}
     onrelay={(id) => relay(id, true)}
     oninpaint={(final) => void inpaint(final)}
+    onbundle={(id) => bundling.add([id], "viewer")}
+  />
+{/if}
+
+{#if bundling.asked?.step === "choose"}
+  {@const count = bundling.asked.ids.length}
+  <CharacterChooser
+    title="キャラクターへ足す"
+    lead="{count}枚を、選んだキャラクターの束の後ろへ足します"
+    tell={(character) => `${character.pictures.length}枚`}
+    oncreate={() =>
+      bundling.create(
+        bundling.asked?.ids ?? [],
+        bundling.asked?.from ?? "viewer",
+      )}
+    onchoose={(character) => void bundling.into(character)}
+    onclose={() => bundling.close()}
+  />
+{:else if bundling.asked?.step === "create"}
+  <CharacterEditor
+    pictures={bundling.asked.ids}
+    onclose={(saved) => bundling.made(saved)}
   />
 {/if}
 

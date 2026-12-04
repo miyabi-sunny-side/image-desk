@@ -48,3 +48,46 @@ export function pictureTag(text: string, caret: number, n: number): Edit {
   const insert = `${before}<Picture ${n}>${after}`;
   return { from: caret, to: caret, insert, caret: caret + insert.length };
 }
+
+/** What of a character's pictures goes into an edit: how many are added, were there already,
+ * and are left for the model takes no more. */
+export interface Bundled {
+  added: number;
+  already: number;
+  left: number;
+}
+
+/** `inputs` with `bundle` added after them from its first, each once, up to `limit`. */
+export function bundled(
+  inputs: readonly number[],
+  bundle: readonly number[],
+  limit: number,
+): Bundled & { inputs: number[] } {
+  const all = [...inputs];
+  const told = { added: 0, already: 0, left: 0 };
+  for (const id of bundle) {
+    if (all.includes(id)) {
+      told.already += 1;
+    } else if (all.length < limit) {
+      all.push(id);
+      told.added += 1;
+    } else {
+      told.left += 1;
+    }
+  }
+  return { inputs: all, ...told };
+}
+
+/** How many of a character's `count` pictures go into an edit, as `bundled` tells it. */
+export function fitting(count: number, told: Bundled): string {
+  if (count === 0) {
+    return "絵がありません";
+  }
+  const whole =
+    told.added === count
+      ? `${count}枚が入ります`
+      : `${count}枚中${told.added}枚が入ります`;
+  return told.already > 0
+    ? `${whole}（${told.already}枚は入力にあります）`
+    : whole;
+}

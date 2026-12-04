@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Final, Recipe } from "./api";
-import { kindOf, sizeOf } from "./shelf";
+import { kindOf, sizeOf, toggled } from "./shelf";
 
 const recipe = (gacha: Recipe["gacha"]): Recipe => ({
   model: "m",
@@ -50,5 +50,13 @@ describe("a picture of the shelf", () => {
     expect(kindOf(final({ recipe: recipe({ cut: 0.4 }) }))).toBe("gacha");
     expect(kindOf(final({ recipe: recipe(null) }))).toBe("edit");
     expect(kindOf(final({}))).toBe("import");
+  });
+});
+
+describe("the pictures chosen on the shelf", () => {
+  it("are chosen in the order they are, and let go of again", () => {
+    expect(toggled([], 4)).toEqual([4]);
+    expect(toggled([4], 9)).toEqual([4, 9]);
+    expect(toggled([4, 9, 2], 9)).toEqual([4, 2]);
   });
 });

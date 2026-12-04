@@ -10,7 +10,7 @@ const EDGES = 34;
 const HEAD = 84;
 /** The column of the controls and the conditions beside the picture, and the gap before it. */
 const SIDE = 300 + 16;
-/** The room the controls take above a picture, in two rows at most. */
+/** The room the controls take above a picture, with the gap below them: two rows, at least. */
 const CONTROLS = 92;
 /** The border of the frame of the picture, on both sides. */
 const FRAME = 2;
@@ -30,12 +30,14 @@ export interface Layout {
   high: number;
 }
 
-/** The layout of a picture `width` by `height` in a window `innerWidth` by `innerHeight`. */
+/** The layout of a picture `width` by `height` in a window `innerWidth` by `innerHeight`, under
+ * controls that take `controls` above it, as they are laid out (two rows when not told). */
 export function finalLayout(
   innerWidth: number,
   innerHeight: number,
   width: number,
   height: number,
+  controls = CONTROLS,
 ): Layout {
   const content = Math.min(DIALOG, innerWidth - MARGINS) - EDGES;
   const tall = innerHeight * 0.8 - HEAD;
@@ -44,7 +46,7 @@ export function finalLayout(
     return { scale: Math.min(across / width, high / height, 1), high };
   };
   const beside = fit(content - SIDE - FRAME, tall);
-  const above = fit(content - FRAME, tall - CONTROLS);
+  const above = fit(content - FRAME, tall - Math.max(controls, CONTROLS));
   const chosen =
     innerWidth >= BESIDE_FROM && beside.scale * ABOVE_GAIN >= above.scale
       ? beside

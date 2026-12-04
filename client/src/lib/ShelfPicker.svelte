@@ -1,13 +1,27 @@
 <script lang="ts">
-  // The pictures of the shelf to make an edit from: each drawn one chosen goes after the
-  // pictures of the edit, its number shown, until the model takes no more.
+  // The pictures of the shelf to take some of, for an edit or a character: each drawn one
+  // chosen goes after those `chosen`, its number shown.
   import { finalSmall } from "./api";
-  import { edit } from "./edit.svelte";
   import { feed } from "./feed.svelte";
   import Modal from "./Modal.svelte";
   import { kindOf, KIND_NAMES } from "./shelf";
 
-  let { onclose }: { onclose: () => void } = $props();
+  let {
+    lead,
+    chosen,
+    note = null,
+    onpick,
+    onclose,
+  }: {
+    /** Where what is chosen goes, and how many it holds. */
+    lead: string;
+    /** The pictures taken already, in their order. */
+    chosen: readonly number[];
+    /** What was told of the last one chosen, such as that no more are taken. */
+    note?: string | null;
+    onpick: (id: number) => void;
+    onclose: () => void;
+  } = $props();
 
   const drawn = $derived(feed.finals.filter((final) => final.state === "done"));
   let reading = $state(false);
@@ -24,19 +38,16 @@
 
 <Modal title="棚から選ぶ" size="wide" {onclose}>
   <div class="picker">
-    <p class="muted">
-      選んだ順に入力の後ろへ足します（{edit.draft.inputs
-        .length}/{edit.limit}枚）
-    </p>
-    {#if edit.note !== null}
-      <p class="note" role="status">{edit.note}</p>
+    <p class="muted">{lead}</p>
+    {#if note !== null}
+      <p class="note" role="status">{note}</p>
     {/if}
     {#if drawn.length === 0}
       <p class="muted">棚に描き終えた絵がありません</p>
     {:else}
       <ul class="grid">
         {#each drawn as final (final.id)}
-          {@const at = edit.draft.inputs.indexOf(final.id)}
+          {@const at = chosen.indexOf(final.id)}
           <li>
             <button
               type="button"
@@ -47,7 +58,7 @@
               data-autofocus={final === drawn[0] ? true : undefined}
               onclick={() => {
                 if (at < 0) {
-                  edit.add(final.id);
+                  onpick(final.id);
                 }
               }}
             >

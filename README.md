@@ -119,6 +119,21 @@ the shelf in the edit; what an edit makes goes onto the shelf, and can be handed
 With an LLM in the settings, the prompt can be converted into words or tags (文章に, タグに), and
 the browser's undo takes it back.
 
+A character keeps the pictures that show one person with the prompts that draw them (キャラクター,
+from the menu, at `/characters`). On the shelf's own screen, 選ぶ (or <kbd>x</kbd> on a cell) starts
+choosing: a press chooses a drawn picture or lets it go, the order chosen is numbered, and the
+pictures chosen make a new character (キャラクターにする) or are added after those of one there is
+(キャラクターへ足す), as one picture is from its viewer. In a character, the pictures are put in the
+order they are used, each with its role (the front, the whole body, a face), turned round and
+taken off by their buttons or by <kbd>Shift</kbd> with an arrow and <kbd>Delete</kbd> on a
+picture; its prompt of tags and its description are written with the candidates as a prompt is,
+and may name LoRAs. A name another character has, told apart neither by case nor by spaces and
+`_`, is refused. The candidates of a prompt offer the characters by name and reading, marked
+[キャラ], and one chosen writes what the family of the model chosen reads. In an edit,
+キャラクターから入れる puts a character's pictures after the pictures, from the first, as many as
+the model takes, telling how many do not go in. A picture a character holds is not deleted from
+the shelf, and its viewer tells which characters hold it.
+
 A part of a picture of the shelf is drawn again by painting a mask over it (一部を描き直す, from
 its viewer or the edit): a brush and an eraser of any width, by mouse, touch or pen, each hand
 undone and done again, and all cleared. The mask is sent at the picture's own size, its edges
@@ -157,6 +172,8 @@ to the dictionary. The page works the same without a dictionary.
 | <kbd>j</kbd> <kbd>k</kbd> (<kbd>↓</kbd> <kbd>↑</kbd>), <kbd>l</kbd> <kbd>h</kbd> (<kbd>→</kbd> <kbd>←</kbd>) | In them: move among the slots or the words, into the words and back |
 | <kbd>Enter</kbd> or <kbd>Space</kbd>, <kbd>e</kbd>, <kbd>/</kbd>, <kbd>Esc</kbd> | In them: put a word in or take it out, open its override, go to the filter, close them |
 | <kbd>a</kbd> | On a picture of the shelf: hand it on to the edit |
+| <kbd>x</kbd>, <kbd>Esc</kbd> | On the shelf's own screen: choose a picture or let it go, stop choosing |
+| <kbd>Shift</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> (or <kbd>K</kbd> <kbd>J</kbd>), <kbd>Delete</kbd> | On a picture of a character: move it one before or after, take it off |
 | <kbd>[</kbd> <kbd>]</kbd>, <kbd>e</kbd>, <kbd>v</kbd>, <kbd>Ctrl</kbd>+<kbd>Z</kbd> (with <kbd>Shift</kbd>, or <kbd>Ctrl</kbd>+<kbd>Y</kbd>), <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Painting a mask: a thinner or thicker brush, the eraser, the paint hidden, a hand undone or done again, ask |
 | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Keep what is chosen in a prompt, or the whole of it (from outside the prompts, the one used last), as a prompt set |
 | <kbd>Ctrl</kbd>+<kbd>R</kbd> | Open the history of the prompts, from anywhere |

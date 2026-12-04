@@ -1,18 +1,43 @@
 <script lang="ts">
   // The shelf at a path of its own: every finished picture, the newest first, of one kind when
   // asked, read on as far as wanted; the keys move among them as among the cells of the gachas.
+  // Some of them are chosen, in order, to do one thing with them all.
   import { tick } from "svelte";
 
   import { finalSmall, type FinalKind } from "./api";
+  import { bundling } from "./bundling.svelte";
   import { feed } from "./feed.svelte";
   import Icon from "./Icon.svelte";
   import ImportButton from "./ImportButton.svelte";
   import { imports } from "./imports.svelte";
   import { loadModels } from "./models.svelte";
+  import { selection } from "./selection.svelte";
   import { kindOf, KIND_NAMES } from "./shelf";
   import { stateName } from "./words";
 
   let { onopen }: { onopen: (id: number) => void } = $props();
+
+  // what was chosen is let go of once the shelf is left
+  $effect(() => () => selection.stop());
+
+  /** A press on a picture opens it, or while choosing, chooses it (only one drawn). */
+  function press(id: number, drawn: boolean) {
+    if (!selection.on) {
+      onopen(id);
+    } else if (drawn) {
+      selection.toggle(id);
+    }
+  }
+
+  /** Stops choosing; the keys go back to the picture they act on. */
+  function stopChoosing() {
+    selection.stop();
+    void tick().then(() =>
+      document
+        .querySelector<HTMLElement>('.shelf-screen [data-cell][tabindex="0"]')
+        ?.focus(),
+    );
+  }
 
   let title = $state<HTMLElement | undefined>();
   let reading = $state(false);
@@ -73,10 +98,27 @@
       {/each}
     </select>
     <ImportButton />
+    <button
+      class="btn small"
+      type="button"
+      aria-pressed={selection.on}
+      data-choose
+      onclick={() => (selection.on ? stopChoosing() : selection.start())}
+    >
+      選ぶ
+    </button>
   </div>
   {#each imports.failures as why (why)}
     <p class="error" role="alert">取り込めませんでした: {why}</p>
   {/each}
+  {#if bundling.told?.from === "shelf"}
+    <p
+      class={bundling.told.failed ? "error" : "told"}
+      role={bundling.told.failed ? "alert" : "status"}
+    >
+      {bundling.told.text}
+    </p>
+  {/if}
   {#if feed.state === "ready" && feed.finals.length === 0}
     <p class="muted">
       {feed.finalKind === null
@@ -86,6 +128,7 @@
   {:else}
     <ul class="cells grid" data-region="finals">
       {#each feed.finals as final (final.id)}
+        {@const at = selection.ids.indexOf(final.id)}
         <li>
           <button
             class="cell"
@@ -95,10 +138,11 @@
             data-state={final.state}
             data-kind={kindOf(final)}
             tabindex={final.id === current ? 0 : -1}
+            aria-pressed={selection.on ? at >= 0 : undefined}
             aria-label="{KIND_NAMES[kindOf(final)]} {final.id} {stateName(
               final.state,
-            )}"
-            onclick={() => onopen(final.id)}
+            )}{at >= 0 ? `（${at + 1}番目に選択）` : ''}"
+            onclick={() => press(final.id, final.state === "done")}
             onfocus={() => (feed.currentFinal = final.id)}
           >
             {#if final.state === "done"}
@@ -116,6 +160,9 @@
               <span class="mark" aria-hidden="true"
                 >{KIND_NAMES[kindOf(final)]}</span
               >
+            {/if}
+            {#if at >= 0}
+              <span class="order" aria-hidden="true">{at + 1}</span>
             {/if}
           </button>
         </li>
@@ -135,6 +182,38 @@
     {#if failed !== null}
       <p class="error" role="alert">読み込めませんでした: {failed}</p>
     {/if}
+  {/if}
+  {#if selection.on}
+    <div class="chosen" role="group" aria-label="選んだ絵">
+      <span class="count" role="status">{selection.ids.length}枚を選択</span>
+      <button
+        class="btn"
+        type="button"
+        data-create
+        disabled={selection.ids.length === 0}
+        onclick={() => bundling.create(selection.ids, "shelf")}
+      >
+        キャラクターにする
+      </button>
+      <button
+        class="btn"
+        type="button"
+        data-add
+        disabled={selection.ids.length === 0}
+        onclick={() => bundling.add(selection.ids, "shelf")}
+      >
+        キャラクターへ足す
+      </button>
+      <button
+        class="icon-btn"
+        type="button"
+        aria-label="選ぶのをやめる"
+        title="選ぶのをやめる"
+        onclick={stopChoosing}
+      >
+        <Icon name="x" />
+      </button>
+    </div>
   {/if}
 </div>
 
@@ -213,4 +292,65 @@
 
   .more
     align-self: flex-start
+
+  // as small as the button that brings pictures beside it
+  .small
+    padding: var(--sp-1) var(--sp-2)
+    font-size: var(--fs-sm)
+
+  .btn[aria-pressed="true"]
+    border-color: var(--c-accent)
+    background: var(--c-accent-subtle)
+
+  .btn:disabled
+    opacity: 0.5
+    cursor: default
+
+  .told
+    font-size: var(--fs-sm)
+
+  // a picture chosen: an accent edge, and its place in the order told in its corner
+  .cell[aria-pressed="true"]
+    border-color: var(--c-accent)
+
+    // over the picture, apart from the ring of the keys outside it
+    &::after
+      position: absolute
+      inset: 0
+      border: 3px solid var(--c-accent)
+      border-radius: inherit
+      content: ""
+      pointer-events: none
+
+  .order
+    position: absolute
+    top: 4px
+    left: 4px
+    min-width: 20px
+    padding: 0 4px
+    border-radius: var(--radius-sm)
+    background: var(--c-accent)
+    color: var(--c-surface-raised)
+    font-size: var(--fs-xs)
+    font-weight: 600
+    text-align: center
+
+  // what is done with the pictures chosen stays at the foot of the window while the shelf
+  // goes by under it
+  .chosen
+    position: sticky
+    bottom: 0
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: var(--sp-2)
+    padding: var(--sp-2) var(--sp-3)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface-raised)
+
+  .count
+    margin-right: auto
+    font-size: var(--fs-sm)
+    font-variant-numeric: tabular-nums
 </style>

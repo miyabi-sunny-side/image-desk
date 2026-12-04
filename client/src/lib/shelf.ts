@@ -28,3 +28,8 @@ export const KIND_NAMES: Record<FinalKind, string> = {
   edit: "加工",
   import: "取り込み",
 };
+
+/** The pictures chosen, in the order they were, with `id` chosen or let go of. */
+export function toggled(ids: readonly number[], id: number): number[] {
+  return ids.includes(id) ? ids.filter((one) => one !== id) : [...ids, id];
+}

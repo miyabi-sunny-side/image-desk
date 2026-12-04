@@ -781,3 +781,67 @@ export interface InpaintAsked {
 export function askInpaint(asked: InpaintAsked): Promise<Edit> {
   return send("POST", "/api/inpaints", asked);
 }
+
+/** A picture a character holds: on the shelf, with its role. */
+export interface CharacterPicture {
+  id: number;
+  /** What it shows of them (the front, the whole body, a face), or "". */
+  role: string;
+  width: number;
+  height: number;
+  picture: string;
+  small: string;
+}
+
+/** A character: what draws one person, and the pictures that show them, in their order. */
+export interface Character {
+  id: number;
+  name: string;
+  reading: string | null;
+  memo: string;
+  /** The prompt of tags that draws them, which may name LoRAs. */
+  tags: string;
+  /** What they look like, in words. */
+  description: string;
+  created: number;
+  updated: number;
+  pictures: CharacterPicture[];
+}
+
+/** What a character is kept with. */
+export interface CharacterGiven {
+  name?: string;
+  reading?: string;
+  memo?: string;
+  tags?: string;
+  description?: string;
+  pictures?: { id: number; role?: string }[];
+}
+
+export async function fetchCharacters(): Promise<Character[]> {
+  const answer = await requestJson<{ characters: Character[] }>(
+    "/api/characters",
+  );
+  return answer.characters;
+}
+
+export function fetchCharacter(id: number): Promise<Character> {
+  return requestJson(`/api/characters/${id}`);
+}
+
+/** Keeps a new character; a name another has is refused (409). */
+export function createCharacter(given: CharacterGiven): Promise<Character> {
+  return send("POST", "/api/characters", given);
+}
+
+/** Changes what is given; `pictures` given take the place of all it held. */
+export function changeCharacter(
+  id: number,
+  given: CharacterGiven,
+): Promise<Character> {
+  return send("PATCH", `/api/characters/${id}`, given);
+}
+
+export async function deleteCharacter(id: number): Promise<void> {
+  await send("DELETE", `/api/characters/${id}`);
+}

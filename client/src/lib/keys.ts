@@ -16,7 +16,9 @@ export type Action =
   | "tags"
   | "history"
   | "save"
-  | "relay";
+  | "relay"
+  | "select"
+  | "unselect";
 
 /** Where a key is pressed: among the cells, in the viewer of a candidate, or in a field. */
 export type Where = "list" | "viewer" | "field";
@@ -45,6 +47,8 @@ const LIST: Record<string, Action> = {
   i: "prompt",
   t: "tags",
   a: "relay",
+  x: "select",
+  Escape: "unselect",
   "?": "help",
 };
 
@@ -61,7 +65,12 @@ const VIEWER: Record<string, Action> = {
 };
 
 /** What a held key does not repeat. */
-const ONCE: ReadonlySet<Action> = new Set(["final", "help", "submit"]);
+const ONCE: ReadonlySet<Action> = new Set([
+  "final",
+  "help",
+  "submit",
+  "select",
+]);
 
 /** What `event` does `where` it is pressed, if anything. Keys with Alt, and with Ctrl or
  * Command but for drawing from a field, and what an IME composes are left to the browser. */
@@ -204,6 +213,33 @@ export function completing(
   return key === "ArrowUp" ? "heavier" : "lighter";
 }
 
+/** What a key does to a picture of a list the keys are on (the pictures of a character, of an
+ * edit): moves it one before or after, or takes it off. */
+export type Arranging = "earlier" | "later" | "remove";
+
+const EARLIER = new Set(["ArrowUp", "ArrowLeft", "K", "H"]);
+const LATER = new Set(["ArrowDown", "ArrowRight", "J", "L"]);
+
+/** What `event` does to the picture the keys are on: Shift with an arrow (or h j k l) moves it,
+ * Delete and Backspace take it off. What an IME composes, and keys with Ctrl, Alt or Command,
+ * are left alone. */
+export function arranging(event: KeyLike): Arranging | null {
+  const { key, ctrlKey, metaKey, altKey, shiftKey, isComposing } = event;
+  if (isComposing || ctrlKey || metaKey || altKey) {
+    return null;
+  }
+  if (shiftKey && EARLIER.has(key)) {
+    return "earlier";
+  }
+  if (shiftKey && LATER.has(key)) {
+    return "later";
+  }
+  if (!shiftKey && (key === "Delete" || key === "Backspace")) {
+    return event.repeat ? null : "remove";
+  }
+  return null;
+}
+
 /** The kinds of input that are typing: what opens the list of the candidates. */
 const TYPING = new Set([
   "insertText",
@@ -269,12 +305,14 @@ export interface Shortcut {
     | "描き直し"
     | "履歴"
     | "語を探す"
+    | "選ぶ"
+    | "キャラクター"
     | "全般";
 }
 
 /** The groups of the keys each screen has, in the order the help lists them. */
 export const GROUPS: Record<
-  "gacha" | "edit" | "shelf" | "settings" | "sets" | "loras",
+  "gacha" | "edit" | "shelf" | "characters" | "settings" | "sets" | "loras",
   Shortcut["group"][]
 > = {
   gacha: [
@@ -299,7 +337,8 @@ export const GROUPS: Record<
     "履歴",
     "全般",
   ],
-  shelf: ["一覧", "拡大中", "描き直し", "履歴", "全般"],
+  shelf: ["一覧", "選ぶ", "拡大中", "描き直し", "履歴", "全般"],
+  characters: ["キャラクター", "補完の候補", "重み", "履歴", "全般"],
   settings: ["語を探す", "履歴", "全般"],
   sets: ["履歴", "全般"],
   loras: ["履歴", "全般"],
@@ -452,6 +491,23 @@ const SHORTCUTS: readonly Shortcut[] = [
     description: "回す（一覧が出ていても）",
     group: "入力",
   },
+  {
+    keys: ["Shift+↑", "Shift+↓", "Shift+K", "Shift+J"],
+    description: "束の絵を1つ前・後へ（その絵で）",
+    group: "キャラクター",
+  },
+  {
+    keys: ["Delete", "Backspace"],
+    description: "束から外す（その絵で）",
+    group: "キャラクター",
+  },
+  { keys: ["x"], description: "升を選ぶ・選んだ升を外す", group: "選ぶ" },
+  {
+    keys: ["Enter", "Space"],
+    description: "選んでいる間は升を選ぶ・外す",
+    group: "選ぶ",
+  },
+  { keys: ["Esc"], description: "選ぶのをやめる", group: "選ぶ" },
   { keys: ["↑", "↓"], description: "候補を移る", group: "語を探す" },
   { keys: ["Enter"], description: "選んで直す", group: "語を探す" },
   { keys: ["Esc"], description: "候補を閉じる", group: "語を探す" },

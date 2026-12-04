@@ -1,7 +1,15 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
 
-  import { Refused, fetchFinal, finalPicture, type Final } from "./api";
+  import {
+    Refused,
+    fetchCharacters,
+    fetchFinal,
+    finalPicture,
+    type Final,
+  } from "./api";
+  import { bundling } from "./bundling.svelte";
+  import { heldBy, holders } from "./characters";
   import { feed } from "./feed.svelte";
   import Icon from "./Icon.svelte";
   import { action, editable } from "./keys";
@@ -17,6 +25,7 @@
     onclose,
     onrelay,
     oninpaint,
+    onbundle,
   }: {
     id: number;
     /** Shows another finished picture of the list. */
@@ -26,6 +35,8 @@
     onrelay?: (id: number) => void;
     /** Opens the picture to draw a part of it again. */
     oninpaint?: (final: Final) => void;
+    /** Adds the picture to a character. */
+    onbundle?: (id: number) => void;
   } = $props();
 
   // one older than the finished pictures listed is read by itself, again on each change
@@ -59,6 +70,22 @@
   });
 
   let innerWidth = $state(window.innerWidth);
+  /** How high the controls are laid out: more rows of them leave the picture less room. */
+  let controlsHigh = $state(0);
+  let controls = $state<HTMLElement | undefined>();
+
+  // followed as they are laid out again (a browser without the observer keeps two rows)
+  $effect(() => {
+    if (controls === undefined || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const watching = controls;
+    const watch = new ResizeObserver(() => {
+      controlsHigh = watching.offsetHeight;
+    });
+    watch.observe(watching);
+    return () => watch.disconnect();
+  });
   let innerHeight = $state(window.innerHeight);
   const layout = $derived(
     final === null
@@ -68,6 +95,8 @@
           innerHeight,
           sizeOf(final).width,
           sizeOf(final).height,
+          // as they are laid out above it, with the gap below them
+          controlsHigh > 0 ? controlsHigh + 12 : undefined,
         ),
   );
 
@@ -84,6 +113,12 @@
     original = false;
     confirming = false;
     failed = null;
+    // what was told of another picture goes with it
+    untrack(() => {
+      if (bundling.told?.from === "viewer") {
+        bundling.told = null;
+      }
+    });
   });
 
   /** Puts the keys on the first of the controls `selectors` name that can be pressed. */
@@ -128,7 +163,7 @@
     try {
       await what();
     } catch (error) {
-      failed = error instanceof Error ? error.message : String(error);
+      failed = `できませんでした: ${error instanceof Error ? error.message : String(error)}`;
     }
   }
 
@@ -149,11 +184,27 @@
     await focusOn(DELETE);
   }
 
+  /** Deletes the picture; one a character holds is refused, and who holds it told. */
   async function remove() {
-    await act(async () => {
+    failed = null;
+    try {
       await feed.removeFinal(id);
       onclose();
-    });
+    } catch (error) {
+      const names =
+        error instanceof Refused && error.status === 409
+          ? await fetchCharacters().then(
+              (all) => holders(all, id),
+              () => [],
+            )
+          : [];
+      failed =
+        names.length > 0
+          ? heldBy(names)
+          : `できませんでした: ${error instanceof Error ? error.message : String(error)}`;
+      confirming = false;
+      await focusOn(DELETE);
+    }
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -194,7 +245,7 @@
       style:--high="{layout.high}px"
       bind:this={holder}
     >
-      <div class="controls">
+      <div class="controls" bind:this={controls}>
         <div class="actions">
           <div class="group">
             <button
@@ -254,6 +305,16 @@
                   一部を描き直す
                 </button>
               {/if}
+              {#if onbundle !== undefined}
+                <button
+                  class="btn"
+                  type="button"
+                  data-bundle
+                  onclick={() => onbundle?.(final.id)}
+                >
+                  キャラクターへ足す
+                </button>
+              {/if}
               {#if source !== null}
                 <button
                   class="btn"
@@ -306,8 +367,15 @@
           </div>
         {/if}
         {#if failed !== null}
-          <p class="state-line error" role="alert">
-            できませんでした: {failed}
+          <p class="state-line error" role="alert">{failed}</p>
+        {/if}
+        {#if bundling.told?.from === "viewer"}
+          <p
+            class="state-line told"
+            class:error={bundling.told.failed}
+            role={bundling.told.failed ? "alert" : "status"}
+          >
+            {bundling.told.text}
           </p>
         {/if}
       </div>
@@ -441,6 +509,10 @@
 
     &.error
       color: var(--c-danger)
+
+    &.told:not(.error)
+      padding: 0
+      color: var(--c-on-surface)
 
     .spinner
       width: 0.9rem

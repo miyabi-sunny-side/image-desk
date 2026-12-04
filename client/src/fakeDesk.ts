@@ -5,6 +5,7 @@ import { vi } from "vitest";
 import type {
   Asked,
   Candidate,
+  Character,
   Final,
   Gacha,
   HistoryEntry,
@@ -208,6 +209,8 @@ export class FakeDesk {
   importRefusal: string | null = null;
   /** Whether ComfyUI has the nodes an inpaint is drawn with. */
   inpaint = true;
+  /** The characters, the last changed first. */
+  characters: Character[] = [];
 
   /** Has a picture of the shelf of `kind`, drawn, first in the list. */
   shelved(kind: "gacha" | "edit" | "import", more: Partial<Final> = {}): Final {
@@ -270,6 +273,140 @@ export class FakeDesk {
     lora.insert = written(lora);
     this.loras = [lora, ...this.loras.filter((one) => one.id !== lora.id)];
     return lora;
+  }
+
+  /** Has a character of `given`, holding the pictures `pictures` of the shelf. */
+  character(
+    given: Partial<Character> & { name: string },
+    pictures: number[] = [],
+  ): Character {
+    const character: Character = {
+      id: Math.max(0, ...this.characters.map((one) => one.id)) + 1,
+      reading: null,
+      memo: "",
+      tags: "",
+      description: "",
+      created: 1,
+      updated: 1,
+      pictures: pictures.map((id) => this.#held(id, "")),
+      ...given,
+    };
+    this.characters = [character, ...this.characters];
+    return character;
+  }
+
+  #held(id: number, role: string): Character["pictures"][number] {
+    const final = this.finals.find((one) => one.id === id);
+    return {
+      id,
+      role,
+      width: final?.width ?? 1024,
+      height: final?.height ?? 1024,
+      picture: `/api/finals/${id}/picture`,
+      small: `/api/finals/${id}/small`,
+    };
+  }
+
+  /** The routes of the characters. */
+  #persons(route: string, id: number, body: unknown): Response | null {
+    const fold = (name: string) => name.toLowerCase().replace(/[\s_]+/g, "_");
+    const character = this.characters.find((one) => one.id === id);
+    switch (route) {
+      case "GET /api/characters":
+        return json({ characters: structuredClone(this.characters) });
+      case "GET /api/characters/:id":
+        return character === undefined
+          ? json({ error: `there is no character ${id}` }, 404)
+          : json(structuredClone(character));
+      case "POST /api/characters":
+      case "PATCH /api/characters/:id": {
+        const given = body as Partial<
+          Omit<Character, "pictures"> & {
+            pictures: { id: number; role?: string }[];
+          }
+        >;
+        const editing = route.startsWith("PATCH") ? id : null;
+        if (editing !== null && character === undefined) {
+          return json({ error: `there is no character ${id}` }, 404);
+        }
+        const name = given.name ?? character?.name ?? "";
+        if (
+          this.characters.some(
+            (one) => fold(one.name) === fold(name) && one.id !== editing,
+          )
+        ) {
+          return json(
+            { error: `name: another character is named ${name}` },
+            409,
+          );
+        }
+        if (/[a-z]/i.test(given.reading ?? "")) {
+          return json({ error: "reading: write it in kana" }, 400);
+        }
+        for (const picked of given.pictures ?? []) {
+          // as the desk does, what it does not know of a picture is refused
+          const unknown = Object.keys(picked).find(
+            (field) => field !== "id" && field !== "role",
+          );
+          if (unknown !== undefined) {
+            return json({ error: `pictures: unknown field ${unknown}` }, 400);
+          }
+          const final = this.finals.find((one) => one.id === picked.id);
+          if (final === undefined) {
+            return json(
+              { error: `pictures: there is no finished picture ${picked.id}` },
+              404,
+            );
+          }
+          if (final.state !== "done") {
+            return json(
+              {
+                error: `pictures: picture ${picked.id} is ${final.state}, not drawn`,
+              },
+              409,
+            );
+          }
+        }
+        const kept: Character = {
+          ...(character ?? {
+            id: Math.max(0, ...this.characters.map((one) => one.id)) + 1,
+            reading: null,
+            memo: "",
+            tags: "",
+            description: "",
+            created: 2,
+            pictures: [],
+          }),
+          name,
+          ...(given.reading === undefined
+            ? {}
+            : { reading: given.reading === "" ? null : given.reading }),
+          ...(given.memo === undefined ? {} : { memo: given.memo }),
+          ...(given.tags === undefined ? {} : { tags: given.tags }),
+          ...(given.description === undefined
+            ? {}
+            : { description: given.description }),
+          ...(given.pictures === undefined
+            ? {}
+            : {
+                pictures: given.pictures.map((picked) =>
+                  this.#held(picked.id, picked.role ?? ""),
+                ),
+              }),
+          updated: 2,
+        } as Character;
+        this.characters = [
+          kept,
+          ...this.characters.filter((one) => one.id !== kept.id),
+        ];
+        return json(structuredClone(kept), editing === null ? 201 : 200);
+      }
+      case "DELETE /api/characters/:id":
+        this.characters = this.characters.filter((one) => one.id !== id);
+        return new Response(null, { status: 204 });
+      default:
+        return null;
+    }
   }
 
   /** Has the history hold three prompts, the last used first. */
@@ -638,7 +775,32 @@ export class FakeDesk {
             strength: lora.strength,
             insert: lora.insert,
           }));
-        return json({ suggestions: [...sets, ...usable, ...found] });
+        // a family prompted with tags is given the tags, one with words the description
+        const tagged = ["sdxl", "anima", "moss-image", undefined].includes(
+          family,
+        );
+        const persons = this.characters
+          .filter(
+            (one) =>
+              one.name.toLowerCase().startsWith(typed) ||
+              (one.reading ?? "").startsWith(typed),
+          )
+          .slice(0, 5)
+          .map((one) => ({
+            kind: "character",
+            id: one.id,
+            name: one.name,
+            reading: one.reading,
+            matched: one.name.toLowerCase().startsWith(typed)
+              ? "name"
+              : "reading",
+            insert:
+              (tagged ? one.tags : one.description) ||
+              (tagged ? one.description : one.tags),
+          }));
+        return json({
+          suggestions: [...sets, ...persons, ...usable, ...found],
+        });
       }
       case "GET /api/tags/entry": {
         const detail = this.#detail(name);
@@ -829,6 +991,10 @@ export class FakeDesk {
     const kept = this.#kept(route, id, searchParams, body);
     if (kept !== null) {
       return kept;
+    }
+    const persons = this.#persons(route, id, body);
+    if (persons !== null) {
+      return persons;
     }
     switch (route) {
       case "GET /api/info":
@@ -1025,7 +1191,18 @@ export class FakeDesk {
         this.bump();
         return json(structuredClone(final));
       }
-      case "DELETE /api/finals/:id":
+      case "DELETE /api/finals/:id": {
+        const holders = this.characters
+          .filter((one) => one.pictures.some((picture) => picture.id === id))
+          .map((one) => one.name);
+        if (holders.length > 0) {
+          return json(
+            {
+              error: `picture ${id} is held by the characters ${holders.join(", ")}`,
+            },
+            409,
+          );
+        }
         this.finals = this.finals.filter((final) => final.id !== id);
         for (const candidate of this.gachas.flatMap(
           (gacha) => gacha.candidates,
@@ -1036,6 +1213,7 @@ export class FakeDesk {
         }
         this.bump();
         return new Response(null, { status: 204 });
+      }
       default:
         return json({ error: `no route ${route}` }, 404);
     }

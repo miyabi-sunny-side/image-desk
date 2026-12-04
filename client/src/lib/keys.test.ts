@@ -7,6 +7,7 @@ import {
   editable,
   typing,
   recalling,
+  arranging,
   type KeyLike,
 } from "./keys";
 
@@ -37,11 +38,14 @@ describe("the keys of the page", () => {
       ["f", "final"],
       ["i", "prompt"],
       ["?", "help"],
+      ["x", "select"],
     ];
     for (const [name, wanted] of moves) {
       expect(action(key(name), "list"), name).toBe(wanted);
     }
-    expect(action(key("x"), "list")).toBeNull();
+    expect(action(key("x", { repeat: true }), "list")).toBeNull();
+    expect(action(key("Escape"), "list")).toBe("unselect");
+    expect(action(key("z"), "list")).toBeNull();
     expect(action(key("Enter"), "list")).toBeNull();
   });
 
@@ -125,6 +129,32 @@ describe("the keys of the page", () => {
       }
       expect(keys).toContain(mac ? "⌥⌘↑" : "Ctrl+↑");
     }
+  });
+});
+
+describe("the keys of a picture of a list", () => {
+  it("move it with Shift and an arrow or h j k l, and take it off with Delete or Backspace", () => {
+    for (const name of ["ArrowUp", "ArrowLeft", "K", "H"]) {
+      expect(arranging(key(name, { shiftKey: true })), name).toBe("earlier");
+    }
+    for (const name of ["ArrowDown", "ArrowRight", "J", "L"]) {
+      expect(arranging(key(name, { shiftKey: true })), name).toBe("later");
+    }
+    expect(arranging(key("Delete"))).toBe("remove");
+    expect(arranging(key("Backspace"))).toBe("remove");
+    expect(arranging(key("Delete", { repeat: true })), "held").toBeNull();
+    // the bare keys and the chords of the browser and the system are theirs
+    expect(arranging(key("ArrowUp"))).toBeNull();
+    expect(
+      arranging(key("ArrowLeft", { shiftKey: true, altKey: true })),
+    ).toBeNull();
+    expect(
+      arranging(key("ArrowUp", { shiftKey: true, ctrlKey: true })),
+    ).toBeNull();
+    expect(arranging(key("Delete", { shiftKey: true }))).toBeNull();
+    expect(
+      arranging(key("ArrowUp", { shiftKey: true, isComposing: true })),
+    ).toBeNull();
   });
 });
 

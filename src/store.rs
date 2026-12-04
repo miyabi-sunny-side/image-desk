@@ -757,6 +757,23 @@ fn add_made(
     now: i64,
 ) -> Result<i64> {
     let tx = conn.transaction()?;
+    let order = add_made_in(&tx, recipe, mask, seeds, now)?;
+    tx.commit()?;
+    Ok(order)
+}
+
+/// Adds an edit of `recipe` as [`add_made`] does, in the transaction `tx` the caller commits.
+///
+/// # Errors
+///
+/// As [`add_edit`].
+pub fn add_made_in(
+    tx: &Connection,
+    recipe: &Recipe,
+    mask: Option<&[u8]>,
+    seeds: &[u64],
+    now: i64,
+) -> Result<i64> {
     for input in &recipe.inputs {
         let found = tx
             .query_row(
@@ -831,9 +848,8 @@ fn add_made(
     }
     // the history holds prompts, which the work of a tool is asked for without
     if recipe.tool.is_none() {
-        crate::history::record(&tx, recipe, seeds, order, now)?;
+        crate::history::record(tx, recipe, seeds, order, now)?;
     }
-    tx.commit()?;
     Ok(order)
 }
 

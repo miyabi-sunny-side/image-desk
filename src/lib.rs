@@ -6,6 +6,8 @@ pub mod config;
 pub mod convert;
 pub mod db;
 pub mod fetch;
+mod flow_routes;
+pub mod flows;
 pub mod graph;
 pub mod guard;
 pub mod history;
@@ -22,6 +24,7 @@ pub mod queue;
 pub mod store;
 pub mod switches;
 pub mod tags;
+pub mod templates;
 pub mod video_desk;
 pub mod worker;
 
@@ -83,6 +86,7 @@ pub fn app(desk: Desk) -> Router {
         .route("/info", get(info))
         .route("/models", get(models))
         .merge(api::routes())
+        .merge(flow_routes::routes())
         .merge(tags::routes::routes())
         .merge(loras::routes::routes())
         .merge(video_desk::routes())

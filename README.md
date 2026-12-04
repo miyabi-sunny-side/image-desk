@@ -295,7 +295,7 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `POST /api/sets` | Keeps a prompt set: `{"label", "reading"?, "body"}`. Answers 201, or 409 when another set has the label. |
 | `PUT /api/sets/{id}` | Changes a prompt set, as `POST` keeps one. |
 | `DELETE /api/sets/{id}` | Removes a prompt set. |
-| `POST /api/prompts/convert` | Converts a prompt by the [LLM](#converting-prompts): `{"text", "to"}`, `to` being `words` (tags into a paragraph) or `tags` (words into tags). Answers the `text` converted, `to` and how long it took (`elapsed`, in milliseconds); 409 when no LLM is set or another prompt is being converted, 400 when the prompt holds nothing to convert, and 502, with why, when the LLM cannot be reached, does not answer in time or answers no prompt. The prompt given is not changed. |
+| `POST /api/prompts/convert` | Converts a prompt by the [LLM](#converting-prompts): `{"text", "to"}`, `to` being `words` (tags into a paragraph), `tags` (words into tags) or `instruction` (an instruction of an [edit](#edits), in any language, into English). Answers the `text` converted, `to` and how long it took (`elapsed`, in milliseconds); 409 when no LLM is set or another prompt is being converted, 400 when the prompt holds nothing to convert, and 502, with why, when the LLM cannot be reached, does not answer in time or answers no prompt. The prompt given is not changed. |
 | `POST /api/prompts/preview` | How prompts are read and what a model is sent: `{"model", "positive", "negative"?}`. Answers the `family`, whether it reads `weights`, and for each prompt its `items` (`kind` `tag`, `text` or `lora`, what was written as `text`, the tag's or the LoRA's `name`, the tag's `type`, the `weight`, whether a line `break` follows, for text that is an alias of a tag the tag it is an alias of (`alias_of`), and for a LoRA the `strength` it is drawn at and, when it cannot be drawn with, the `problem`: `missing`, `not_ready`, `undecided`, `other_family` or `strength`), the text `sent`, and whether weights are left out (`weights_left_out`). Quick enough to call at each key. |
 | `GET /api/gachas?before=&limit=` | The gachas, newest first, each with its candidates (default 20, at most 100). |
 | `GET /api/gachas/{id}` | One gacha with its candidates. Each candidate tells the finished picture last asked for from it (`final`: `{"id", "state"}` or `null`). |
@@ -306,9 +306,23 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `GET /api/finals?before=&limit=&kind=` | The finished pictures of the shelf, newest first, of one `kind` when it is told: `gacha`, `edit` or `import`. Each has its `id`, `kind`, `state`, `width` and `height`, and its `recipe` (the edit's has its `inputs`, and the work of a tool its `tool`), or, for a picture brought, its `name` and no recipe. |
 | `GET /api/finals/{id}` | One finished picture. |
 | `POST /api/finals/{id}/cancel` | Cancels the finished picture if it is still to be drawn. |
-| `DELETE /api/finals/{id}` | Deletes the finished picture and its PNG. Answers 409, naming them, while an edit still to be made takes it or characters hold it. |
+| `DELETE /api/finals/{id}` | Deletes the finished picture and its PNG. Answers 409, naming them, while an edit still to be made takes it, characters hold it, [templates](#templates-and-flows) take it as a reference, or a step of a run still going will. |
 | `POST /api/edits` | Has a model that [edits pictures](#edits) make finished pictures: `{"model", "inputs"?, "prompt", "width"?, "height"?, "count", "seed"?}`, `inputs` being ids of the shelf in the order the prompt counts them. Answers 201 with the edit (`id`, `created`, `recipe`, `finals`), 404 when an input is not on the shelf, 409 when one is not drawn yet. |
 | `GET /api/edits/{id}` | One edit with its finished pictures. |
+| `POST /api/edits/many` | Has several models that edit pictures each make the same edit, to be laid side by side: `{"models", "inputs"?, "prompt", "width"?, "height"?, "count", "seed"?}`, `models` being 1 to 8 ids, each once; every edit takes the same pictures, prompt and seeds (one chosen for all when not told). Every model is checked before any edit is asked for. Answers 201 with `{"edits": [...]}`, each as `POST /api/edits` answers it, in the order of `models`. |
+| `GET /api/templates` | The [templates](#templates-and-flows), the last changed first: `{"templates": [...]}`, each with its `id`, `name`, `reading`, `model` and `prompt` (of a model), `references` (ids of the shelf), `count`, `tool` and `tool_id` (of a tool), `created` and `updated`. |
+| `POST /api/templates` | Keeps a template: `{"name", "reading"?, "model", "prompt", "references"?, "count"?}` of a model that edits pictures, or `{"name", "reading"?, "tool", "tool_id"?}` of a tool (`upscale` or `cutout`). Answers 201, 400 with why it will not do, 404 when a reference is not on the shelf, and 409 when another template has the name or a reference is not drawn yet. |
+| `GET /api/templates/{id}` | One template. |
+| `PUT /api/templates/{id}` | Changes a template, as `POST` keeps one. |
+| `DELETE /api/templates/{id}` | Removes a template; its references stay on the shelf. Answers 409, naming them, while flows take it. |
+| `POST /api/templates/{id}/apply` | Has a template edit a picture of the shelf: `{"picture", "seed"?}`. Answers 201 with an edit, as `POST /api/edits` (or `POST /api/upscales`, `POST /api/cutouts`) does. |
+| `GET /api/flows` | The flows, the last changed first: `{"flows": [...]}`, each with its `id`, `name`, `reading`, `steps` (each `template` and its `name`), `created` and `updated`. |
+| `POST /api/flows` | Keeps a flow: `{"name", "reading"?, "steps"}`, `steps` being the ids of 1 to 10 templates in their order (one may come twice). Answers 201, 404 when a template is not there, and 409 when another flow has the name. |
+| `GET /api/flows/{id}`, `PUT /api/flows/{id}`, `DELETE /api/flows/{id}` | One flow; changes it, as `POST` keeps one; removes it (its runs stay). |
+| `POST /api/flows/{id}/runs` | Runs a flow from a picture of the shelf: `{"picture", "seed"?}`. Every step is written down and checked first, and the first asked for; answers 201 with the run, as `GET /api/runs/{id}` tells it, or as applying a template is refused. |
+| `GET /api/runs?before=&limit=` | The runs, the last first (default 20, at most 100): `{"runs": [...]}`. |
+| `GET /api/runs/{id}` | One run: its `id`, the `flow` (while it is there), its `name`, the `picture` it began from, its `state` (`running`, `done`, `failed` or `cancelled`), why it failed (`error`, naming the step), `created`, `updated`, and its `steps`, each with its `template`, `name`, what it `does` (`edit`, `upscale` or `cutout`), its `model`, the `edit` it made and the `picture` it handed on once it did, and its `state` (`pending` until the step before has made its picture, then as its picture stands). |
+| `POST /api/runs/{id}/cancel` | Stops a run at the step it is at, cancelling its pictures still to be drawn. Answers the run; one that ended stays as it is. |
 | `POST /api/inpaints` | Has a model of SDXL draw a finished picture again where a mask paints ([Inpaints](#inpaints)): `{"picture", "mask", "model", "positive", "negative"?, "strength"?, "count", "seed"?}`, `mask` being a PNG of the size of the picture, white where it is drawn again, as a data URL (`data:image/png;base64,...`) or base64, of 16 MiB at most. Its size is read before its pixels. Answers 201 with an edit (its `recipe` has the `strength` and the picture as its one input), 400 when the mask or the model will not do, 404 when the picture is not on the shelf, and 409 while ComfyUI lacks the nodes it is drawn with. |
 | `POST /api/upscales` | Has a [tool](#upscales-and-cutouts) make a finished picture twice as large each way: `{"picture", "tool"?}`, `tool` being the id of a tool that upscales (the first whose files ComfyUI has when not told). Answers 201 with an edit, whose `recipe` has the `tool` (`upscale`), the tool's id as its `model`, the picture as its one input, the size made as the `width` and `height` of its `settings` and no prompt; 400 when the tool will not do, the picture made would be larger than a picture of the shelf, or ComfyUI lacks a file of the tool; 404 when the picture is not on the shelf; 409 when it is not drawn yet, or while ComfyUI lacks the nodes of the tool. |
 | `POST /api/cutouts` | Has a tool take the background out of a finished picture, leaving it transparent: as `POST /api/upscales`, its `tool` being `cutout`, and its picture of the size of the one it was made from. |
@@ -466,9 +480,11 @@ dictionary.
 
 With an `llm` in the settings, a prompt is converted when the user asks, and only then: tags
 into one paragraph of English that a model prompted with words reads, or words into tags as
-Danbooru names them. The LLM is given the instructions in
-[`src/convert_to_words.txt`](src/convert_to_words.txt) and
-[`src/convert_to_tags.txt`](src/convert_to_tags.txt), and asked to answer JSON of a schema
+Danbooru names them, or an instruction of an edit, in any language, into one paragraph of
+English for the models that edit pictures. The LLM is given the instructions in
+[`src/convert_to_words.txt`](src/convert_to_words.txt),
+[`src/convert_to_tags.txt`](src/convert_to_tags.txt) and
+[`src/convert_to_instruction.txt`](src/convert_to_instruction.txt), and asked to answer JSON of a schema
 (`llama-server` keeps its keys in order); what is around the JSON (a preface, a fence, quotes)
 is left out, and an answer that is empty, longer than 4000 characters or of no JSON fails.
 
@@ -676,6 +692,33 @@ file of `models/ben3/`), `background` (`transparent`, `white`, `black` or `green
 and `precision` (`fp16` or `fp32`), and answers the picture and its mask; no package of ComfyUI
 that has a node of that name is published yet, so a cutout is run where ComfyUI has one of its
 own.
+
+## Templates and flows
+
+A template keeps an edit under a name, to be applied to any picture of the shelf, which becomes
+its first picture: a model that edits pictures with its instruction (written as the prompt of
+an edit is), the pictures of the shelf it takes after the first (its references) and how many
+pictures it makes; or a [tool](#upscales-and-cutouts) and what it does. A template is applied
+as the edit it keeps is asked for (`POST /api/templates/{id}/apply`), and the edit it makes is
+an edit as any other. Its references stay on the shelf while it is there: deleting one is
+refused, naming it.
+
+A flow keeps templates in their order under a name. A run of it begins from a picture of the
+shelf, and each step edits what the step before made, one after another; every picture made
+stays on the shelf. A step makes one picture (a template applied alone makes as many as it
+says), the first step's seed being the one asked for and each next step's the one after it.
+All the steps are written down and checked when the run is asked for, as the edits they make
+would be, so that a template changed or removed afterwards changes no run; a step's first
+picture is filled in once the step before has made it. A run stops at the first step that makes
+no picture: when it failed, the run tells which step and why; when it was cancelled (by
+`POST /api/runs/{id}/cancel`, or by cancelling the step's picture), the steps after it are
+never asked for. A run is kept in the database whole, so a restart takes it up again where it
+was. A template a flow takes cannot be removed, and a picture a step still to come takes as a
+reference cannot be deleted.
+
+An instruction may be written in any language and turned into English for these models by the
+[LLM](#converting-prompts) (`POST /api/prompts/convert` with `to: instruction`), which keeps
+the names of the pictures (`<Picture 1>`) as they are written.
 
 ## Characters
 

@@ -19,11 +19,15 @@ pub enum To {
     Words,
     /// Tags, from words.
     Tags,
+    /// An instruction in English for a model that edits pictures, from one in any language.
+    Instruction,
 }
 
 /// The instructions of a conversion into words, and into tags.
 pub const TO_WORDS: &str = include_str!("convert_to_words.txt");
 pub const TO_TAGS: &str = include_str!("convert_to_tags.txt");
+/// The instructions of a conversion of an instruction for a model that edits pictures.
+pub const TO_INSTRUCTION: &str = include_str!("convert_to_instruction.txt");
 
 /// The longest text a conversion answers with, in characters: a longer one is no prompt.
 pub const MOST: usize = 4000;
@@ -112,6 +116,11 @@ pub fn body(model: Option<&str>, to: To, sent: &str) -> Body {
             "tags",
             r#"{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}},"required":["tags"]}"#,
         ),
+        To::Instruction => (
+            TO_INSTRUCTION,
+            "instruction",
+            r#"{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}"#,
+        ),
     };
     Body {
         model: model.map(str::to_owned),
@@ -160,7 +169,7 @@ pub fn read(reply: &Value, to: To) -> Result<Vec<String>, String> {
         .and_then(|json| serde_json::from_str(json).ok())
         .ok_or_else(|| format!("the LLM answered broken JSON: {}", brief(content)))?;
     let read = match to {
-        To::Words => {
+        To::Words | To::Instruction => {
             let text = answer["text"]
                 .as_str()
                 .ok_or_else(|| format!("the LLM answered no text: {}", brief(content)))?;
@@ -239,7 +248,7 @@ fn brief(text: &str) -> String {
 pub fn restored(to: To, answer: &[String], held: &Held) -> String {
     let loras = held.loras.join(", ");
     match to {
-        To::Words => {
+        To::Words | To::Instruction => {
             let paragraph = answer.join(" ");
             if loras.is_empty() {
                 paragraph
@@ -440,6 +449,32 @@ mod tests {
         assert_eq!(
             asked["response_format"]["json_schema"]["schema"]["properties"]["tags"]["type"],
             "array"
+        );
+    }
+
+    #[test]
+    fn an_instruction_is_asked_for_in_english_and_read_as_a_paragraph_with_its_pictures_kept() {
+        let asked =
+            serde_json::to_value(body(None, To::Instruction, "<Picture 1>の空を夜にして")).unwrap();
+        assert_eq!(asked["messages"][0]["content"], TO_INSTRUCTION);
+        assert_eq!(asked["messages"][1]["content"], "<Picture 1>の空を夜にして");
+        assert_eq!(
+            asked["response_format"]["json_schema"]["schema"]["required"],
+            json!(["text"])
+        );
+        let answer = read(
+            &reply(r#"{"text": "Change the sky of <Picture 1> to night."}"#),
+            To::Instruction,
+        )
+        .unwrap();
+        let kept = held("<Picture 1>の空を夜にして\n<lora:sea_view:0.8>");
+        assert_eq!(
+            restored(To::Instruction, &answer, &kept),
+            "Change the sky of <Picture 1> to night.\n<lora:sea_view:0.8>"
+        );
+        assert_eq!(
+            serde_json::to_value(To::Instruction).unwrap(),
+            "instruction"
         );
     }
 

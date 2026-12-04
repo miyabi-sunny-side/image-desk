@@ -77,6 +77,10 @@ impl Worker {
             uploaded: std::collections::HashMap::new(),
         };
         loop {
+            // a run of a flow whose step ended goes on, after a restart too
+            if let Err(error) = self.jobs.advance_runs() {
+                tracing::error!(?error, "the runs of the flows could not be taken on");
+            }
             match self.jobs.next() {
                 Ok(Some(job)) => self.draw(job, &mut memory).await,
                 // nothing to draw, or the queue is held: until there may be, or a hold ends

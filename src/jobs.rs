@@ -298,6 +298,45 @@ impl Jobs {
         Ok(view)
     }
 
+    /// Has `act` read or write the database.
+    ///
+    /// # Errors
+    ///
+    /// What `act` answers.
+    pub fn with_db<T>(
+        &self,
+        act: impl FnOnce(&mut Connection) -> Result<T, Refused>,
+    ) -> Result<T, Refused> {
+        act(&mut self.db())
+    }
+
+    /// Has `act` write the database, and tells the page and the worker that something changed
+    /// once it did.
+    ///
+    /// # Errors
+    ///
+    /// What `act` answers.
+    pub fn changing<T>(
+        &self,
+        act: impl FnOnce(&mut Connection) -> Result<T, Refused>,
+    ) -> Result<T, Refused> {
+        let done = self.with_db(act)?;
+        self.changed();
+        Ok(done)
+    }
+
+    /// Takes the runs of the flows on whose step has ended (see [`crate::flows::advance`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when the database failed.
+    pub fn advance_runs(&self) -> Result<(), Refused> {
+        if self.with_db(|conn| crate::flows::advance(conn, now()))? {
+            self.changed();
+        }
+        Ok(())
+    }
+
     /// Whether a picture uploaded for a job is still to be drawn from: by another job of its
     /// `order` (the mask of an inpaint), or by an edit still to be made of the finished
     /// picture `picture`.
@@ -451,6 +490,18 @@ impl Jobs {
                     return Err(Refused::Conflict(format!(
                         "picture {id} is held by the characters {}",
                         holders.join(", ")
+                    )));
+                }
+                let templates = crate::templates::holders(&db, id)?;
+                if !templates.is_empty() {
+                    return Err(Refused::Conflict(format!(
+                        "picture {id} is a reference of the templates {}",
+                        templates.join(", ")
+                    )));
+                }
+                if let Some(run) = crate::flows::holding(&db, id)?.first() {
+                    return Err(Refused::Conflict(format!(
+                        "picture {id} is a reference of a step of run {run}, which is still going"
                     )));
                 }
             }

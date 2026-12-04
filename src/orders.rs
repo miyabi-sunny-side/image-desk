@@ -175,7 +175,7 @@ pub fn size(
 
 /// What the pictures of a gacha and the finished pictures of its candidates are drawn from,
 /// or the finished pictures of an edit, or the picture a tool made of one.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Recipe {
     /// The id of the model, or of the tool.
     pub model: String,
@@ -192,14 +192,14 @@ pub struct Recipe {
     /// How a draft is drawn: an edit draws none.
     pub gacha: Option<Gacha>,
     /// The finished pictures an edit makes its pictures from, the first the one it edits.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<i64>,
     /// How strongly an inpaint draws again what its mask paints: an inpaint has one.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strength: Option<f64>,
     /// What a tool did to its one input: the work of a tool has it, and no prompts, no LoRAs
     /// and none of the settings but its size.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<Operation>,
 }
 
@@ -260,7 +260,7 @@ pub struct Rendered {
 }
 
 /// A positive and a negative prompt.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prompts {
     pub positive: String,
     pub negative: String,

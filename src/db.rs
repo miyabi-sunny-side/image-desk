@@ -282,6 +282,77 @@ const MIGRATIONS: &[&str] = &[
         until INTEGER
     );
     ",
+    // 11: the user's templates of edits, each of a model and an instruction or of a tool, with
+    // the pictures of the shelf it takes after the one it is applied to; the flows, templates in
+    // their order; and the runs of the flows, each with the recipes of its steps as they were
+    // when it was asked for, and the edit each step made
+    "
+    CREATE TABLE templates (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        -- the name as names are told apart: no two templates have the same
+        folded TEXT NOT NULL UNIQUE,
+        reading TEXT,
+        -- a model that edits pictures and its instruction, or a tool (and the one chosen)
+        model TEXT,
+        prompt TEXT NOT NULL,
+        tool TEXT CHECK (tool IN ('upscale', 'cutout')),
+        tool_id TEXT,
+        count INTEGER NOT NULL,
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL,
+        CHECK ((model IS NULL) <> (tool IS NULL))
+    );
+    -- a picture of the shelf, which is not deleted while a template takes it
+    CREATE TABLE template_references (
+        template_id INTEGER NOT NULL REFERENCES templates(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        picture INTEGER NOT NULL,
+        PRIMARY KEY (template_id, position)
+    );
+    CREATE INDEX template_references_of ON template_references(picture);
+    CREATE TABLE flows (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        folded TEXT NOT NULL UNIQUE,
+        reading TEXT,
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL
+    );
+    -- a template, which is not deleted while a flow takes it
+    CREATE TABLE flow_steps (
+        flow_id INTEGER NOT NULL REFERENCES flows(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        template_id INTEGER NOT NULL REFERENCES templates(id),
+        PRIMARY KEY (flow_id, position)
+    );
+    CREATE INDEX flow_steps_of ON flow_steps(template_id);
+    CREATE TABLE flow_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        flow_id INTEGER REFERENCES flows(id) ON DELETE SET NULL,
+        -- the name of the flow when it was run
+        name TEXT NOT NULL,
+        -- the picture of the shelf it began from
+        picture INTEGER NOT NULL,
+        -- JSON: each step's template, name, recipe (its first input made by the step before)
+        -- and seeds
+        steps TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('running', 'done', 'failed', 'cancelled')),
+        error TEXT,
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL
+    );
+    CREATE INDEX flow_runs_running ON flow_runs(state) WHERE state = 'running';
+    -- the edit each step of a run made, and the picture it handed on
+    CREATE TABLE flow_run_steps (
+        run_id INTEGER NOT NULL REFERENCES flow_runs(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+        picture INTEGER,
+        PRIMARY KEY (run_id, position)
+    );
+    CREATE INDEX flow_run_steps_of ON flow_run_steps(order_id);
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the

@@ -40,6 +40,7 @@ pub fn routes() -> Router<Desk> {
         .route("/finals/{id}/picture", get(final_picture))
         .route("/finals/{id}/small", get(final_small))
         .route("/edits", post(add_edit))
+        .route("/edits/many", post(add_edits))
         .route("/upscales", post(add_upscale))
         .route("/cutouts", post(add_cutout))
         .route("/edits/{id}", get(edit_view))
@@ -120,7 +121,7 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequestParts<S> for Asking<T> {
 }
 
 /// A number no one can guess, to choose a seed with.
-fn random() -> u64 {
+pub(crate) fn random() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     let now = SystemTime::now()
@@ -174,7 +175,7 @@ async fn add_gacha(
 
 /// What writes a prompt as a family of models is sent it, refusing a LoRA that cannot be drawn
 /// with.
-fn writer(desk: &Desk) -> impl Fn(&str, Family) -> Result<Rendered, String> + '_ {
+pub(crate) fn writer(desk: &Desk) -> impl Fn(&str, Family) -> Result<Rendered, String> + '_ {
     move |text: &str, family| {
         let (items, rendered) = rendered(desk, text, family)
             .map_err(|error| format!("the prompt could not be written: {error:?}"))?;
@@ -184,7 +185,7 @@ fn writer(desk: &Desk) -> impl Fn(&str, Family) -> Result<Rendered, String> + '_
 
 /// Refuses `recipe` when `ComfyUI` tells that it lacks a file it is drawn with; when it cannot
 /// tell, the pictures wait for it.
-async fn lacking(desk: &Desk, recipe: &Recipe) -> Result<(), Failure> {
+pub(crate) async fn lacking(desk: &Desk, recipe: &Recipe) -> Result<(), Failure> {
     if let Some(model) = desk.catalog.model(&recipe.model)
         && let Ok(installed) = desk.comfyui.installed(recipe.files(model)).await
     {
@@ -216,6 +217,97 @@ async fn add_edit(
     lacking(&desk, &recipe).await?;
     let view = desk.jobs.add_edit(&recipe, &seeds)?;
     Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// The most models one edit is asked of at once.
+const MODELS_MOST: usize = 8;
+
+/// The same edit asked of several models at once.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManyAsked {
+    models: Vec<String>,
+    #[serde(default)]
+    inputs: Vec<i64>,
+    prompt: String,
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
+    count: u32,
+    #[serde(default)]
+    seed: Option<u64>,
+}
+
+/// `POST /api/edits/many`: has each of several models that edit pictures make the same edit,
+/// from the same pictures, prompt and seeds, so that what they made can be laid side by side.
+/// Every model is checked before any edit is asked for; the edits are asked for together.
+async fn add_edits(
+    State(desk): State<Desk>,
+    asked: Result<Json<ManyAsked>, JsonRejection>,
+) -> Result<(StatusCode, Json<serde_json::Value>), Failure> {
+    let Json(asked) = asked.map_err(|rejection| unreadable(&rejection))?;
+    if asked.models.is_empty() || asked.models.len() > MODELS_MOST {
+        return Err(bad(format!(
+            "models: from 1 to {MODELS_MOST} models, not {}",
+            asked.models.len()
+        )));
+    }
+    if let Some(twice) = asked
+        .models
+        .iter()
+        .enumerate()
+        .find_map(|(at, model)| asked.models[..at].contains(model).then_some(model))
+    {
+        return Err(bad(format!("models: `{twice}` is given twice")));
+    }
+    let first = match asked.inputs.first() {
+        Some(id) => Some(desk.jobs.size(*id)?),
+        None => None,
+    };
+    // one seed for all, chosen once
+    let seed = Some(
+        asked
+            .seed
+            .unwrap_or_else(|| random() % (orders::SEED_MAX - u64::from(asked.count.max(1)) + 1)),
+    );
+    let mut made = Vec::with_capacity(asked.models.len());
+    for model in &asked.models {
+        let one = EditAsked {
+            model: model.clone(),
+            inputs: asked.inputs.clone(),
+            prompt: asked.prompt.clone(),
+            width: asked.width,
+            height: asked.height,
+            count: asked.count,
+            seed,
+        };
+        let (recipe, seeds) =
+            orders::edit(&desk.catalog, one, random(), &writer(&desk), first).map_err(bad)?;
+        lacking(&desk, &recipe).await?;
+        made.push((recipe, seeds));
+    }
+    let edits = desk.jobs.changing(|conn| {
+        let tx = conn.transaction()?;
+        let mut ids = Vec::with_capacity(made.len());
+        for (recipe, seeds) in &made {
+            ids.push(crate::store::add_made_in(
+                &tx,
+                recipe,
+                None,
+                seeds,
+                crate::jobs::now(),
+            )?);
+        }
+        tx.commit()?;
+        ids.into_iter()
+            .map(|id| {
+                crate::store::edit_view(conn, id)?
+                    .ok_or_else(|| Refused::Failed(format!("edit {id} is gone")))
+            })
+            .collect::<Result<Vec<EditView>, Refused>>()
+    })?;
+    Ok((StatusCode::CREATED, Json(json!({ "edits": edits }))))
 }
 
 /// `POST /api/inpaints`: has a model of SDXL draw a finished picture again where a mask paints,
@@ -272,51 +364,71 @@ async fn add_work(
     asked: Result<Json<ToolAsked>, JsonRejection>,
 ) -> Result<(StatusCode, Json<EditView>), Failure> {
     let Json(asked) = asked.map_err(|rejection| unreadable(&rejection))?;
-    let size = desk
-        .jobs
-        .size(asked.picture)
-        .map_err(|refused| match refused {
-            Refused::NotFound(why) => Refused::NotFound(why.replacen("inputs:", "picture:", 1)),
-            Refused::Conflict(why) => Refused::Conflict(why.replacen("inputs:", "picture:", 1)),
-            failed @ Refused::Failed(_) => failed,
-        })?;
-    let paths: Vec<&str> = desk
-        .catalog
-        .tools
-        .iter()
-        .filter(|tool| tool.kind.operation() == operation)
-        .flat_map(|tool| tool.files.iter().map(|used| used.path.as_str()))
-        .collect();
-    let installed = desk.comfyui.installed(paths).await;
+    let size = desk.jobs.size(asked.picture).map_err(as_picture)?;
+    let installed = tools_installed(desk).await;
     let has = |path: &str| {
         installed
             .as_ref()
             .map_or(true, |installed| installed.has(path))
     };
     let recipe = orders::work(&desk.catalog, operation, &asked, size, has).map_err(bad)?;
-    if let Some(tool) = desk.catalog.tool(&recipe.model) {
-        let nodes = crate::comfyui::tool_nodes(tool.kind);
-        if let Ok(false) = desk.comfyui.has_nodes(nodes).await {
-            return Err(Failure(
-                StatusCode::CONFLICT,
-                format!(
-                    "ComfyUI lacks the nodes `{}` is run with ({}): install {}",
-                    tool.id,
-                    nodes.join(", "),
-                    crate::comfyui::tool_package(tool.kind)
-                ),
-            ));
-        }
-        let missing = tool.missing(has);
-        if installed.is_ok() && !missing.is_empty() {
+    tool_ready(desk, &recipe, &installed).await?;
+    let view = desk.jobs.add_edit(&recipe, &[0])?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// `refused`, of the size of a picture asked for as an input, told of the picture asked for.
+pub(crate) fn as_picture(refused: Refused) -> Refused {
+    match refused {
+        Refused::NotFound(why) => Refused::NotFound(why.replacen("inputs:", "picture:", 1)),
+        Refused::Conflict(why) => Refused::Conflict(why.replacen("inputs:", "picture:", 1)),
+        failed @ Refused::Failed(_) => failed,
+    }
+}
+
+/// Which of the files of the tools of the catalogs `ComfyUI` has, or why it could not tell.
+pub(crate) async fn tools_installed(desk: &Desk) -> Result<crate::comfyui::Installed, String> {
+    let paths: Vec<&str> = desk
+        .catalog
+        .tools
+        .iter()
+        .flat_map(|tool| tool.files.iter().map(|used| used.path.as_str()))
+        .collect();
+    desk.comfyui.installed(paths).await
+}
+
+/// Refuses the work of a tool of `recipe` while `ComfyUI` tells that it lacks its nodes (409)
+/// or, by `installed`, its files (400); when it cannot tell, the picture waits for it.
+pub(crate) async fn tool_ready(
+    desk: &Desk,
+    recipe: &Recipe,
+    installed: &Result<crate::comfyui::Installed, String>,
+) -> Result<(), Failure> {
+    let Some(tool) = desk.catalog.tool(&recipe.model) else {
+        return Ok(());
+    };
+    let nodes = crate::comfyui::tool_nodes(tool.kind);
+    if let Ok(false) = desk.comfyui.has_nodes(nodes).await {
+        return Err(Failure(
+            StatusCode::CONFLICT,
+            format!(
+                "ComfyUI lacks the nodes `{}` is run with ({}): install {}",
+                tool.id,
+                nodes.join(", "),
+                crate::comfyui::tool_package(tool.kind)
+            ),
+        ));
+    }
+    if let Ok(installed) = installed {
+        let missing = tool.missing(|path| installed.has(path));
+        if !missing.is_empty() {
             return Err(bad(format!(
                 "tool: ComfyUI does not have {}",
                 missing.join(", ")
             )));
         }
     }
-    let view = desk.jobs.add_edit(&recipe, &[0])?;
-    Ok((StatusCode::CREATED, Json(view)))
+    Ok(())
 }
 
 async fn edit_view(State(desk): State<Desk>, Id(id): Id) -> Result<Json<EditView>, Failure> {

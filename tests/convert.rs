@@ -92,6 +92,8 @@ async fn answer(
         "I would rather talk about the weather.".to_owned()
     } else if body["response_format"]["json_schema"]["name"] == "words" {
         r#"{"text": "A girl with red hair smiles under a blue sky."}"#.to_owned()
+    } else if body["response_format"]["json_schema"]["name"] == "instruction" {
+        r#"{"text": "Change the sky of <Picture 1> to a starry night."}"#.to_owned()
     } else {
         r#"Here are the tags: {"tags": ["1girl", "red_hair", "smile", "outdoors"]}"#.to_owned()
     };
@@ -235,5 +237,33 @@ async fn without_an_llm_nothing_is_converted_and_the_desk_says_so() {
     assert!(
         refused["error"].as_str().unwrap().contains("llm"),
         "{refused}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_instruction_is_converted_into_english_for_the_models_that_edit_pictures() {
+    let llm = Llm::start().await;
+    let home = tempfile::tempdir().unwrap();
+    let server = desk(home.path(), Some((&llm.base, 5)));
+    let (status, converted) = convert(&server, "<Picture 1>の空を星空にして", "instruction").await;
+    assert_eq!(status, 200, "{converted}");
+    assert_eq!(
+        (&converted["text"], &converted["to"]),
+        (
+            &json!("Change the sky of <Picture 1> to a starry night."),
+            &json!("instruction")
+        )
+    );
+    let (asked, _) = &llm.asked()[0];
+    assert_eq!(
+        asked["messages"][1]["content"],
+        "<Picture 1>の空を星空にして"
+    );
+    assert!(
+        asked["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("edits pictures"),
+        "{asked}"
     );
 }

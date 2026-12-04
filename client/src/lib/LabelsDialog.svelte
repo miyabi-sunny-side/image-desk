@@ -54,7 +54,7 @@
         reading.trim() === "" ? undefined : reading.trim(),
       );
       renaming = null;
-      await album.reload();
+      await album.load();
       await focusRow(label.id, "data-rename");
     } catch (refused) {
       error =
@@ -74,7 +74,7 @@
     } catch (refused) {
       failed = refused instanceof Error ? refused.message : String(refused);
     }
-    await album.reload();
+    await album.load();
     await focusRow(album.labels[0]?.id ?? null, "data-rename");
   }
 </script>

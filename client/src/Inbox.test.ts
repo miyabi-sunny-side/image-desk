@@ -21,7 +21,6 @@ import { go, router } from "./lib/router.svelte";
 
 async function opened(desk: FakeDesk) {
   vi.stubGlobal("fetch", desk.fetch);
-  album.ids.clear();
   album.labels = [];
   render(App);
   await waitFor(() =>
@@ -94,9 +93,20 @@ describe("the inbox", () => {
     expect(
       (into.getByLabelText("アルバムに入れる") as HTMLInputElement).checked,
     ).toBe(true);
-    await fireEvent.input(into.getByLabelText(/ラベル/), {
-      target: { value: "Sky、 Sunset" },
-    });
+    // the labels there are offered as one is typed; a name no label has is made
+    const field = into.getByLabelText("ラベル（任意）");
+    await fireEvent.input(field, { target: { value: "sk" } });
+    await fireEvent.keyDown(field, { key: "ArrowDown" });
+    await fireEvent.keyDown(field, { key: "Enter" });
+    await fireEvent.input(field, { target: { value: "Sunset" } });
+    await fireEvent.keyDown(field, { key: "Enter" });
+    expect(
+      [
+        ...into
+          .getByRole("list", { name: "貼るラベル" })
+          .querySelectorAll("li"),
+      ].map((one) => one.textContent?.trim()),
+    ).toEqual(["Sky", "Sunset"]);
     await fireEvent.click(into.getByRole("button", { name: "受け取る" }));
     expect(
       await screen.findByText(/受け取りました。棚に並びます/),

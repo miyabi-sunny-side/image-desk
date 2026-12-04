@@ -497,22 +497,29 @@ export class FakeDesk {
     return item;
   }
 
+  /** `final` as the desk tells it: with its album, its labels by their names and where it
+   * is fetched. */
+  told(final: Final): Final {
+    const entry = this.album.find((one) => one.id === final.id);
+    return {
+      ...structuredClone(final),
+      album: entry !== undefined,
+      added: entry?.added ?? null,
+      labels: (entry?.labels ?? [])
+        .map((label) => ({
+          id: label,
+          name: this.labels.find((one) => one.id === label)?.name ?? "",
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+      picture: `/api/finals/${final.id}/picture`,
+      small: `/api/finals/${final.id}/small`,
+    };
+  }
+
   #entry(id: number): AlbumEntry | null {
     const entry = this.album.find((one) => one.id === id);
     const final = this.finals.find((one) => one.id === id);
-    if (entry === undefined || final === undefined) {
-      return null;
-    }
-    return {
-      ...structuredClone(final),
-      added: entry.added,
-      labels: entry.labels.map((label) => ({
-        id: label,
-        name: this.labels.find((one) => one.id === label)?.name ?? "",
-      })),
-      picture: `/api/finals/${id}/picture`,
-      small: `/api/finals/${id}/small`,
-    };
+    return entry === undefined || final === undefined ? null : this.told(final);
   }
 
   /** The routes of the album, its labels and the inbox. */
@@ -618,7 +625,7 @@ export class FakeDesk {
         if (entry !== undefined) {
           entry.labels = entry.labels.filter((one) => one !== label);
         }
-        return new Response(null, { status: 204 });
+        return json(this.#entry(id));
       }
       case "GET /api/inbox":
         return json({
@@ -1676,15 +1683,14 @@ export class FakeDesk {
       case "GET /api/finals": {
         const kind = searchParams.get("kind");
         return json({
-          finals: structuredClone(
-            this.finals
-              .filter(
-                (final) =>
-                  final.id < before &&
-                  (kind === null || (final.kind ?? "gacha") === kind),
-              )
-              .slice(0, limit),
-          ),
+          finals: this.finals
+            .filter(
+              (final) =>
+                final.id < before &&
+                (kind === null || (final.kind ?? "gacha") === kind),
+            )
+            .slice(0, limit)
+            .map((final) => this.told(final)),
         });
       }
       case "POST /api/imports": {
@@ -1801,7 +1807,7 @@ export class FakeDesk {
         const final = this.finals.find((one) => one.id === id);
         return final === undefined
           ? json({ error: "no finished picture" }, 404)
-          : json(structuredClone(final));
+          : json(this.told(final));
       }
       case "POST /api/finals":
         return this.#askFinal((body as { candidate: number }).candidate);

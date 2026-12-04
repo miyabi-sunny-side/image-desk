@@ -188,10 +188,12 @@
             type="button"
             data-cell
             data-id={picture.id}
+            data-album
             tabindex={picture.id === focused ? 0 : -1}
             aria-pressed={selection.on ? at >= 0 : undefined}
-            aria-label="{nameOf(picture)} {picture.id}{picture.labels.length > 0
-              ? `（${picture.labels.map((label) => label.name).join('・')}）`
+            aria-label="{nameOf(picture)} {picture.id}{(picture.labels ?? [])
+              .length > 0
+              ? `（${(picture.labels ?? []).map((label) => label.name).join('・')}）`
               : ''}{at >= 0 ? `（${at + 1}番目に選択）` : ''}"
             onclick={() => press(picture.id)}
             onfocus={() => (current = picture.id)}
@@ -202,10 +204,11 @@
               alt=""
               loading="lazy"
             />
-            {#if picture.labels.length > 0}
+            {#if (picture.labels ?? []).length > 0}
               <span class="mark" aria-hidden="true"
-                >{picture.labels[0].name}{picture.labels.length > 1
-                  ? ` +${picture.labels.length - 1}`
+                >{(picture.labels ?? [])[0].name}{(picture.labels ?? [])
+                  .length > 1
+                  ? ` +${(picture.labels ?? []).length - 1}`
                   : ""}</span
               >
             {/if}

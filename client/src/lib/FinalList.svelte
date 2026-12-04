@@ -105,11 +105,11 @@
             data-kind={kindOf(final)}
             aria-label="{nameOf(final)} {kindOf(final) === 'import'
               ? (final.name ?? '')
-              : `seed ${final.seed}`} {stateName(final.state)}{album.has(
-              final.id,
-            )
+              : `seed ${final.seed}`} {stateName(final.state)}{final.album ===
+            true
               ? '（アルバム）'
               : ''}"
+            data-album={final.album === true ? "" : undefined}
             onclick={() => onopen(final.id)}
             onfocus={(event) => focused(final.id, event.currentTarget)}
           >
@@ -138,7 +138,7 @@
             {#if kindOf(final) !== "gacha"}
               <span class="mark" aria-hidden="true">{nameOf(final)}</span>
             {/if}
-            {#if album.has(final.id)}
+            {#if final.album === true}
               <span class="kept" aria-hidden="true"
                 ><Icon name="star-filled" /></span
               >

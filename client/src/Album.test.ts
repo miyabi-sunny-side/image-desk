@@ -23,7 +23,6 @@ import { handOn } from "./viewing";
 
 async function opened(desk: FakeDesk) {
   vi.stubGlobal("fetch", desk.fetch);
-  album.ids.clear();
   album.labels = [];
   album.failed = null;
   render(App);
@@ -105,12 +104,73 @@ describe("the album", () => {
     await fireEvent.keyDown(star, { key: "s" });
     await waitFor(() => expect(desk.album).toEqual([]));
     expect(
-      within(viewer).getByRole("button", { name: "アルバムに入れる" }),
+      await within(viewer).findByRole("button", { name: "アルバムに入れる" }),
     ).toBeTruthy();
     await fireEvent.click(
       within(viewer).getByRole("button", { name: "アルバムに入れる" }),
     );
     await waitFor(() => expect(desk.album).toHaveLength(1));
+  });
+
+  it("marks the pictures of the shelf as they tell themselves, without reading the album at the start", async () => {
+    const desk = new FakeDesk();
+    const [a, b] = [desk.shelved("gacha"), desk.shelved("gacha")];
+    desk.labeled("Sky", [a.id]);
+    const asked: string[] = [];
+    const answer = desk.fetch;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      asked.push(String(url));
+      return answer(url, init);
+    });
+    render(App);
+    await waitFor(() => expect(feed.state).toBe("ready"));
+    await toShelf();
+    expect(shelfCell(a.id).getAttribute("aria-label")).toContain(
+      "（アルバム）",
+    );
+    expect(shelfCell(b.id).getAttribute("aria-label")).not.toContain(
+      "（アルバム）",
+    );
+    expect(asked.some((one) => one.startsWith("/api/album"))).toBe(false);
+  });
+
+  it("shows the labels of a picture in its viewer, each taken off there, more put on from there", async () => {
+    const desk = new FakeDesk();
+    const a = desk.shelved("gacha");
+    desk.labeled("Sky", [a.id]);
+    desk.labeled("Sea", [a.id]);
+    await opened(desk);
+    await toShelf();
+    await fireEvent.click(shelfCell(a.id));
+    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    const labels = within(viewer).getByRole("list", { name: "この絵のラベル" });
+    expect(labels.textContent?.replace(/\s+/g, " ").trim()).toBe("Sea Sky");
+    await fireEvent.click(
+      within(labels).getByRole("button", { name: "「Sea」をはがす" }),
+    );
+    await waitFor(() =>
+      expect(
+        within(viewer)
+          .getByRole("list", { name: "この絵のラベル" })
+          .textContent?.replace(/\s+/g, " ")
+          .trim(),
+      ).toBe("Sky"),
+    );
+    expect(desk.album[0].labels).toEqual([1]);
+    await fireEvent.click(
+      within(viewer).getByRole("button", { name: "ラベルを貼る" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "ラベル" });
+    expect(within(dialog).getByText(/1枚に貼ります/)).toBeTruthy();
+    await putLabel("Robot");
+    await waitFor(() =>
+      expect(
+        within(viewer)
+          .getByRole("list", { name: "この絵のラベル" })
+          .textContent?.replace(/\s+/g, " ")
+          .trim(),
+      ).toBe("Robot Sky"),
+    );
   });
 
   it("puts labels on the pictures chosen on the shelf at once, the labels there are offered as one is typed", async () => {
@@ -166,7 +226,7 @@ describe("the album", () => {
     });
     await waitFor(() =>
       expect(borne.textContent?.replace(/\s+/g, " ")).toContain(
-        "Sky 2/2 Night sky 2/2",
+        "Night sky 2/2 Sky 2/2",
       ),
     );
     expect(desk.album.map((one) => one.id).sort()).toEqual([a.id, b.id].sort());
@@ -223,7 +283,7 @@ describe("the album", () => {
     expect(window.location.pathname).toBe("/album");
     await waitFor(() => expect(albumCell(a.id)).toBeTruthy());
     expect(albumCell(c.id), "not in the album").toBeNull();
-    expect(albumCell(b.id)?.getAttribute("aria-label")).toContain("Sky・Sea");
+    expect(albumCell(b.id)?.getAttribute("aria-label")).toContain("Sea・Sky");
 
     const narrow = screen.getByRole("group", { name: "ラベルで絞る" });
     await fireEvent.click(within(narrow).getByRole("button", { name: /^Sea/ }));

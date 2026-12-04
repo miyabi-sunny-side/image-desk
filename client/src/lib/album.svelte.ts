@@ -1,91 +1,54 @@
-// The album as the page knows it: which pictures of the shelf are in it, its labels, and what
-// the page does to them: a picture put in or taken out, labels put on a few pictures at once
-// (a label named anew is made) or taken off them.
-import { SvelteSet } from "svelte/reactivity";
-
+// The album as the page changes it: a picture put in or taken out, labels put on a few pictures
+// at once (a label named anew is made) or taken off them; and the labels there are, with how
+// many pictures bear each. Whether a picture is in the album, and its labels, it tells itself:
+// the lists are read again once it changed.
 import {
   createLabel,
-  fetchAlbum,
   fetchLabels,
   putInAlbum,
   putLabel,
   takeLabel,
   takeOutOfAlbum,
+  type Final,
   type Label,
 } from "./api";
+import { feed } from "./feed.svelte";
 import { named } from "./labeling";
 
-/** How many pictures of the album are read at once, to know which are in it. */
-const PAGE = 200;
-
 class Album {
-  /** The pictures of the shelf in the album. */
-  ids = new SvelteSet<number>();
   labels = $state<Label[]>([]);
   /** How many pictures the album holds. */
   count = $state(0);
   /** Why the last change could not be made. */
   failed = $state<string | null>(null);
 
-  /** Reads the labels, and which pictures are in the album, a page at a time. */
+  /** Reads the labels again, with how many each bears, and how many the album holds. */
   async load(): Promise<void> {
     try {
       const read = await fetchLabels();
       this.labels = read.labels;
       this.count = read.album;
-      const ids: number[] = [];
-      for (let offset = 0; offset < read.album; offset += PAGE) {
-        const page = await fetchAlbum([], offset, PAGE);
-        ids.push(...page.pictures.map((picture) => picture.id));
-        if (page.pictures.length < PAGE) {
-          break;
-        }
-      }
-      this.ids.clear();
-      for (const id of ids) {
-        this.ids.add(id);
-      }
     } catch {
       // read again on the next change
     }
   }
 
-  /** Reads the labels again, with how many each bears. */
-  async reload(): Promise<void> {
-    try {
-      const read = await fetchLabels();
-      this.labels = read.labels;
-      this.count = read.album;
-    } catch {
-      // read again on the next change
-    }
-  }
-
-  has(id: number): boolean {
-    return this.ids.has(id);
-  }
-
-  /** Puts picture `id` in the album, or takes it out. */
-  async toggle(id: number): Promise<void> {
+  /** Takes picture `id` out of the album when it is `in` it, else puts it in. */
+  async toggle(id: number, inAlbum: boolean): Promise<void> {
     await this.#do(async () => {
-      if (this.ids.has(id)) {
+      if (inAlbum) {
         await takeOutOfAlbum(id);
-        this.ids.delete(id);
       } else {
         await putInAlbum(id);
-        this.ids.add(id);
       }
     });
   }
 
-  /** Puts `ids` in the album, those not in it. */
+  /** Puts `ids` in the album. */
   async add(ids: readonly number[]): Promise<void> {
     await this.#do(async () => {
       for (const id of ids) {
-        if (!this.ids.has(id)) {
-          await putInAlbum(id);
-          this.ids.add(id);
-        }
+        await putInAlbum(id);
       }
     });
   }
@@ -95,32 +58,43 @@ class Album {
     await this.#do(async () => {
       for (const id of ids) {
         await takeOutOfAlbum(id);
-        this.ids.delete(id);
       }
     });
   }
 
   /** Puts the label named `name` on each of `ids` (and them in the album): a name no label has
-   * makes one. Answers the label. */
-  async label(ids: readonly number[], name: string): Promise<Label | null> {
-    let label: Label | null = null;
+   * makes one. Answers the pictures as they are now. */
+  async label(ids: readonly number[], name: string): Promise<Final[]> {
+    const done: Final[] = [];
     await this.#do(async () => {
-      label = named(this.labels, name) ?? (await createLabel(name.trim()));
+      const label = (await this.labelNamed(name)).id;
       for (const id of ids) {
-        await putLabel(id, (label as Label).id);
-        this.ids.add(id);
+        done.push(await putLabel(id, label));
       }
     });
-    return label;
+    return done;
   }
 
-  /** Takes label `label` off each of `ids`. */
-  async unlabel(ids: readonly number[], label: number): Promise<void> {
+  /** Takes label `label` off each of `ids`. Answers the pictures as they are now. */
+  async unlabel(ids: readonly number[], label: number): Promise<Final[]> {
+    const done: Final[] = [];
     await this.#do(async () => {
       for (const id of ids) {
-        await takeLabel(id, label);
+        done.push(await takeLabel(id, label));
       }
     });
+    return done;
+  }
+
+  /** The label named `name`, made when no label has the name. */
+  async labelNamed(name: string): Promise<Label> {
+    const known = named(this.labels, name);
+    if (known !== null) {
+      return known;
+    }
+    const made = await createLabel(name.trim());
+    this.labels = [...this.labels, made];
+    return made;
   }
 
   async #do(what: () => Promise<void>): Promise<void> {
@@ -130,7 +104,7 @@ class Album {
     } catch (error) {
       this.failed = error instanceof Error ? error.message : String(error);
     }
-    await this.reload();
+    await Promise.all([this.load(), feed.refresh()]);
   }
 }
 

@@ -135,6 +135,14 @@ export interface Final {
   finished: number | null;
   /** How it was drawn: a picture brought has none. */
   recipe: Recipe | null;
+  /** Whether it is in the album, since when (milliseconds; null when it is not) and the
+   * labels it bears, by their names. */
+  album?: boolean;
+  added?: number | null;
+  labels?: { id: number; name: string }[];
+  /** Where it is fetched whole and small. */
+  picture?: string;
+  small?: string;
 }
 
 /** Where the queue stands (`GET /api/queue`). */
@@ -1070,13 +1078,8 @@ export interface Label {
   updated: number;
 }
 
-/** A picture of the album: the finished picture, since when it is in, and its labels. */
-export type AlbumEntry = Final & {
-  added: number;
-  labels: { id: number; name: string }[];
-  picture: string;
-  small: string;
-};
+/** A picture of the album: a finished picture, which tells its album and labels itself. */
+export type AlbumEntry = Final;
 
 /** The labels, and how many pictures the album holds. */
 export async function fetchLabels(): Promise<{
@@ -1134,11 +1137,6 @@ export function fetchAlbum(
   return requestJson(`/api/album?${query.toString()}`);
 }
 
-/** One picture of the album; 404 when it is not in it. */
-export function fetchAlbumEntry(id: number): Promise<AlbumEntry> {
-  return requestJson(`/api/album/${id}`);
-}
-
 /** Puts a finished picture in the album. */
 export function putInAlbum(id: number): Promise<AlbumEntry> {
   return send("PUT", `/api/album/${id}`);
@@ -1149,14 +1147,14 @@ export async function takeOutOfAlbum(id: number): Promise<void> {
   await send("DELETE", `/api/album/${id}`);
 }
 
-/** Puts label `label` on picture `id`, and the picture in the album. */
-export function putLabel(id: number, label: number): Promise<AlbumEntry> {
+/** Puts label `label` on picture `id`, and the picture in the album: answers the picture. */
+export function putLabel(id: number, label: number): Promise<Final> {
   return send("PUT", `/api/album/${id}/labels/${label}`);
 }
 
-/** Takes label `label` off picture `id`. */
-export async function takeLabel(id: number, label: number): Promise<void> {
-  await send("DELETE", `/api/album/${id}/labels/${label}`);
+/** Takes label `label` off picture `id`: answers the picture. */
+export function takeLabel(id: number, label: number): Promise<Final> {
+  return send("DELETE", `/api/album/${id}/labels/${label}`);
 }
 
 /** A picture another tool handed in: who sent it, what they ask, where it came from. */

@@ -300,7 +300,7 @@
       onrelay(final.id);
     } else if (act === "album" && final?.state === "done") {
       event.preventDefault();
-      void album.toggle(final.id);
+      void album.toggle(final.id, final.album === true);
     } else if (act === "label" && final?.state === "done") {
       event.preventDefault();
       labeling.open([final.id]);
@@ -370,16 +370,17 @@
                 class="icon-btn star"
                 type="button"
                 data-album
-                aria-pressed={album.has(final.id)}
-                aria-label={album.has(final.id)
+                aria-pressed={final.album === true}
+                aria-label={final.album === true
                   ? "アルバムから外す"
                   : "アルバムに入れる"}
-                title={album.has(final.id)
+                title={final.album === true
                   ? "アルバムから外す（s）"
                   : "アルバムに入れる（s）"}
-                onclick={() => void album.toggle(final.id)}
+                onclick={() =>
+                  void album.toggle(final.id, final.album === true)}
               >
-                <Icon name={album.has(final.id) ? "star-filled" : "star"} />
+                <Icon name={final.album === true ? "star-filled" : "star"} />
               </button>
               {#if choices.length > 0}
                 <ActionMenu label="使う" id="use-choices" {choices} />
@@ -434,6 +435,36 @@
               削除する
             </button>
           </div>
+        {/if}
+        {#if (final.labels ?? []).length > 0}
+          <!-- its labels: each taken off here, more put on by the button at their end -->
+          <ul class="labels" aria-label="この絵のラベル">
+            {#each final.labels ?? [] as label (label.id)}
+              <li>
+                <span>{label.name}</span>
+                <button
+                  class="icon-btn"
+                  type="button"
+                  aria-label="「{label.name}」をはがす"
+                  title="はがす"
+                  onclick={() => void album.unlabel([final.id], label.id)}
+                >
+                  <Icon name="x" />
+                </button>
+              </li>
+            {/each}
+            <li class="more-labels">
+              <button
+                class="icon-btn"
+                type="button"
+                aria-label="ラベルを貼る"
+                title="ラベルを貼る（Shift+L）"
+                onclick={() => labeling.open([final.id])}
+              >
+                <Icon name="plus" />
+              </button>
+            </li>
+          </ul>
         {/if}
         {#if failed !== null}
           <p class="state-line error" role="alert">{failed}</p>
@@ -587,6 +618,31 @@
   // in the album: the star filled, in the accent
   .star[aria-pressed="true"]
     color: var(--c-accent)
+
+  // the labels it bears, as small tags in a row
+  .labels
+    display: flex
+    flex-wrap: wrap
+    gap: var(--sp-1)
+    margin: 0
+    padding: 0
+    list-style: none
+
+    li
+      display: inline-flex
+      align-items: center
+      padding-left: var(--sp-2)
+      border: 1px solid var(--c-border)
+      border-radius: var(--radius-sm)
+      font-size: var(--fs-sm)
+
+      &.more-labels
+        padding: 0
+        border-style: dashed
+
+    .icon-btn
+      width: 28px
+      height: 28px
 
   .btn:disabled, .icon-btn:disabled
     opacity: 0.5

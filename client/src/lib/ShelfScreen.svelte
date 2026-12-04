@@ -236,11 +236,12 @@
             data-id={final.id}
             data-state={final.state}
             data-kind={kindOf(final)}
+            data-album={final.album === true ? "" : undefined}
             tabindex={final.id === current ? 0 : -1}
             aria-pressed={selection.on ? at >= 0 : undefined}
             aria-label="{nameOf(final)} {final.id} {stateName(
               final.state,
-            )}{album.has(final.id) ? '（アルバム）' : ''}{at >= 0
+            )}{final.album === true ? '（アルバム）' : ''}{at >= 0
               ? `（${at + 1}番目に選択）`
               : ''}"
             onclick={() => press(final.id, final.state === "done")}
@@ -265,7 +266,7 @@
             {#if kindOf(final) !== "gacha"}
               <span class="mark" aria-hidden="true">{nameOf(final)}</span>
             {/if}
-            {#if album.has(final.id)}
+            {#if final.album === true}
               <span class="kept" aria-hidden="true"
                 ><Icon name="star-filled" /></span
               >

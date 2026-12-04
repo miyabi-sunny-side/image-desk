@@ -519,7 +519,7 @@
       case "album":
         if (picture !== null) {
           event.preventDefault();
-          void album.toggle(picture);
+          void album.toggle(picture, cell?.dataset.album !== undefined);
         }
         return;
       // the labels of the pictures chosen, else of the one the keys are on

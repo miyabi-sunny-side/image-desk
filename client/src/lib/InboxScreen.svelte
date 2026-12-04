@@ -4,18 +4,13 @@
   // into the edit as its next picture, when asked) or thrown away.
   import { tick } from "svelte";
 
-  import {
-    createLabel,
-    fetchInbox,
-    takeFromInbox,
-    throwAway,
-    type InboxItem,
-  } from "./api";
+  import { fetchInbox, takeFromInbox, throwAway, type InboxItem } from "./api";
   import { album } from "./album.svelte";
   import ConfirmModal from "./ConfirmModal.svelte";
   import { edit } from "./edit.svelte";
   import { feed } from "./feed.svelte";
-  import { named } from "./labeling";
+  import Icon from "./Icon.svelte";
+  import LabelField from "./LabelField.svelte";
   import { loadModels } from "./models.svelte";
   import { go } from "./router.svelte";
   import { onDate } from "./words";
@@ -27,7 +22,8 @@
   /** The picture being taken, and how. */
   let taking = $state<InboxItem | null>(null);
   let intoAlbum = $state(true);
-  let labels = $state("");
+  /** The names of the labels put on the picture taken: a name no label has is made. */
+  let labels = $state<string[]>([]);
   let intoEdit = $state(false);
   let throwing = $state<InboxItem | null>(null);
   let busy = $state(false);
@@ -67,7 +63,7 @@
   function begin(item: InboxItem) {
     taking = item;
     intoAlbum = true;
-    labels = "";
+    labels = [];
     intoEdit = false;
     void tick().then(() =>
       document
@@ -87,27 +83,16 @@
     failed = null;
     told = null;
     try {
-      const names = labels
-        .split(/[,、]/)
-        .map((one) => one.trim())
-        .filter((one) => one !== "");
+      // the labels named, a name no label has made
       const ids: number[] = [];
-      for (const name of names) {
-        const known = named(album.labels, name);
-        if (known !== null) {
-          ids.push(known.id);
-        } else {
-          ids.push((await createLabel(name)).id);
-        }
+      for (const name of labels) {
+        ids.push((await album.labelNamed(name)).id);
       }
       const final = await takeFromInbox(item.id, {
         album: intoAlbum || ids.length > 0,
         ...(ids.length > 0 ? { labels: ids } : {}),
       });
-      if (intoAlbum || ids.length > 0) {
-        album.ids.add(final.id);
-      }
-      await album.reload();
+      await album.load();
       taking = null;
       const index = items.findIndex((one) => one.id === item.id);
       await load();
@@ -207,15 +192,34 @@
                     bind:checked={intoAlbum}
                   />アルバムに入れる</label
                 >
-                <label class="field">
-                  <span>ラベル（読点かカンマで区切る・任意）</span>
-                  <input
-                    type="text"
-                    autocomplete="off"
-                    list="inbox-labels"
-                    bind:value={labels}
-                  />
-                </label>
+                {#if labels.length > 0}
+                  <ul class="chosen-labels" aria-label="貼るラベル">
+                    {#each labels as name (name)}
+                      <li>
+                        <span>{name}</span>
+                        <button
+                          class="icon-btn"
+                          type="button"
+                          aria-label="「{name}」を外す"
+                          title="外す"
+                          onclick={() =>
+                            (labels = labels.filter((one) => one !== name))}
+                        >
+                          <Icon name="x" />
+                        </button>
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
+                <LabelField
+                  id="inbox-label-{item.id}"
+                  label="ラベル（任意）"
+                  onchoose={(name) => {
+                    if (!labels.includes(name)) {
+                      labels = [...labels, name];
+                    }
+                  }}
+                />
                 <label class="check"
                   ><input
                     type="checkbox"
@@ -261,11 +265,6 @@
         </li>
       {/each}
     </ul>
-    <datalist id="inbox-labels">
-      {#each album.labels as label (label.id)}
-        <option value={label.name}></option>
-      {/each}
-    </datalist>
   {/if}
 </section>
 
@@ -392,21 +391,25 @@
     min-height: 32px
     font-size: var(--fs-sm)
 
-  .field
+  .chosen-labels
     display: flex
-    flex-direction: column
+    flex-wrap: wrap
     gap: var(--sp-1)
-    font-size: var(--fs-sm)
+    margin: 0
+    padding: 0
+    list-style: none
 
-    input
-      min-height: 40px
-      padding: var(--sp-1) var(--sp-2)
+    li
+      display: inline-flex
+      align-items: center
+      padding-left: var(--sp-2)
       border: 1px solid var(--c-border)
       border-radius: var(--radius-sm)
-      background: var(--c-surface)
-      color: var(--c-on-surface)
-      font: inherit
-      font-size: var(--fs-md)
+      font-size: var(--fs-sm)
+
+    .icon-btn
+      width: 28px
+      height: 28px
 
   .primary-small
     border-color: var(--c-accent)

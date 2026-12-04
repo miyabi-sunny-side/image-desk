@@ -95,7 +95,9 @@ A picture is put in the [album](#album) or taken out of it by <kbd>s</kbd> on it
 viewer, or by the star of its viewer, and the pictures in it are marked with a star on the
 shelf. Labels are put on the pictures chosen on the shelf (ラベル…, or <kbd>Shift</kbd>+<kbd>L</kbd>),
 on one picture from its viewer, or on those chosen in the album: the labels there are offered as
-a name is typed, and a name no label has makes one. The album has a screen of its own (アルバム,
+a name is typed, and a name no label has makes one. A picture's viewer shows the labels it bears,
+each taken off there. Each picture tells by itself whether it is in the album and its labels, so
+the page reads nothing more of the album to mark them. The album has a screen of its own (アルバム,
 from the menu, at `/album`), narrowed by every label chosen and by kind, where pictures are
 chosen to put labels on or to take out, and the labels are renamed and let go of. Choosing the
 pictures of a character or an edit from the shelf, the album may be chosen from instead, by its
@@ -104,8 +106,8 @@ labels.
 While pictures wait in the [inbox](#inbox), the header tells how many wherever the page is, and
 so does the menu. Its screen (受信箱, at `/inbox`) shows each with who sent it, what they ask,
 where it came from, its size and when it came; a picture is taken onto the shelf (into the album,
-as it is unless told otherwise, with labels, and as the next picture of the edit when asked) or
-thrown away.
+as it is unless told otherwise, with labels offered as the labels of the album are, and as the
+next picture of the edit when asked) or thrown away.
 
 While the queue is [held](#holding-the-queue), the header says so wherever the page is, and the
 desks and the shelf tell who holds it, why and until when, each hold lifted there; the settings

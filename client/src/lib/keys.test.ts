@@ -41,6 +41,7 @@ describe("the keys of the page", () => {
       ["x", "select"],
       ["g", "gachas"],
       ["e", "edits"],
+      ["s", "album"],
     ];
     for (const [name, wanted] of moves) {
       expect(action(key(name), "list"), name).toBe(wanted);
@@ -60,6 +61,11 @@ describe("the keys of the page", () => {
     }
     expect(action(key("f"), "viewer")).toBe("final");
     expect(action(key("a"), "viewer")).toBe("relay");
+    expect(action(key("s"), "viewer")).toBe("album");
+    // the labels with Shift and l, in the list and in the viewer: l alone moves
+    expect(action(key("L", { shiftKey: true }), "list")).toBe("label");
+    expect(action(key("L", { shiftKey: true }), "viewer")).toBe("label");
+    expect(action(key("l"), "list")).toBe("right");
     expect(action(key("i"), "viewer")).toBeNull();
   });
 

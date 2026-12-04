@@ -3,20 +3,20 @@
 
   import {
     Refused,
-    fetchCharacters,
     fetchFinal,
     finalPicture,
     type Final,
     type ToolWork,
   } from "./api";
   import { bundling } from "./bundling.svelte";
-  import { heldBy, holders } from "./characters";
   import { edit } from "./edit.svelte";
   import ActionMenu, { type Choice } from "./ActionMenu.svelte";
   import { models } from "./models.svelte";
   import { toolFor, unusable, WORKS } from "./tools";
   import { working } from "./working.svelte";
   import { applying } from "./applying.svelte";
+  import { album } from "./album.svelte";
+  import { labeling } from "./labeling.svelte";
   import { feed } from "./feed.svelte";
   import Icon from "./Icon.svelte";
   import { action, editable } from "./keys";
@@ -196,6 +196,12 @@
         mark: "data-apply",
         run: () => applying.open([shown.id], "viewer"),
       },
+      {
+        label: "ラベル…",
+        mark: "data-label",
+        run: () => labeling.open([shown.id]),
+        apart: true,
+      },
       ...(onbundle === undefined
         ? []
         : [
@@ -203,7 +209,6 @@
               label: "キャラクターへ足す",
               mark: "data-bundle",
               run: () => onbundle?.(shown.id),
-              apart: true,
             },
           ]),
     ];
@@ -262,17 +267,9 @@
       edit.forget(gone);
       onclose();
     } catch (error) {
-      const names =
-        error instanceof Refused && error.status === 409
-          ? await fetchCharacters().then(
-              (all) => holders(all, gone),
-              () => [],
-            )
-          : [];
-      failed =
-        names.length > 0
-          ? heldBy(names)
-          : `できませんでした: ${error instanceof Error ? error.message : String(error)}`;
+      // what keeps it (the album, characters, templates, what is still being made) and how to
+      // let it go, as the desk tells it
+      failed = `${error instanceof Refused && error.status === 409 ? "消せません" : "できませんでした"}: ${error instanceof Error ? error.message : String(error)}`;
       confirming = false;
       await focusOn(DELETE);
     }
@@ -301,6 +298,12 @@
     ) {
       event.preventDefault();
       onrelay(final.id);
+    } else if (act === "album" && final?.state === "done") {
+      event.preventDefault();
+      void album.toggle(final.id);
+    } else if (act === "label" && final?.state === "done") {
+      event.preventDefault();
+      labeling.open([final.id]);
     }
   }
 </script>
@@ -363,6 +366,21 @@
               >
                 <Icon name="download" />保存
               </a>
+              <button
+                class="icon-btn star"
+                type="button"
+                data-album
+                aria-pressed={album.has(final.id)}
+                aria-label={album.has(final.id)
+                  ? "アルバムから外す"
+                  : "アルバムに入れる"}
+                title={album.has(final.id)
+                  ? "アルバムから外す（s）"
+                  : "アルバムに入れる（s）"}
+                onclick={() => void album.toggle(final.id)}
+              >
+                <Icon name={album.has(final.id) ? "star-filled" : "star"} />
+              </button>
               {#if choices.length > 0}
                 <ActionMenu label="使う" id="use-choices" {choices} />
               {/if}
@@ -565,6 +583,10 @@
   .btn[aria-pressed="true"]
     border-color: var(--c-accent)
     background: var(--c-accent-subtle)
+
+  // in the album: the star filled, in the accent
+  .star[aria-pressed="true"]
+    color: var(--c-accent)
 
   .btn:disabled, .icon-btn:disabled
     opacity: 0.5

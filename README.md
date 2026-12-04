@@ -91,6 +91,22 @@ it stopped and why, and cancels one still going. The edits may be asked of other
 (ほかのモデルにも頼む), as many pictures taken as the model that takes fewest, and with an LLM
 in the settings an instruction is turned into English for the models (英語の指示に).
 
+A picture is put in the [album](#album) or taken out of it by <kbd>s</kbd> on its cell or in its
+viewer, or by the star of its viewer, and the pictures in it are marked with a star on the
+shelf. Labels are put on the pictures chosen on the shelf (ラベル…, or <kbd>Shift</kbd>+<kbd>L</kbd>),
+on one picture from its viewer, or on those chosen in the album: the labels there are offered as
+a name is typed, and a name no label has makes one. The album has a screen of its own (アルバム,
+from the menu, at `/album`), narrowed by every label chosen and by kind, where pictures are
+chosen to put labels on or to take out, and the labels are renamed and let go of. Choosing the
+pictures of a character or an edit from the shelf, the album may be chosen from instead, by its
+labels.
+
+While pictures wait in the [inbox](#inbox), the header tells how many wherever the page is, and
+so does the menu. Its screen (受信箱, at `/inbox`) shows each with who sent it, what they ask,
+where it came from, its size and when it came; a picture is taken onto the shelf (into the album,
+as it is unless told otherwise, with labels, and as the next picture of the edit when asked) or
+thrown away.
+
 While the queue is [held](#holding-the-queue), the header says so wherever the page is, and the
 desks and the shelf tell who holds it, why and until when, each hold lifted there; the settings
 hold it from the page, with why and for how long.
@@ -204,6 +220,7 @@ to the dictionary. The page works the same without a dictionary.
 | <kbd>Enter</kbd> or <kbd>Space</kbd>, <kbd>e</kbd>, <kbd>/</kbd>, <kbd>Esc</kbd> | In them: put a word in or take it out, open its override, go to the filter, close them |
 | <kbd>g</kbd>, <kbd>e</kbd> | Go to the gachas, or to the edits, from any screen (but from a field or a dialog) |
 | <kbd>a</kbd> | On a picture of the shelf, or in its viewer: hand it on to the edit |
+| <kbd>s</kbd>, <kbd>Shift</kbd>+<kbd>L</kbd> | On a picture of the shelf or the album, or in its viewer: put it in the album or take it out; put labels on it (on those chosen, while choosing) |
 | <kbd>Shift</kbd>+<kbd>←</kbd> <kbd>→</kbd> (or <kbd>H</kbd> <kbd>L</kbd>), <kbd>Delete</kbd>, <kbd>Enter</kbd> | On a picture of the edit: move it one before or after, take it off, name it in the instruction |
 | <kbd>x</kbd>, <kbd>Esc</kbd> | On the shelf's own screen: choose a picture or let it go, stop choosing |
 | <kbd>Shift</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> (or <kbd>K</kbd> <kbd>J</kbd>), <kbd>Delete</kbd> | On a picture of a character: move it one before or after, take it off |

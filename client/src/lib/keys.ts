@@ -21,7 +21,9 @@ export type Action =
   | "select"
   | "unselect"
   | "gachas"
-  | "edits";
+  | "edits"
+  | "album"
+  | "label";
 
 /** Where a key is pressed: among the cells, in the viewer of a candidate, or in a field. */
 export type Where = "list" | "viewer" | "field";
@@ -54,6 +56,8 @@ const LIST: Record<string, Action> = {
   Escape: "unselect",
   g: "gachas",
   e: "edits",
+  s: "album",
+  L: "label",
   "?": "help",
 };
 
@@ -68,6 +72,8 @@ const VIEWER: Record<string, Action> = {
   j: "next",
   f: "final",
   a: "relay",
+  s: "album",
+  L: "label",
 };
 
 /** What a held key does not repeat. */
@@ -76,6 +82,8 @@ const ONCE: ReadonlySet<Action> = new Set([
   "help",
   "submit",
   "select",
+  "album",
+  "label",
 ]);
 
 /** What `event` does `where` it is pressed, if anything. Keys with Alt, and with Ctrl or
@@ -312,6 +320,7 @@ export interface Shortcut {
     | "履歴"
     | "語を探す"
     | "選ぶ"
+    | "アルバム"
     | "キャラクター"
     | "全般";
 }
@@ -340,7 +349,9 @@ export const GROUPS: Record<Screen, Shortcut["group"][]> = {
     "履歴",
     "全般",
   ],
-  shelf: ["一覧", "選ぶ", "拡大中", "描き直し", "履歴", "全般"],
+  shelf: ["一覧", "選ぶ", "アルバム", "拡大中", "描き直し", "履歴", "全般"],
+  album: ["選ぶ", "アルバム", "拡大中", "履歴", "全般"],
+  inbox: ["履歴", "全般"],
   characters: ["キャラクター", "補完の候補", "重み", "履歴", "全般"],
   templates: ["補完の候補", "重み", "履歴", "全般"],
   settings: ["語を探す", "履歴", "全般"],
@@ -520,6 +531,16 @@ const SHORTCUTS: readonly Shortcut[] = [
     keys: ["Delete", "Backspace"],
     description: "束から外す（その絵で）",
     group: "キャラクター",
+  },
+  {
+    keys: ["s"],
+    description: "アルバムに入れる・外す（升でも拡大中でも）",
+    group: "アルバム",
+  },
+  {
+    keys: ["Shift+L"],
+    description: "ラベルを貼る・はがす（選んでいる間は選んだ絵に）",
+    group: "アルバム",
   },
   { keys: ["x"], description: "升を選ぶ・選んだ升を外す", group: "選ぶ" },
   {

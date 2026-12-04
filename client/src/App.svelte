@@ -45,8 +45,13 @@
   import TemplatesScreen from "./lib/TemplatesScreen.svelte";
   import ApplyChooser from "./lib/ApplyChooser.svelte";
   import { applying } from "./lib/applying.svelte";
+  import AlbumScreen from "./lib/AlbumScreen.svelte";
+  import InboxScreen from "./lib/InboxScreen.svelte";
+  import LabelDialog from "./lib/LabelDialog.svelte";
+  import { album } from "./lib/album.svelte";
+  import { labeling } from "./lib/labeling.svelte";
 
-  type Region = "candidates" | "finals";
+  type Region = "candidates" | "finals" | "album";
 
   /** The picture shown in a viewer: a candidate, or a finished picture. */
   let viewing = $state<{ kind: "candidate" | "final"; id: number } | null>(
@@ -64,6 +69,7 @@
     void feed.start();
     dictionary.start();
     loras.start();
+    void album.load();
     const following = follow();
     return () => {
       feed.stop();
@@ -149,7 +155,7 @@
 
   /** Opens finished picture `id`; from a candidate, the keys go back to it. */
   function openFinal(id: number, from: Region = "finals") {
-    if (from === "finals" || back === null) {
+    if (from !== "candidates" || back === null) {
       back = { region: from, id };
     }
     viewing = { kind: "final", id };
@@ -400,7 +406,11 @@
     // shelf's
     if (
       document.querySelector('[aria-modal="true"], nav.menu') !== null ||
-      !(onDesk(router.screen) || router.screen === "shelf")
+      !(
+        onDesk(router.screen) ||
+        router.screen === "shelf" ||
+        router.screen === "album"
+      )
     ) {
       return;
     }
@@ -433,10 +443,19 @@
       return;
     }
     const cell = target?.closest<HTMLElement>("[data-cell]") ?? null;
+    const named = cell?.closest("[data-region]")?.getAttribute("data-region");
     const region: Region =
-      cell?.closest("[data-region]")?.getAttribute("data-region") === "finals"
-        ? "finals"
-        : "candidates";
+      named === "finals" || named === "album" ? named : "candidates";
+    /** A finished picture the keys are on, drawn: of the shelf or the album. */
+    const picture =
+      cell !== null &&
+      region !== "candidates" &&
+      cell.dataset.state !== "waiting" &&
+      cell.dataset.state !== "running" &&
+      cell.dataset.state !== "failed" &&
+      cell.dataset.state !== "cancelled"
+        ? Number(cell.dataset.id)
+        : null;
     switch (act) {
       case "left":
       case "right":
@@ -453,10 +472,10 @@
         if (cell !== null) {
           event.preventDefault();
           const id = Number(cell.dataset.id);
-          if (region === "finals") {
-            openFinal(id);
-          } else {
+          if (region === "candidates") {
             finalOf(id);
+          } else {
+            openFinal(id, region === "album" ? "album" : "finals");
           }
         }
         return;
@@ -466,7 +485,7 @@
         (fields.element("positive") ?? form.prompt)?.focus();
         return;
       case "relay":
-        if (cell !== null && region === "finals") {
+        if (cell !== null && region !== "candidates") {
           event.preventDefault();
           relay(Number(cell.dataset.id), false);
         }
@@ -474,20 +493,43 @@
       // the pictures of the shelf are chosen, a drawn one at a time, to do one thing with
       case "select":
         if (
-          cell !== null &&
-          region === "finals" &&
-          router.screen === "shelf" &&
-          cell.dataset.state === "done"
+          picture !== null &&
+          (router.screen === "shelf" || router.screen === "album")
         ) {
           event.preventDefault();
-          selection.toggle(Number(cell.dataset.id));
+          selection.toggle(picture);
         }
         return;
       case "unselect":
-        if (router.screen === "shelf" && selection.on) {
+        if (
+          (router.screen === "shelf" || router.screen === "album") &&
+          selection.on
+        ) {
           event.preventDefault();
           selection.stop();
-          void focusCell("finals", feed.currentFinal);
+          void focusCell(
+            router.screen === "album" ? "album" : "finals",
+            router.screen === "album"
+              ? Number(cell?.dataset.id)
+              : feed.currentFinal,
+          );
+        }
+        return;
+      // a picture in the album or out of it, by one key
+      case "album":
+        if (picture !== null) {
+          event.preventDefault();
+          void album.toggle(picture);
+        }
+        return;
+      // the labels of the pictures chosen, else of the one the keys are on
+      case "label":
+        if (selection.on && selection.ids.length > 0) {
+          event.preventDefault();
+          labeling.open(selection.ids);
+        } else if (picture !== null) {
+          event.preventDefault();
+          labeling.open([picture]);
         }
         return;
     }
@@ -608,7 +650,10 @@
   onkeys={(back) => openKeys(back)}
   onhome={home}
   {activity}
-  standing={feed.holds.length > 0 ? "待機列を停止中" : null}
+  standing={[
+    ...(feed.holds.length > 0 ? ["待機列を停止中"] : []),
+    ...(feed.inbox > 0 ? [`受信箱 ${feed.inbox}`] : []),
+  ].join("・") || null}
   screens={[
     {
       label: "ガチャ",
@@ -632,6 +677,18 @@
       label: "棚",
       current: router.screen === "shelf",
       onopen: () => go("shelf"),
+      group: "pictures",
+    },
+    {
+      label: "アルバム",
+      current: router.screen === "album",
+      onopen: () => go("album"),
+      group: "pictures",
+    },
+    {
+      label: feed.inbox > 0 ? `受信箱（${feed.inbox}）` : "受信箱",
+      current: router.screen === "inbox",
+      onopen: () => go("inbox"),
       group: "pictures",
     },
     {
@@ -695,6 +752,10 @@
     <CharactersScreen />
   {:else if router.screen === "templates"}
     <TemplatesScreen />
+  {:else if router.screen === "album"}
+    <AlbumScreen onopen={(id) => openFinal(id, "album")} />
+  {:else if router.screen === "inbox"}
+    <InboxScreen />
   {:else if router.screen === "shelf"}
     <ShelfScreen onopen={(id) => openFinal(id)} />
   {:else}
@@ -769,6 +830,10 @@
 
 {#if panels.saving !== null}
   <SetEditor body={panels.saving.body} onclose={saved} />
+{/if}
+
+{#if labeling.asked !== null}
+  <LabelDialog ids={labeling.asked.ids} onclose={() => labeling.close()} />
 {/if}
 
 {#if applying.asked !== null}

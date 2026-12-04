@@ -294,9 +294,7 @@ describe("the characters", () => {
       "one not drawn is not chosen",
     ).toBe("false");
 
-    await fireEvent.click(
-      within(chosen).getByRole("button", { name: "キャラクターにする" }),
-    );
+    await handOn(chosen, "キャラクターにする");
     const dialog = await screen.findByRole("dialog", {
       name: "新しいキャラクター",
     });
@@ -397,19 +395,17 @@ describe("the characters", () => {
       screen.getByRole("button", { name: "選ぶ" }).getAttribute("aria-pressed"),
     ).toBe("true");
     const chosen = screen.getByRole("group", { name: "選んだ絵" });
+    await fireEvent.click(within(chosen).getByRole("button", { name: "使う" }));
     expect(
-      (
-        within(chosen).getByRole("button", {
-          name: "キャラクターへ足す",
-        }) as HTMLButtonElement
-      ).disabled,
+      within(chosen)
+        .getByRole("button", { name: /^キャラクターへ足す/ })
+        .getAttribute("aria-disabled"),
       "nothing chosen yet",
-    ).toBe(true);
+    ).toBe("true");
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     await fireEvent.click(shelfCell(b.id));
     await fireEvent.click(shelfCell(a.id));
-    await fireEvent.click(
-      within(chosen).getByRole("button", { name: "キャラクターへ足す" }),
-    );
+    await handOn(chosen, "キャラクターへ足す");
     const chooser = await screen.findByRole("dialog", {
       name: "キャラクターへ足す",
     });
@@ -620,7 +616,7 @@ describe("the characters", () => {
       within(viewer).getByRole("button", { name: "削除する" }),
     );
     expect((await within(viewer).findByRole("alert")).textContent?.trim()).toBe(
-      "キャラクター「Sample Two」「Sample One」が使っているので消せません。キャラクターから外すと消せます",
+      `消せません: picture ${a.id} cannot be deleted while it is a picture of the characters Sample Two, Sample One (take it off them)`,
     );
     expect(desk.finals).toHaveLength(1);
     await waitFor(() =>
@@ -642,6 +638,8 @@ describe("the characters", () => {
       "加工",
       "型と流れ",
       "棚",
+      "アルバム",
+      "受信箱",
       "キャラクター",
       "プロンプトセット",
       "LoRA",

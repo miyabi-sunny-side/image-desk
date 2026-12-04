@@ -3,9 +3,12 @@
 import { vi } from "vitest";
 
 import type {
+  AlbumEntry,
   Asked,
   Candidate,
   Character,
+  InboxItem,
+  Label,
   Flow,
   Run,
   Template,
@@ -240,6 +243,11 @@ export class FakeDesk {
   ];
   /** Who holds the queue. */
   holds: Hold[] = [];
+  /** The album: the pictures in it, the last put in first, with their labels' ids. */
+  album: { id: number; added: number; labels: number[] }[] = [];
+  labels: Label[] = [];
+  /** The pictures other tools handed in, in the order they came. */
+  inbox: InboxItem[] = [];
   /** The templates of edits, the flows of them and their runs, the last first. */
   templates: Template[] = [];
   flows: Flow[] = [];
@@ -436,6 +444,208 @@ export class FakeDesk {
       }
       case "DELETE /api/characters/:id":
         this.characters = this.characters.filter((one) => one.id !== id);
+        return new Response(null, { status: 204 });
+      default:
+        return null;
+    }
+  }
+
+  /** Has a label named `name` on `ids` of the shelf, which are in the album. */
+  labeled(name: string, ids: number[] = []): Label {
+    const label: Label = {
+      id: Math.max(0, ...this.labels.map((one) => one.id)) + 1,
+      name,
+      reading: null,
+      count: 0,
+      created: 1,
+      updated: 1,
+    };
+    this.labels = [...this.labels, label];
+    for (const id of ids) {
+      this.#inAlbum(id).labels.push(label.id);
+    }
+    return label;
+  }
+
+  /** Has picture `id` in the album. */
+  #inAlbum(id: number) {
+    let entry = this.album.find((one) => one.id === id);
+    if (entry === undefined) {
+      entry = { id, added: Date.now() + this.album.length, labels: [] };
+      this.album = [entry, ...this.album];
+    }
+    return entry;
+  }
+
+  /** Has a picture handed in by `sender`. */
+  handIn(sender: string, more: Partial<InboxItem> = {}): InboxItem {
+    const id = Math.max(0, ...this.inbox.map((one) => one.id)) + 1;
+    const item: InboxItem = {
+      id,
+      sender,
+      note: "",
+      source: null,
+      name: null,
+      width: 640,
+      height: 480,
+      received: 1,
+      picture: `/api/inbox/${id}/picture`,
+      small: `/api/inbox/${id}/small`,
+      ...more,
+    };
+    this.inbox = [...this.inbox, item];
+    return item;
+  }
+
+  #entry(id: number): AlbumEntry | null {
+    const entry = this.album.find((one) => one.id === id);
+    const final = this.finals.find((one) => one.id === id);
+    if (entry === undefined || final === undefined) {
+      return null;
+    }
+    return {
+      ...structuredClone(final),
+      added: entry.added,
+      labels: entry.labels.map((label) => ({
+        id: label,
+        name: this.labels.find((one) => one.id === label)?.name ?? "",
+      })),
+      picture: `/api/finals/${id}/picture`,
+      small: `/api/finals/${id}/small`,
+    };
+  }
+
+  /** The routes of the album, its labels and the inbox. */
+  #keeping(
+    route: string,
+    pathname: string,
+    url: URL,
+    body: unknown,
+  ): Response | null {
+    const parts = pathname.split("/");
+    const id = Number(parts[3]);
+    const label = Number(parts[5]);
+    const counted = () =>
+      this.labels.map((one) => ({
+        ...one,
+        count: this.album.filter((entry) => entry.labels.includes(one.id))
+          .length,
+      }));
+    const fold = (name: string) =>
+      name
+        .trim()
+        .toLowerCase()
+        .replace(/[\s_]+/g, "_");
+    switch (route.replace(/\/labels\/\d+$/, "/labels/:label")) {
+      case "GET /api/labels":
+        return json({ labels: counted(), album: this.album.length });
+      case "POST /api/labels":
+      case "PUT /api/labels/:id": {
+        const given = body as { name: string; reading?: string };
+        const editing = route.startsWith("PUT") ? id : null;
+        if (given.name.trim() === "") {
+          return json({ error: "name: it is empty" }, 400);
+        }
+        if (
+          this.labels.some(
+            (one) => fold(one.name) === fold(given.name) && one.id !== editing,
+          )
+        ) {
+          return json(
+            { error: `name: another label is named ${given.name}` },
+            409,
+          );
+        }
+        if (editing !== null) {
+          const known = this.labels.find((one) => one.id === editing)!;
+          known.name = given.name;
+          known.reading = given.reading ?? null;
+          return json(structuredClone(known));
+        }
+        const made = this.labeled(given.name);
+        made.reading = given.reading ?? null;
+        return json(structuredClone(made), 201);
+      }
+      case "DELETE /api/labels/:id":
+        this.labels = this.labels.filter((one) => one.id !== id);
+        for (const entry of this.album) {
+          entry.labels = entry.labels.filter((one) => one !== id);
+        }
+        return new Response(null, { status: 204 });
+      case "GET /api/album": {
+        const wanted = (url.searchParams.get("labels") ?? "")
+          .split(",")
+          .filter((one) => one !== "")
+          .map(Number);
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        const limit = Number(url.searchParams.get("limit") ?? 50);
+        const all = [...this.album]
+          .sort((a, b) => b.added - a.added)
+          .filter((entry) => wanted.every((one) => entry.labels.includes(one)))
+          .map((entry) => this.#entry(entry.id))
+          .filter((entry): entry is AlbumEntry => entry !== null);
+        return json({
+          pictures: all.slice(offset, offset + limit),
+          total: all.length,
+          offset,
+          limit,
+        });
+      }
+      case "GET /api/album/:id": {
+        const entry = this.#entry(id);
+        return entry === null
+          ? json({ error: `picture ${id} is not in the album` }, 404)
+          : json(entry);
+      }
+      case "PUT /api/album/:id":
+        this.#inAlbum(id);
+        return json(this.#entry(id));
+      case "DELETE /api/album/:id":
+        this.album = this.album.filter((one) => one.id !== id);
+        return new Response(null, { status: 204 });
+      case "PUT /api/album/:id/labels/:label": {
+        if (!this.labels.some((one) => one.id === label)) {
+          return json({ error: `there is no label ${label}` }, 404);
+        }
+        const entry = this.#inAlbum(id);
+        if (!entry.labels.includes(label)) {
+          entry.labels.push(label);
+        }
+        return json(this.#entry(id));
+      }
+      case "DELETE /api/album/:id/labels/:label": {
+        const entry = this.album.find((one) => one.id === id);
+        if (entry !== undefined) {
+          entry.labels = entry.labels.filter((one) => one !== label);
+        }
+        return new Response(null, { status: 204 });
+      }
+      case "GET /api/inbox":
+        return json({
+          count: this.inbox.length,
+          items: structuredClone(this.inbox),
+        });
+      case "POST /api/inbox/:id/take": {
+        const item = this.inbox.find((one) => one.id === id);
+        if (item === undefined) {
+          return json({ error: `there is no picture ${id} in the inbox` }, 404);
+        }
+        const asked = body as { album?: boolean; labels?: number[] };
+        this.inbox = this.inbox.filter((one) => one.id !== id);
+        const final = this.shelved("import", {
+          name: item.name ?? item.sender,
+          width: item.width,
+          height: item.height,
+        });
+        if (asked.album === true || (asked.labels ?? []).length > 0) {
+          this.#inAlbum(final.id).labels.push(...(asked.labels ?? []));
+        }
+        this.bump();
+        return json(structuredClone(final), 201);
+      }
+      case "DELETE /api/inbox/:id":
+        this.inbox = this.inbox.filter((one) => one.id !== id);
+        this.bump();
         return new Response(null, { status: 204 });
       default:
         return null;
@@ -1387,6 +1597,15 @@ export class FakeDesk {
     if (persons !== null) {
       return persons;
     }
+    const keeping = this.#keeping(
+      route,
+      pathname,
+      new URL(url, "http://desk"),
+      body,
+    );
+    if (keeping !== null) {
+      return keeping;
+    }
     const templating = this.#templating(route, id, body);
     if (templating !== null) {
       return templating;
@@ -1599,10 +1818,20 @@ export class FakeDesk {
         const holders = this.characters
           .filter((one) => one.pictures.some((picture) => picture.id === id))
           .map((one) => one.name);
-        if (holders.length > 0) {
+        const kept = [
+          ...(this.album.some((one) => one.id === id)
+            ? ["in the album (take it out of the album)"]
+            : []),
+          ...(holders.length > 0
+            ? [
+                `a picture of the characters ${holders.join(", ")} (take it off them)`,
+              ]
+            : []),
+        ];
+        if (kept.length > 0) {
           return json(
             {
-              error: `picture ${id} is held by the characters ${holders.join(", ")}`,
+              error: `picture ${id} cannot be deleted while it is ${kept.join("; and while it is ")}`,
             },
             409,
           );
@@ -1640,6 +1869,7 @@ export class FakeDesk {
       comfyui_error: this.comfyuiError,
       held: this.holds.length > 0,
       holds: structuredClone(this.holds),
+      inbox: this.inbox.length,
     });
   }
 

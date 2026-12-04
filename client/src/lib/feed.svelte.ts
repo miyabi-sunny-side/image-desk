@@ -58,6 +58,8 @@ export class Feed {
   comfyuiError = $state<string | null>(null);
   /** Who holds the queue, why and until when: nothing new is drawn while anyone does. */
   holds = $state<Hold[]>([]);
+  /** How many pictures wait in the inbox. */
+  inbox = $state(0);
   /** Whether the desk did not answer the last time it was asked for changes. */
   offline = $state(false);
   /** Counts the times the lists were read, for what reads more of the desk on a change. */
@@ -88,6 +90,7 @@ export class Feed {
       await this.#read(controller.signal);
       this.comfyuiError = status.comfyui_error;
       this.holds = status.holds ?? [];
+      this.inbox = status.inbox ?? 0;
       this.state = "ready";
       void this.#follow(status.revision, controller.signal);
     } catch {
@@ -141,6 +144,7 @@ export class Feed {
         this.offline = false;
         this.comfyuiError = status.comfyui_error;
         this.holds = status.holds ?? [];
+        this.inbox = status.inbox ?? 0;
         if (status.revision !== revision) {
           revision = status.revision;
           await this.refresh();

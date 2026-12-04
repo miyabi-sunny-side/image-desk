@@ -13,6 +13,8 @@
   import { loadModels } from "./models.svelte";
   import { selection } from "./selection.svelte";
   import ActionMenu, { type Choice } from "./ActionMenu.svelte";
+  import { album } from "./album.svelte";
+  import { labeling } from "./labeling.svelte";
   import HoldNotice from "./HoldNotice.svelte";
   import { models } from "./models.svelte";
   import { toolFor, unusable, WORKS } from "./tools";
@@ -35,8 +37,8 @@
     }
   }
 
-  /** What else is done with the pictures chosen: a tool on each, or a template or a flow.
-   * Nothing is done with none chosen. */
+  /** What else is done with the pictures chosen: a tool on each, a template or a flow, or a
+   * character made of them or added to. Nothing is done with none chosen. */
   const others = $derived.by((): Choice[] => {
     const none = selection.ids.length === 0 ? "絵を選んでください" : null;
     const work = (does: ToolWork): Choice => ({
@@ -57,8 +59,38 @@
         run: () => applying.open([...selection.ids], "shelf"),
         why: none,
       },
+      {
+        label: "キャラクターにする",
+        mark: "data-create",
+        run: () => bundling.create(selection.ids, "shelf"),
+        why: none,
+        apart: true,
+      },
+      {
+        label: "キャラクターへ足す",
+        mark: "data-add",
+        run: () => bundling.add(selection.ids, "shelf"),
+        why: none,
+      },
     ];
   });
+
+  /** Puts the pictures chosen in the album; the choosing is over. */
+  async function toAlbum() {
+    const ids = [...selection.ids];
+    await album.add(ids);
+    if (album.failed === null) {
+      told = `${ids.length}枚をアルバムに入れました`;
+      selection.stop();
+      await tick();
+      document
+        .querySelector<HTMLElement>('.shelf-screen [data-cell][tabindex="0"]')
+        ?.focus();
+    }
+  }
+
+  /** What was done last with the pictures chosen, besides what tells of itself. */
+  let told = $state<string | null>(null);
 
   /** Has the tool that does `does` work on each picture chosen; once all are asked for, the
    * choosing is over. */
@@ -156,6 +188,12 @@
   {#each imports.failures as why (why)}
     <p class="error" role="alert">取り込めませんでした: {why}</p>
   {/each}
+  {#if told !== null}
+    <p class="told" role="status">{told}</p>
+  {/if}
+  {#if album.failed !== null}
+    <p class="error" role="alert">できませんでした: {album.failed}</p>
+  {/if}
   {#if applying.told?.from === "shelf"}
     <p
       class={applying.told.failed ? "error" : "told"}
@@ -202,7 +240,9 @@
             aria-pressed={selection.on ? at >= 0 : undefined}
             aria-label="{nameOf(final)} {final.id} {stateName(
               final.state,
-            )}{at >= 0 ? `（${at + 1}番目に選択）` : ''}"
+            )}{album.has(final.id) ? '（アルバム）' : ''}{at >= 0
+              ? `（${at + 1}番目に選択）`
+              : ''}"
             onclick={() => press(final.id, final.state === "done")}
             onfocus={() => (feed.currentFinal = final.id)}
           >
@@ -224,6 +264,11 @@
             {/if}
             {#if kindOf(final) !== "gacha"}
               <span class="mark" aria-hidden="true">{nameOf(final)}</span>
+            {/if}
+            {#if album.has(final.id)}
+              <span class="kept" aria-hidden="true"
+                ><Icon name="star-filled" /></span
+              >
             {/if}
             {#if at >= 0}
               <span class="order" aria-hidden="true">{at + 1}</span>
@@ -250,27 +295,26 @@
   {#if selection.on}
     <div class="chosen" role="group" aria-label="選んだ絵">
       <span class="count" role="status">{selection.ids.length}枚を選択</span>
+      <!-- the album and its labels at hand; the rest under 使う -->
       <button
         class="btn"
         type="button"
-        data-create
+        data-to-album
         disabled={selection.ids.length === 0}
-        onclick={() => bundling.create(selection.ids, "shelf")}
+        onclick={() => void toAlbum()}
       >
-        キャラクターにする
+        アルバムへ
       </button>
       <button
         class="btn"
         type="button"
-        data-add
+        data-label
         disabled={selection.ids.length === 0}
-        onclick={() => bundling.add(selection.ids, "shelf")}
+        onclick={() => labeling.open(selection.ids)}
       >
-        キャラクターへ足す
+        ラベル…
       </button>
-      {#if others.length > 0}
-        <ActionMenu label="使う" id="chosen-choices" choices={others} />
-      {/if}
+      <ActionMenu label="使う" id="chosen-choices" choices={others} />
       <button
         class="icon-btn"
         type="button"

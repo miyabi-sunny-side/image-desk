@@ -145,6 +145,8 @@ export interface QueueStatus {
   waiting: number;
   /** Why ComfyUI could not be reached, while it cannot. */
   comfyui_error: string | null;
+  /** How many pictures wait in the inbox. */
+  inbox?: number;
   /** Whether anyone holds the queue, and who, why and until when. */
   held?: boolean;
   holds?: Hold[];
@@ -1056,4 +1058,136 @@ export async function fetchRuns(limit = 20): Promise<Run[]> {
 /** Stops a run at the step it is at. */
 export function cancelRun(id: number): Promise<Run> {
   return send("POST", `/api/runs/${id}/cancel`);
+}
+
+/** A label of the album, with how many pictures bear it. */
+export interface Label {
+  id: number;
+  name: string;
+  reading: string | null;
+  count: number;
+  created: number;
+  updated: number;
+}
+
+/** A picture of the album: the finished picture, since when it is in, and its labels. */
+export type AlbumEntry = Final & {
+  added: number;
+  labels: { id: number; name: string }[];
+  picture: string;
+  small: string;
+};
+
+/** The labels, and how many pictures the album holds. */
+export async function fetchLabels(): Promise<{
+  labels: Label[];
+  album: number;
+}> {
+  return requestJson("/api/labels");
+}
+
+/** Names a label: 409 when another label has the name. */
+export function createLabel(name: string, reading?: string): Promise<Label> {
+  return send("POST", "/api/labels", {
+    name,
+    ...(reading === undefined ? {} : { reading }),
+  });
+}
+
+export function renameLabel(
+  id: number,
+  name: string,
+  reading?: string,
+): Promise<Label> {
+  return send("PUT", `/api/labels/${id}`, {
+    name,
+    ...(reading === undefined ? {} : { reading }),
+  });
+}
+
+export async function deleteLabel(id: number): Promise<void> {
+  await send("DELETE", `/api/labels/${id}`);
+}
+
+/** A page of the album: of every label of `labels`, of one `kind` when told. */
+export function fetchAlbum(
+  labels: readonly number[],
+  offset: number,
+  limit: number,
+  kind?: FinalKind | null,
+): Promise<{
+  pictures: AlbumEntry[];
+  total: number;
+  offset: number;
+  limit: number;
+}> {
+  const query = new URLSearchParams({
+    offset: String(offset),
+    limit: String(limit),
+  });
+  if (labels.length > 0) {
+    query.set("labels", labels.join(","));
+  }
+  if (kind !== undefined && kind !== null) {
+    query.set("kind", kind);
+  }
+  return requestJson(`/api/album?${query.toString()}`);
+}
+
+/** One picture of the album; 404 when it is not in it. */
+export function fetchAlbumEntry(id: number): Promise<AlbumEntry> {
+  return requestJson(`/api/album/${id}`);
+}
+
+/** Puts a finished picture in the album. */
+export function putInAlbum(id: number): Promise<AlbumEntry> {
+  return send("PUT", `/api/album/${id}`);
+}
+
+/** Takes a picture out of the album, with its labels. */
+export async function takeOutOfAlbum(id: number): Promise<void> {
+  await send("DELETE", `/api/album/${id}`);
+}
+
+/** Puts label `label` on picture `id`, and the picture in the album. */
+export function putLabel(id: number, label: number): Promise<AlbumEntry> {
+  return send("PUT", `/api/album/${id}/labels/${label}`);
+}
+
+/** Takes label `label` off picture `id`. */
+export async function takeLabel(id: number, label: number): Promise<void> {
+  await send("DELETE", `/api/album/${id}/labels/${label}`);
+}
+
+/** A picture another tool handed in: who sent it, what they ask, where it came from. */
+export interface InboxItem {
+  id: number;
+  sender: string;
+  note: string;
+  source: string | null;
+  name: string | null;
+  width: number;
+  height: number;
+  received: number;
+  picture: string;
+  small: string;
+}
+
+export async function fetchInbox(): Promise<InboxItem[]> {
+  return (
+    await requestJson<{ count: number; items: InboxItem[] }>("/api/inbox")
+  ).items;
+}
+
+/** Takes a picture of the inbox onto the shelf, into the album too when asked. */
+export function takeFromInbox(
+  id: number,
+  into: { album?: boolean; labels?: number[] },
+): Promise<Final> {
+  return send("POST", `/api/inbox/${id}/take`, into);
+}
+
+/** Throws a picture of the inbox away. */
+export async function throwAway(id: number): Promise<void> {
+  await send("DELETE", `/api/inbox/${id}`);
 }

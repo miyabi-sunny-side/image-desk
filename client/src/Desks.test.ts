@@ -122,6 +122,7 @@ describe("the desks and their words", () => {
       "2倍化",
       "背景を切り抜く",
       "型・流れを当てる…",
+      "ラベル…",
       "キャラクターへ足す",
     ]);
     const on = () => document.activeElement?.textContent?.trim();

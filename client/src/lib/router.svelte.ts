@@ -5,8 +5,10 @@ export type Screen =
   | "gacha"
   | "edit"
   | "shelf"
+  | "album"
   | "characters"
   | "templates"
+  | "inbox"
   | "settings"
   | "sets"
   | "loras";
@@ -15,8 +17,10 @@ export const PATHS: Record<Screen, string> = {
   gacha: "/",
   edit: "/edit",
   shelf: "/shelf",
+  album: "/album",
   characters: "/characters",
   templates: "/templates",
+  inbox: "/inbox",
   settings: "/settings",
   sets: "/sets",
   loras: "/loras",
@@ -27,8 +31,10 @@ export const TITLES: Record<Screen, string> = {
   gacha: "ガチャ",
   edit: "加工",
   shelf: "棚",
+  album: "アルバム",
   characters: "キャラクター",
   templates: "型と流れ",
+  inbox: "受信箱",
   settings: "設定",
   sets: "プロンプトセット",
   loras: "LoRA",

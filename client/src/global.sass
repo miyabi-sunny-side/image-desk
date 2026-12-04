@@ -66,6 +66,24 @@
 
 // behind a picture: where it is transparent, a check of two quiet tones tells so (DESIGN.md,
 // 棚). An opaque picture covers it whole.
+// a picture of the shelf in the album: a small star in the accent at its cell's corner
+.cell .kept
+  position: absolute
+  top: 4px
+  right: 4px
+  display: inline-flex
+  align-items: center
+  justify-content: center
+  width: 20px
+  height: 20px
+  border-radius: var(--radius-sm)
+  background: var(--c-surface-raised)
+  color: var(--c-accent)
+
+  .icon
+    width: 14px
+    height: 14px
+
 .checker
   background: repeating-conic-gradient(var(--c-wash-base) 0 25%, var(--c-border) 0 50%) 0 0 / 16px 16px
 

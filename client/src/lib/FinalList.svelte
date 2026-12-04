@@ -1,5 +1,6 @@
 <script lang="ts">
   import { finalSmall, type Final, type FinalKind } from "./api";
+  import { album } from "./album.svelte";
   import { feed } from "./feed.svelte";
   import { imports } from "./imports.svelte";
   import { go } from "./router.svelte";
@@ -104,7 +105,11 @@
             data-kind={kindOf(final)}
             aria-label="{nameOf(final)} {kindOf(final) === 'import'
               ? (final.name ?? '')
-              : `seed ${final.seed}`} {stateName(final.state)}"
+              : `seed ${final.seed}`} {stateName(final.state)}{album.has(
+              final.id,
+            )
+              ? '（アルバム）'
+              : ''}"
             onclick={() => onopen(final.id)}
             onfocus={(event) => focused(final.id, event.currentTarget)}
           >
@@ -132,6 +137,11 @@
             {/if}
             {#if kindOf(final) !== "gacha"}
               <span class="mark" aria-hidden="true">{nameOf(final)}</span>
+            {/if}
+            {#if album.has(final.id)}
+              <span class="kept" aria-hidden="true"
+                ><Icon name="star-filled" /></span
+              >
             {/if}
           </button>
         </li>

@@ -1,9 +1,11 @@
 <script lang="ts">
   // The pictures of the shelf to take some of, for an edit or a character: each drawn one
-  // chosen goes after those `chosen`, its number shown.
+  // chosen goes after those `chosen`, its number shown. Those of the album may be shown
+  // instead, narrowed by their labels.
   import { tick } from "svelte";
 
-  import { finalSmall } from "./api";
+  import { fetchAlbum, finalSmall, type AlbumEntry, type Final } from "./api";
+  import { album } from "./album.svelte";
   import { feed } from "./feed.svelte";
   import { moved } from "./grid";
   import { action } from "./keys";
@@ -27,7 +29,45 @@
     onclose: () => void;
   } = $props();
 
-  const drawn = $derived(feed.finals.filter((final) => final.state === "done"));
+  /** Where the pictures are taken from: all the shelf, or the album. */
+  let from = $state<"shelf" | "album">("shelf");
+  let labels = $state<number[]>([]);
+  let kept = $state<AlbumEntry[]>([]);
+  let keptTotal = $state(0);
+  const PAGE = 60;
+
+  async function readAlbum(offset = 0) {
+    reading = true;
+    try {
+      const page = await fetchAlbum(labels, offset, PAGE);
+      kept = offset === 0 ? page.pictures : [...kept, ...page.pictures];
+      keptTotal = page.total;
+    } catch {
+      // the shelf stays to choose from
+    } finally {
+      reading = false;
+    }
+  }
+
+  $effect(() => {
+    void labels;
+    if (from === "album") {
+      at = 0;
+      void readAlbum();
+    }
+  });
+
+  function toggleLabel(id: number) {
+    labels = labels.includes(id)
+      ? labels.filter((one) => one !== id)
+      : [...labels, id];
+  }
+
+  const drawn = $derived<Final[]>(
+    from === "album"
+      ? kept
+      : feed.finals.filter((final) => final.state === "done"),
+  );
   let reading = $state(false);
   /** The picture the keys are on: the one stop of the keys in the grid. */
   let at = $state(0);
@@ -70,8 +110,42 @@
     {#if note !== null}
       <p class="note" role="status">{note}</p>
     {/if}
+    <div class="from" role="group" aria-label="選ぶ所">
+      <button
+        class="chip"
+        type="button"
+        aria-pressed={from === "shelf"}
+        onclick={() => (from = "shelf")}>棚</button
+      >
+      <button
+        class="chip"
+        type="button"
+        aria-pressed={from === "album"}
+        onclick={() => (from = "album")}
+        >アルバム{album.count > 0 ? ` ${album.count}` : ""}</button
+      >
+    </div>
+    {#if from === "album" && album.labels.length > 0}
+      <div class="from" role="group" aria-label="ラベルで絞る">
+        {#each album.labels as label (label.id)}
+          <button
+            class="chip"
+            type="button"
+            aria-pressed={labels.includes(label.id)}
+            onclick={() => toggleLabel(label.id)}
+            >{label.name}<span class="count">{label.count}</span></button
+          >
+        {/each}
+      </div>
+    {/if}
     {#if drawn.length === 0}
-      <p class="muted">棚に描き終えた絵がありません</p>
+      <p class="muted">
+        {from === "album"
+          ? labels.length > 0
+            ? "当てはまる絵はアルバムにありません"
+            : "アルバムはまだ空です"
+          : "棚に描き終えた絵がありません"}
+      </p>
     {:else}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <ul class="grid" bind:this={grid} {onkeydown}>
@@ -111,13 +185,14 @@
       </ul>
     {/if}
     <div class="actions">
-      {#if feed.moreFinals}
+      {#if from === "shelf" ? feed.moreFinals : kept.length < keptTotal}
         <button
           class="btn"
           type="button"
           aria-busy={reading}
           disabled={reading}
-          onclick={() => void more()}
+          onclick={() =>
+            void (from === "shelf" ? more() : readAlbum(kept.length))}
         >
           {#if reading}<span class="spinner" aria-hidden="true"
             ></span>{/if}もっと見る
@@ -152,7 +227,7 @@
     padding: 0
     list-style: none
 
-  button
+  .grid button
     position: relative
     display: block
     width: 100%
@@ -188,6 +263,35 @@
   .kind
     right: 4px
     bottom: 4px
+
+  // where the pictures are taken from, and the labels the album's are narrowed by
+  .from
+    display: flex
+    flex-wrap: wrap
+    gap: var(--sp-1)
+
+  .chip
+    display: inline-flex
+    align-items: center
+    gap: var(--sp-1)
+    width: auto
+    min-height: 32px
+    padding: 0 var(--sp-2)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface-raised)
+    color: var(--c-on-surface)
+    font: inherit
+    font-size: var(--fs-sm)
+    cursor: pointer
+
+    &[aria-pressed="true"]
+      border-color: var(--c-accent)
+      background: var(--c-accent-subtle)
+
+  .count
+    color: var(--c-muted)
+    font-variant-numeric: tabular-nums
 
   .actions
     display: flex

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Character } from "./api";
-import { appended, heldBy, holders } from "./characters";
+import { appended } from "./characters";
 
 const character = (
   id: number,
@@ -54,21 +54,5 @@ describe("the pictures of a character", () => {
       { id: 4, role: "" },
       { id: 5, role: "" },
     ]);
-  });
-
-  it("tell which characters hold a picture of the shelf", () => {
-    const all = [
-      character(1, "Sample One", [4, 5]),
-      character(2, "Robot", [6]),
-      character(3, "Cat", [5]),
-    ];
-    expect(holders(all, 5)).toEqual(["Sample One", "Cat"]);
-    expect(holders(all, 9)).toEqual([]);
-  });
-
-  it("tell why a picture they hold is not deleted", () => {
-    expect(heldBy(["Sample One", "Cat"])).toBe(
-      "キャラクター「Sample One」「Cat」が使っているので消せません。キャラクターから外すと消せます",
-    );
   });
 });

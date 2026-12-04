@@ -1,6 +1,4 @@
-// What a character holds of the shelf, told in one place: the pictures added to it, and who
-// holds a picture the shelf is asked to let go of.
-import type { Character } from "./api";
+// What a character holds of the shelf, told in one place: the pictures added to it.
 
 /** A picture as a character is given it: of the shelf, with its role. */
 export interface Picked {
@@ -26,22 +24,4 @@ export function appended(
     }
   }
   return { pictures: all, added, already };
-}
-
-/** The names of the characters of `characters` that hold picture `id`. */
-export function holders(
-  characters: readonly Character[],
-  id: number,
-): string[] {
-  return characters
-    .filter((character) =>
-      character.pictures.some((picture) => picture.id === id),
-    )
-    .map((character) => character.name);
-}
-
-/** Why a picture `names` hold is not deleted, and how it can be. */
-export function heldBy(names: readonly string[]): string {
-  const named = names.map((name) => `「${name}」`).join("");
-  return `キャラクター${named}が使っているので消せません。キャラクターから外すと消せます`;
 }

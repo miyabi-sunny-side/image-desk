@@ -703,7 +703,7 @@ work whose files ComfyUI has.
 | Does | Built-in tool (`kind`) | Nodes | Files |
 | --- | --- | --- | --- |
 | `upscale` | Kandinsky ImageSR 2.0 (`kandinsky-imagesr`) | `KandinskySRModelLoader`, `KandinskySRUpscale` of [ComfyUI-KSR-Unofficial](https://github.com/the-aSak/ComfyUI-KSR-Unofficial) (commit `d4d6038c91edf41ce6785ab36b848fe557d4c55e`) | `diffusion_models/kandinsky_imagesr_2.0.safetensors` (10.3 GB, [Kandinsky Lab's model](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0) as one file, MIT), the FLUX.1 VAE `vae/ae.safetensors` (335 MB, Apache-2.0) |
-| `cutout` | BEN3 (`ben3`) | `BEN3RemoveBackground` of image-desk's own node ([`crates/launcher/nodes/image-desk-ben3`](crates/launcher/nodes/image-desk-ben3)) | `ben3/ben3.pth` (465 MB, [PramaLLC/BEN3](https://huggingface.co/PramaLLC/BEN3), MIT) |
+| `cutout` | BEN3 (`ben3`) | `BEN3RemoveBackground` of image-desk's own node ([`crates/launcher/nodes/image-desk-ben3`](crates/launcher/nodes/image-desk-ben3)) | `ben3/ben3.pth` (465 MB, [PramaLLC/BEN3](https://huggingface.co/PramaLLC/BEN3): the MIT License, "subject to applicable third-party licensing terms", as its model card releases it; the file holds the whole state of its DINOv3 ViT-B/16 encoder) |
 
 An upscale is run as its makers' reference runs it: twice, at creativity 4 of 8, its tiles
 overlapping by a quarter, one tile at a time, its weights as they are (bf16). It is refused when
@@ -723,7 +723,8 @@ file of `models/ben3/`), `background` (`transparent`, `white`, `black` or `green
 and `precision` (`fp16` or `fp32`), and answers the picture and its mask. Its node is
 image-desk's own, in [`crates/launcher/nodes/image-desk-ben3`](crates/launcher/nodes/image-desk-ben3):
 BEN3's network (a DINOv3 ViT-B/16 encoder of transformers and its DPT head, following
-[BEN3's code](https://github.com/PramaLLC/BEN3), MIT) run in ComfyUI's own memory management.
+[BEN3's code](https://github.com/PramaLLC/BEN3), released under the MIT License "subject to
+applicable third-party licensing terms") run in ComfyUI's own memory management.
 The [launcher](#launcher) installs it with the nodes of the upscale. Into a ComfyUI of your own,
 copy the folder into `ComfyUI/custom_nodes/` and install what its `requirements.txt` lists
 (transformers 4.56 or later and OpenCV) with ComfyUI's Python, then start ComfyUI again:
@@ -1333,5 +1334,8 @@ programs join it under `crates/`.
 
 ## License
 
-[MIT](LICENSE). The ComfyUI node of the cutout follows BEN3's architecture, under its MIT
-License: both notices are in [its folder](crates/launcher/nodes/image-desk-ben3/LICENSE).
+[MIT](LICENSE). The ComfyUI node of the cutout follows BEN3's architecture, which its model card
+releases under the MIT License, "subject to applicable third-party licensing terms": both
+notices are in [its folder](crates/launcher/nodes/image-desk-ben3/LICENSE). The model file it
+loads (`ben3.pth`, fetched from BEN3's page under its terms) holds the whole state of BEN3's
+DINOv3 encoder.

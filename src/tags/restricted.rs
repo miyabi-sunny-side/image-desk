@@ -3,11 +3,17 @@
 //! list and tree of the desk reads it through.
 //!
 //! A tag is restricted when a restricted group of Danbooru's tag groups (named in `tags.yaml`)
-//! holds it, and is then hidden. Danbooru's other groups place a tag outside them. A tag no
-//! group holds is shown when its type says what it is (the name of a work, a character or an
-//! artist, a tag about the picture file, or the user's own), and a general one when the slot of
-//! the taxonomy it is in holds few restricted tags: among the general tags of its slot that a
-//! group holds, fewer than the share `tags.yaml` sets (`restricted_share`) are restricted.
+//! holds it, and is then hidden. Danbooru's other groups place a tag outside them, but for the
+//! word lists, which list tags by the words they are (verbs, names of more than one thing) and
+//! so tell nothing of what a tag shows. A tag is shown when its type says what it is (the name
+//! of a work, a character or an artist, a tag about the picture file, or the user's own). A
+//! general one is judged by the share of restricted tags among the general tags of its slot in
+//! the taxonomy that a group holds:
+//!
+//! - a strict slot, at `strict_share` or above, shows only those a group cleared for the slot
+//!   holds;
+//! - another slot shows those a group places, and, below `restricted_share`, those no group
+//!   holds as well.
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -26,22 +32,59 @@ pub enum Kind {
     Custom,
 }
 
+/// What the groups tell of a tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// A restricted group holds it, whatever else does.
+    Restricted,
+    /// Another group places it.
+    Placed,
+    /// No group places it.
+    Unplaced,
+}
+
+/// How a slot judges its general tags: see [`judged`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Slot {
+    /// It shows those no group places as well: see [`clear`].
+    Clear,
+    /// It shows those a group places.
+    #[default]
+    Mixed,
+    /// It shows only those a group cleared for it holds: see [`strict`].
+    Strict,
+}
+
 /// What the sources tell of a tag that decides whether it is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Facts {
-    /// A restricted group holds it.
-    pub restricted: bool,
-    /// Another group holds it.
-    pub grouped: bool,
+    pub held: Held,
     pub kind: Kind,
-    /// Its slot shows the general tags no group holds: see [`clear`].
-    pub clear: bool,
+    /// A group cleared for its slot holds it.
+    pub cleared: bool,
+    pub slot: Slot,
 }
 
 /// Whether the tag of `facts` is kept out of sight while the restricted categories are off.
 #[must_use]
 pub fn hidden(facts: Facts) -> bool {
-    facts.restricted || (!facts.grouped && facts.kind == Kind::General && !facts.clear)
+    match (facts.held, facts.kind, facts.slot) {
+        (Held::Restricted, ..) | (Held::Unplaced, Kind::General, Slot::Mixed | Slot::Strict) => {
+            true
+        }
+        (Held::Placed, Kind::General, Slot::Strict) => !facts.cleared,
+        _ => false,
+    }
+}
+
+/// The shares of restricted tags that tell how a slot is judged, which `tags.yaml` sets.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limits {
+    /// Below it, a slot shows the general tags no group holds (`restricted_share`).
+    pub clear: f64,
+    /// At it or above, a slot shows only the general tags a group cleared for it holds
+    /// (`strict_share`).
+    pub strict: f64,
 }
 
 /// How few general tags a group holds of a slot tell too little of it: below this, one tag
@@ -61,12 +104,12 @@ pub struct Share {
 pub fn shares<'a>(tags: impl IntoIterator<Item = (&'a str, Facts)>) -> HashMap<String, Share> {
     let mut shares: HashMap<String, Share> = HashMap::new();
     for (slot, facts) in tags {
-        if facts.kind != Kind::General || !(facts.restricted || facts.grouped) {
+        if facts.kind != Kind::General || facts.held == Held::Unplaced {
             continue;
         }
         let share = shares.entry(slot.to_owned()).or_default();
         share.grouped += 1;
-        share.restricted += u32::from(facts.restricted);
+        share.restricted += u32::from(facts.held == Held::Restricted);
     }
     shares
 }
@@ -88,6 +131,37 @@ pub fn clear<S: std::hash::BuildHasher>(
     })
 }
 
+/// Whether the general tags of `slot` are shown only when a group cleared for the slot holds
+/// them: `limit` or more of the general tags of the slot that a group holds are restricted.
+/// However few they are, as a slot that holds few tags leans to hiding them.
+#[must_use]
+pub fn strict<S: std::hash::BuildHasher>(
+    slot: &str,
+    shares: &HashMap<String, Share, S>,
+    limit: f64,
+) -> bool {
+    shares.get(slot).is_some_and(|share| {
+        share.grouped > 0 && f64::from(share.restricted) >= limit * f64::from(share.grouped)
+    })
+}
+
+/// How `slot` judges its general tags by `shares` and the `limits`: a slot both strict and clear
+/// (by limits the wrong way round) is strict.
+#[must_use]
+pub fn judged<S: std::hash::BuildHasher>(
+    slot: &str,
+    shares: &HashMap<String, Share, S>,
+    limits: Limits,
+) -> Slot {
+    if strict(slot, shares, limits.strict) {
+        Slot::Strict
+    } else if clear(slot, shares, limits.clear) {
+        Slot::Clear
+    } else {
+        Slot::Mixed
+    }
+}
+
 /// The views of the attached dictionary (`dict`) that all reads go through: `dict_tags` and
 /// `dict_terms`, without the hidden tags unless the restricted categories are `on`.
 #[must_use]
@@ -107,17 +181,31 @@ mod tests {
     use rusqlite::Connection;
 
     fn facts(restricted: bool, grouped: bool, kind: Kind) -> Facts {
+        let held = match (restricted, grouped) {
+            (true, _) => Held::Restricted,
+            (false, true) => Held::Placed,
+            (false, false) => Held::Unplaced,
+        };
         Facts {
-            restricted,
-            grouped,
+            held,
             kind,
-            clear: false,
+            cleared: false,
+            slot: Slot::Mixed,
+        }
+    }
+
+    /// `facts` of a strict slot, `cleared` or not.
+    fn strict_slot(facts: Facts, cleared: bool) -> Facts {
+        Facts {
+            slot: Slot::Strict,
+            cleared,
+            ..facts
         }
     }
 
     fn clear_slot(facts: Facts) -> Facts {
         Facts {
-            clear: true,
+            slot: Slot::Clear,
             ..facts
         }
     }
@@ -141,6 +229,32 @@ mod tests {
                     "{kind:?}, grouped: {grouped}, of a clear slot"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_strict_slot_shows_the_general_tags_of_the_groups_cleared_for_it_alone() {
+        assert!(
+            hidden(strict_slot(facts(false, true, Kind::General), false)),
+            "another group places it"
+        );
+        assert!(!hidden(strict_slot(
+            facts(false, true, Kind::General),
+            true
+        )));
+        assert!(
+            hidden(strict_slot(facts(false, false, Kind::General), true)),
+            "a word list cleared for the slot holds it, and no group places it"
+        );
+        assert!(
+            hidden(strict_slot(facts(true, true, Kind::General), true)),
+            "a restricted group holds it as well"
+        );
+        for kind in [Kind::Character, Kind::Copyright, Kind::Artist, Kind::Meta] {
+            assert!(
+                !hidden(strict_slot(facts(false, false, kind), false)),
+                "{kind:?} is told by its type"
+            );
         }
     }
 
@@ -219,6 +333,43 @@ mod tests {
             !clear("pose:gesture", &shares, 0.15),
             "15% is not below 15%"
         );
+    }
+
+    #[test]
+    fn a_slot_is_strict_at_the_share_set_or_above() {
+        let mut tags = slot("pose:posture", 7, 13);
+        tags.extend(slot("pose:gesture", 6, 14));
+        tags.extend(slot("pose:camera", 1, 1));
+        tags.extend(slot("scenery:setting", 0, 40));
+        let shares = shares_of(&tags);
+        assert!(strict("pose:posture", &shares, 0.35), "35% is 35%");
+        assert!(!strict("pose:gesture", &shares, 0.35), "30%");
+        assert!(strict("pose:camera", &shares, 0.35), "however few");
+        assert!(!strict("scenery:setting", &shares, 0.35));
+        assert!(
+            !strict("scenery:props", &shares, 0.35),
+            "a slot no group places"
+        );
+    }
+
+    #[test]
+    fn a_slot_is_judged_strict_before_clear() {
+        let mut tags = slot("pose:posture", 7, 13);
+        tags.extend(slot("pose:gesture", 2, 18));
+        tags.extend(slot("scenery:setting", 0, 40));
+        let shares = shares_of(&tags);
+        let limits = Limits {
+            clear: 0.05,
+            strict: 0.35,
+        };
+        assert_eq!(judged("pose:posture", &shares, limits), Slot::Strict);
+        assert_eq!(judged("pose:gesture", &shares, limits), Slot::Mixed);
+        assert_eq!(judged("scenery:setting", &shares, limits), Slot::Clear);
+        let backwards = Limits {
+            clear: 0.5,
+            strict: 0.3,
+        };
+        assert_eq!(judged("pose:posture", &shares, backwards), Slot::Strict);
     }
 
     #[test]

@@ -127,15 +127,11 @@ pub fn build(
         sources::taxonomy(open("taxonomy")?).map_err(|error| format!("taxonomy: {error}"))?;
     let translated = sources::translations(open("translations")?)
         .map_err(|error| format!("translations: {error}"))?;
-    let grouped = sources::groups(open("groups")?, &pins.restricted)
+    let grouped = sources::groups(open("groups")?, &pins.named())
         .map_err(|error| format!("groups: {error}"))?;
-    let entries = sources::merge(
-        listed,
-        &translated,
-        &grouped,
-        pins.restricted_share,
-        |name| reader.read(name),
-    );
+    let entries = sources::merge(listed, &translated, &grouped, pins.limits(), |name| {
+        reader.read(name)
+    });
     drop((translated, grouped, reader));
     tell(Stage::Writing, None, 0, 0);
     dictionary::write(part, &entries, &pins.version(), stop, |done, total| {

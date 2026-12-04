@@ -2,7 +2,10 @@
 //! SHA-256 and size, and which groups of tags are restricted.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
+
+use super::restricted::Limits;
+use super::sources::Named;
 
 /// The pins built into the server.
 pub const BUILT_IN: &str = include_str!("../../tags.yaml");
@@ -21,6 +24,16 @@ pub struct Pins {
     /// A general tag no group holds is hidden when this share or more of the general tags of
     /// its slot that a group holds are restricted.
     pub restricted_share: f64,
+    /// A slot where this share or more of the general tags a group holds are restricted shows
+    /// only the general tags of the groups `cleared` for it.
+    pub strict_share: f64,
+    /// By slot, the groups whose general tags a strict slot shows.
+    #[serde(default)]
+    pub cleared: BTreeMap<String, Vec<String>>,
+    /// The groups that list tags by the words they are rather than by what they show: they
+    /// place no tag.
+    #[serde(default)]
+    pub word_lists: Vec<String>,
     /// The order of the categories of the taxonomy.
     #[serde(default)]
     pub categories: Vec<String>,
@@ -62,9 +75,28 @@ impl Sources {
 }
 
 impl Pins {
+    /// The groups these pins name.
+    #[must_use]
+    pub fn named(&self) -> Named {
+        Named {
+            restricted: self.restricted.clone(),
+            word_lists: self.word_lists.clone(),
+            cleared: self.cleared.clone(),
+        }
+    }
+
+    /// The shares that tell how a slot is judged.
+    #[must_use]
+    pub fn limits(&self) -> Limits {
+        Limits {
+            clear: self.restricted_share,
+            strict: self.strict_share,
+        }
+    }
+
     /// The version of the dictionary these pins make: it changes with a file pinned, with the
-    /// restricted groups and the rule of the tags no group holds, and with the form of the
-    /// dictionary, and not with the comments.
+    /// groups named and the shares that judge the slots, and with the form of the dictionary,
+    /// and not with the comments.
     #[must_use]
     pub fn version(&self) -> String {
         let mut whole = Sha256::new();
@@ -78,6 +110,17 @@ impl Pins {
         // the rule of the tags no group holds
         whole.update(self.restricted_share.to_le_bytes());
         whole.update(super::restricted::FEWEST.to_le_bytes());
+        // the rule of the strict slots, and the groups that place no tag
+        whole.update(self.strict_share.to_le_bytes());
+        for (slot, groups) in &self.cleared {
+            whole.update(format!("\x01{slot}"));
+            for group in groups {
+                whole.update(format!("\0{group}"));
+            }
+        }
+        for list in &self.word_lists {
+            whole.update(format!("\x02{list}"));
+        }
         let digest = whole.finalize();
         crate::fetch::hex(&digest[..8])
     }
@@ -112,14 +155,27 @@ pub fn parse(text: &str) -> Result<Pins, String> {
             return Err(format!("sources.{name}.size: a file pinned is not empty"));
         }
     }
-    if pins.restricted.iter().any(|group| group.trim().is_empty()) {
+    let empty = |groups: &[String]| groups.iter().any(|group| group.trim().is_empty());
+    if empty(&pins.restricted) {
         return Err("restricted: a group is empty".to_owned());
     }
-    if !(0.0..=1.0).contains(&pins.restricted_share) {
-        return Err(format!(
-            "restricted_share: {} is not a share from 0 to 1",
-            pins.restricted_share
-        ));
+    if empty(&pins.word_lists) {
+        return Err("word_lists: a group is empty".to_owned());
+    }
+    if let Some((slot, _)) = pins
+        .cleared
+        .iter()
+        .find(|(slot, groups)| slot.trim().is_empty() || empty(groups))
+    {
+        return Err(format!("cleared: {slot:?} names an empty slot or group"));
+    }
+    for (name, share) in [
+        ("restricted_share", pins.restricted_share),
+        ("strict_share", pins.strict_share),
+    ] {
+        if !(0.0..=1.0).contains(&share) {
+            return Err(format!("{name}: {share} is not a share from 0 to 1"));
+        }
     }
     Ok(pins)
 }
@@ -149,7 +205,7 @@ mod tests {
             )
         };
         format!(
-            "sources:\n{}{}{}{}restricted: {restricted}\nrestricted_share: 0.05\n",
+            "sources:\n{}{}{}{}restricted: {restricted}\nrestricted_share: 0.05\nstrict_share: 0.35\n",
             source("taxonomy"),
             source("translations"),
             source("groups"),
@@ -165,6 +221,12 @@ mod tests {
             assert!(pin.size > 0, "{name}");
         }
         assert!(!pins.restricted.is_empty());
+        assert!(pins.strict_share > pins.restricted_share);
+        assert!(
+            pins.cleared.contains_key("appearance:anatomy"),
+            "the body shows the groups cleared for it"
+        );
+        assert!(pins.named().restricted.len() == pins.restricted.len());
         assert_eq!(
             pins.categories.first().map(String::as_str),
             Some("appearance")
@@ -173,11 +235,29 @@ mod tests {
 
     #[test]
     fn made_up_pins_are_read() {
-        let pins = parse(&pins("[tag_group:one, tag_group:two > Part]")).unwrap();
-        assert_eq!(pins.sources.groups.url, "https://example.com/groups");
-        assert_eq!(pins.sources.readings.home, None);
-        assert_eq!(pins.restricted, ["tag_group:one", "tag_group:two > Part"]);
-        assert!(pins.categories.is_empty());
+        let read = parse(&pins("[tag_group:one, tag_group:two > Part]")).unwrap();
+        assert_eq!(read.sources.groups.url, "https://example.com/groups");
+        assert_eq!(read.sources.readings.home, None);
+        assert_eq!(read.restricted, ["tag_group:one", "tag_group:two > Part"]);
+        assert!(read.categories.is_empty());
+        assert!(read.cleared.is_empty() && read.word_lists.is_empty());
+        assert_eq!(
+            read.limits(),
+            Limits {
+                clear: 0.05,
+                strict: 0.35
+            }
+        );
+        let more = format!(
+            "{}cleared:\n  pose:posture: [tag_group:three, tag_group:four > Calm]\nword_lists: [list_of_words]\n",
+            pins("[tag_group:one]")
+        );
+        let named = parse(&more).unwrap().named();
+        assert_eq!(
+            named.cleared["pose:posture"],
+            ["tag_group:three", "tag_group:four > Calm"]
+        );
+        assert_eq!(named.word_lists, ["list_of_words"]);
     }
 
     #[test]
@@ -196,6 +276,25 @@ mod tests {
         )
         .unwrap();
         assert_ne!(one.version(), other_share.version());
+        let mut seen = vec![one.version(), other_share.version()];
+        for more in [
+            "",
+            "cleared:\n  pose:posture: [tag_group:three]\n",
+            "cleared:\n  pose:gesture: [tag_group:three]\n",
+            "word_lists: [tag_group:three]\n",
+        ] {
+            let text = format!("{}{more}", pins("[tag_group:one]")).replace(
+                "strict_share: 0.35",
+                if more.is_empty() {
+                    "strict_share: 0.4"
+                } else {
+                    "strict_share: 0.35"
+                },
+            );
+            let version = parse(&text).unwrap().version();
+            assert!(!seen.contains(&version), "{more:?}");
+            seen.push(version);
+        }
     }
 
     #[test]
@@ -222,18 +321,35 @@ mod tests {
 
     #[test]
     fn a_share_of_restricted_tags_is_from_none_to_all() {
-        let pinned =
-            |share: &str| parse(&pins("[tag_group:one]").replace("restricted_share: 0.05", share));
-        assert!(pinned("restricted_share: 0").is_ok());
-        assert!(pinned("restricted_share: 1").is_ok());
-        for wrong in [
-            "restricted_share: -0.1",
-            "restricted_share: 1.5",
-            "restricted_share: .nan",
-            "",
+        for name in ["restricted_share", "strict_share"] {
+            let set = pins("[tag_group:one]");
+            let line = set
+                .lines()
+                .find(|line| line.starts_with(name))
+                .unwrap()
+                .to_owned();
+            let pinned = |share: &str| parse(&set.replace(&line, share));
+            assert!(pinned(&format!("{name}: 0")).is_ok());
+            assert!(pinned(&format!("{name}: 1")).is_ok());
+            for wrong in ["-0.1", "1.5", ".nan"] {
+                let wrong = format!("{name}: {wrong}");
+                let error = pinned(&wrong).expect_err(&wrong);
+                assert!(error.contains(name), "{wrong:?}: {error}");
+            }
+            let error = pinned("").expect_err(name);
+            assert!(error.contains(name), "missing: {error}");
+        }
+    }
+
+    #[test]
+    fn an_empty_group_or_slot_is_refused_by_its_list() {
+        for (more, told) in [
+            ("word_lists: [\"\"]\n", "word_lists"),
+            ("cleared:\n  pose:posture: [\" \"]\n", "cleared"),
+            ("cleared:\n  \"\": [tag_group:three]\n", "cleared"),
         ] {
-            let error = pinned(wrong).expect_err(wrong);
-            assert!(error.contains("restricted_share"), "{wrong:?}: {error}");
+            let error = parse(&format!("{}{more}", pins("[tag_group:one]"))).expect_err(more);
+            assert!(error.contains(told), "{more:?}: {error}");
         }
     }
 

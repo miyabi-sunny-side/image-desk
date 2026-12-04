@@ -565,16 +565,27 @@ kanji that follows another is also found with its first kana voiced (rendaku), a
 
 While `IMAGE_DESK_RESTRICTED_CATEGORIES` is off, searches, lists, the category tree and entries
 leave out every tag of the restricted groups that `tags.yaml` names among Danbooru's tag groups.
-They show a tag that another group holds, and one whose type tells what it is: a character, a
-work, an artist, a tag about the picture file, or the user's own.
+They show a tag whose type tells what it is: a character, a work, an artist, a tag about the
+picture file, or the user's own. A general tag is judged by its slot in the taxonomy, by the
+share of restricted tags among the general tags of the slot that a group holds:
 
-A general tag that no group holds is judged by its slot in the taxonomy. Of the general tags of
-that slot that a group holds, if fewer than `restricted_share` (5% in `tags.yaml`) are
-restricted, it is shown; otherwise it is left out. A slot where fewer than 20 tags are held by a
-group, and the taxonomy's slot for the tags it could not place (`other:unclassified`), leave
-their tags out. As these tags are judged by their slot alone, a few restricted ones may be shown
-all the same; lower the share, or add groups to `restricted`, to show fewer. With the sources
-pinned now, 152,648 of the 171,768 tags are shown. While the switch is on, every tag is shown.
+- In a strict slot, where that share is `strict_share` (35% in `tags.yaml`) or more, only the
+  general tags of the groups `cleared` for the slot are shown: groups chosen by their headings as
+  plainly about something else, such as hair, eyes, ears, the face or wings. A strict slot no
+  groups are cleared for shows none. With the sources pinned now the strict slots are the body
+  (`appearance:anatomy`), underwear and the body's states (`pose:physiological`).
+- In another slot, a tag another group holds is shown. A tag no group holds is shown when the
+  share is below `restricted_share` (5%), and left out otherwise; a slot where fewer than 20 tags
+  are held by a group, and the taxonomy's slot for the tags it could not place
+  (`other:unclassified`), leave them out.
+
+The `word_lists` of `tags.yaml`, the groups that list tags by the words they are (verbs and
+gerunds, names of more than one thing) rather than by what they show, hold a tag without placing
+it: it counts as a tag no group holds. As the tags of the slots that are not strict are judged by
+their groups and their slot, a few restricted ones may be shown all the same; add groups to
+`restricted`, or lower `strict_share`, to show fewer. A change to these groups or shares makes
+another version of the dictionary, which the page then offers to fetch. With the sources pinned
+now, 152,110 of the 171,768 tags are shown. While the switch is on, every tag is shown.
 
 ### Overrides
 

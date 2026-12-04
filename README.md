@@ -222,7 +222,7 @@ places of the user's system, unless the command line names others.
   | Setting | Default | Meaning |
   | --- | --- | --- |
   | `comfyui` | `http://127.0.0.1:8188` | The ComfyUI API the server draws with and asks for its model files. |
-  | `catalogs` | none | More model catalogs, offered after the built-in one: file paths (relative to the folder of the settings file) or `http://` and `https://` addresses. |
+  | `catalogs` | none | More model catalogs, offered after the built-in one: file paths (relative to the folder of the settings file) or `https://` addresses (`http://` only to this machine: `127.0.0.1`, `[::1]` or `localhost`). |
   | `manage_models` | `true` | Whether the server asks ComfyUI to unload its models (`POST /free`) before it draws with a model of another family. Set it to `false` when a proxy in front of ComfyUI unloads models itself. |
   | `comfyui_models` | none | The `models` folder of the ComfyUI the server draws with (a path relative to the folder of the settings file, or an absolute one), into whose `loras/image-desk/` [LoRAs](#loras) are installed. Without it no LoRA is installed; everything else works. |
   | `llm` | none | An LLM of an API like OpenAI's that [converts prompts](#converting-prompts) when asked: `url` (the base of its API, which `/chat/completions` follows, such as `http://127.0.0.1:8000/v1`), and as needed `model`, `api_key` (sent as a bearer token, and told nowhere else) and `timeout` (seconds, 120 when not told). Without it, nothing is converted; everything else works. |
@@ -838,7 +838,7 @@ needs stays (one that can be drawn with, one asked for and partly fetched, or on
 fetched), with the names of those models.
 
 **追加カタログ** adds catalogs of the form of [`catalog.yaml`](catalog.yaml) to the built-in one, by
-their address (`http://` or `https://`) or the path of a file, typed or pasted into the field or
+their address (`https://`, or `http://` to this machine alone) or the path of a file, typed or pasted into the field or
 chosen with **ファイルを選ぶ…**. Their models join the list. A catalog that cannot be read, is not a
 catalog or clashes with another is shown with a short reason, and **ログを開く** under it opens
 `logs/models.log`, which has the error in full; the others are listed all the same. The added
@@ -1009,7 +1009,8 @@ launcher of the same release has the same catalog built in, and fetches the file
 that cannot be read or is not valid stops the start with its file or address named.
 
 A catalog lists the files the models need under `files:`, each by its path inside the `models/`
-folder of ComfyUI, with the address it is downloaded from, its SHA-256, its size and its role
+folder of ComfyUI, with the address it is downloaded from (`https://`, or `http://` to this
+machine alone: what comes from the web comes over https), its SHA-256, its size and its role
 (`model`, `text_encoder`, `vae`, `lora` or `taesd`). Each entry of `models:` names a family
 (`sdxl`, `anima`, `krea2` or `moss-image`, which draw gachas, or `minimax-h3-image`,
 `p-h3-image` or `qwen-image-2.1`, which [edit pictures](#edits)), the files it loads

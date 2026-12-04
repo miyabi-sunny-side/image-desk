@@ -38,6 +38,7 @@ async fn read(source: &Source, http: &reqwest::Client) -> Result<String, String>
     match source {
         Source::File(path) => std::fs::read_to_string(path).map_err(|error| error.to_string()),
         Source::Web(url) => {
+            image_desk_catalog::web_checked(url)?;
             let answer = http
                 .get(url)
                 .send()
@@ -130,5 +131,12 @@ models:
             assert!(error.contains(&path.display().to_string()), "{error}");
             assert!(error.contains(told), "{error}");
         }
+        // over http from another machine, it is not asked for at all
+        let web = Source::Web("http://192.0.2.1:9/models.yaml".to_owned());
+        let error = load(&[web], &reqwest::Client::new()).await.unwrap_err();
+        assert!(
+            error.contains("192.0.2.1") && error.contains("https"),
+            "{error}"
+        );
     }
 }

@@ -25,6 +25,38 @@ pub enum Source {
 /// of the tag dictionary): a CDN may refuse a name it does not know.
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
 
+/// Refuses `url` unless it is fetched over https, or over http from this machine alone
+/// (`127.0.0.1`, `[::1]`, `localhost`), where nothing on the way can change what comes.
+///
+/// # Errors
+///
+/// Tells, with the address, that it is not.
+pub fn web_checked(url: &str) -> Result<(), String> {
+    let refused = || {
+        Err(format!(
+            "{url} is not https: what is fetched from the web comes over https, or over http \
+             from this machine alone (127.0.0.1, localhost)"
+        ))
+    };
+    if let Some(rest) = url.strip_prefix("https://") {
+        return if rest.is_empty() { refused() } else { Ok(()) };
+    }
+    let Some(rest) = url.strip_prefix("http://") else {
+        return refused();
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split_once(']').map_or("", |(host, _)| host)
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    if !authority.contains('@') && matches!(host, "127.0.0.1" | "localhost" | "::1") {
+        Ok(())
+    } else {
+        refused()
+    }
+}
+
 /// Whether `text` is an http or https address: the desk's settings name a place on the web so
 /// (a catalog, ComfyUI), and anything else a file.
 #[must_use]
@@ -424,9 +456,7 @@ fn check_file(path: &str, file: &File) -> Result<(), String> {
     if file.size == 0 {
         return Err("the size is 0".into());
     }
-    if !(file.url.starts_with("https://") || file.url.starts_with("http://")) {
-        return Err("the url is not an http or https address".into());
-    }
+    web_checked(&file.url).map_err(|error| format!("the url: {error}"))?;
     Ok(())
 }
 
@@ -1085,6 +1115,37 @@ models:
         ] {
             assert!(!is_web(text), "{text}");
         }
+    }
+
+    #[test]
+    fn what_is_fetched_from_the_web_comes_over_https_or_from_this_machine() {
+        for url in [
+            "https://example.com/models.yaml",
+            "https://example.com:8443/a.safetensors",
+            "http://127.0.0.1:8080/models.yaml",
+            "http://localhost/models.yaml",
+            "http://[::1]:8080/a",
+        ] {
+            assert_eq!(web_checked(url), Ok(()), "{url}");
+        }
+        for url in [
+            "http://example.com/models.yaml",
+            "http://192.168.1.10:8080/models.yaml",
+            "http://127.0.0.1.evil.example/a",
+            "http://localhost.evil.example/a",
+            "http://user@127.0.0.1@evil.example/a",
+            "ftp://example.com/a",
+        ] {
+            let told = web_checked(url).unwrap_err();
+            assert!(told.contains("https"), "{url}: {told}");
+        }
+    }
+
+    #[test]
+    fn a_file_of_a_catalog_fetched_over_http_from_another_machine_is_refused() {
+        let catalog = BUILT_IN.replacen("url: https://", "url: http://", 1);
+        let told = parse(&catalog).unwrap_err();
+        assert!(told.contains("https"), "{told}");
     }
 
     #[test]

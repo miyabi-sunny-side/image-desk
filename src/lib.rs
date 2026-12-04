@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod cli;
 pub mod comfyui;
 pub mod config;
+pub mod convert;
 pub mod db;
 pub mod fetch;
 pub mod graph;
@@ -53,6 +54,8 @@ pub struct Desk {
     pub tags: Tags,
     /// The LoRAs the user installs from Civitai.
     pub loras: Loras,
+    /// The LLM that converts prompts, when the settings name one.
+    pub converter: Option<convert::Converter>,
 }
 
 /// What the page is told of the desk that answers.
@@ -61,6 +64,8 @@ struct Info {
     version: &'static str,
     #[serde(flatten)]
     switches: Switches,
+    /// Whether the settings name an LLM that converts prompts.
+    llm: bool,
 }
 
 pub fn app(desk: Desk) -> Router {
@@ -105,6 +110,7 @@ async fn info(State(desk): State<Desk>) -> Json<Info> {
     Json(Info {
         version: env!("CARGO_PKG_VERSION"),
         switches: desk.switches,
+        llm: desk.converter.is_some(),
     })
 }
 
@@ -171,6 +177,7 @@ mod tests {
             )
             .unwrap(),
             loras: Loras::new(crate::db::memory(), None, switches.restricted_categories).unwrap(),
+            converter: None,
         }
     }
 
@@ -315,7 +322,10 @@ mod tests {
             let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
             assert_eq!(
                 std::str::from_utf8(&body).unwrap(),
-                format!(r#"{{"version":"{}",{json}}}"#, env!("CARGO_PKG_VERSION"))
+                format!(
+                    r#"{{"version":"{}",{json},"llm":false}}"#,
+                    env!("CARGO_PKG_VERSION")
+                )
             );
         }
     }

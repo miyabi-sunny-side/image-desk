@@ -50,6 +50,7 @@ pub fn routes() -> Router<Desk> {
         )
         .route("/queue", get(queue))
         .route("/prompts/preview", post(preview))
+        .route("/prompts/convert", post(convert))
         .route("/history", get(history))
         .route("/history/{id}", delete(delete_history))
 }
@@ -494,6 +495,41 @@ async fn preview(
         "positive": read(&written.positive)?,
         "negative": read(&written.negative)?,
     })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Converting {
+    text: String,
+    to: crate::convert::To,
+}
+
+/// `POST /api/prompts/convert`: converts a prompt of tags into words, or of words into tags, by
+/// the LLM of the settings, one at a time. What is given is not changed.
+async fn convert(
+    State(desk): State<Desk>,
+    asked: Result<Json<Converting>, JsonRejection>,
+) -> Result<Json<crate::convert::Converted>, Failure> {
+    use crate::convert::Failed;
+    let Json(asked) = asked.map_err(|rejection| unreadable(&rejection))?;
+    let converter = desk.converter.as_ref().ok_or_else(|| {
+        Failure(
+            StatusCode::CONFLICT,
+            "no LLM is set: give the settings an llm with its url".to_owned(),
+        )
+    })?;
+    match converter.convert(&asked.text, asked.to).await {
+        Ok(done) => Ok(Json(done)),
+        Err(Failed::Busy) => Err(Failure(
+            StatusCode::CONFLICT,
+            "another prompt is being converted: ask again once it is".to_owned(),
+        )),
+        Err(Failed::Empty) => Err(bad("text: it holds nothing to convert")),
+        Err(Failed::Llm(why)) => {
+            tracing::warn!(%why, "a prompt was not converted");
+            Err(Failure(StatusCode::BAD_GATEWAY, why))
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]

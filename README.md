@@ -48,7 +48,8 @@ Expand-Archive image-desk-windows-x86_64.zip -DestinationPath image-desk
 ```
 
 Then open <http://127.0.0.1:5020>. `GET /healthz` answers `ok`, `GET /api/info` answers the
-version and the [switches](#environment) of the running server as JSON, and `GET /api/models`
+version and the [switches](#environment) of the running server as JSON, with whether an
+[LLM](#converting-prompts) is set (`llm`), and `GET /api/models`
 answers the [models](#models) with whether each can be drawn with. Stop the server with
 <kbd>Ctrl</kbd>+<kbd>C</kbd>. The server listens on all IPv4 interfaces of the machine, unless
 `HOST` names one.
@@ -148,6 +149,7 @@ places of the user's system, unless the command line names others.
   | `catalogs` | none | More model catalogs, offered after the built-in one: file paths (relative to the folder of the settings file) or `http://` and `https://` addresses. |
   | `manage_models` | `true` | Whether the server asks ComfyUI to unload its models (`POST /free`) before it draws with a model of another family. Set it to `false` when a proxy in front of ComfyUI unloads models itself. |
   | `comfyui_models` | none | The `models` folder of the ComfyUI the server draws with (a path relative to the folder of the settings file, or an absolute one), into whose `loras/image-desk/` [LoRAs](#loras) are installed. Without it no LoRA is installed; everything else works. |
+  | `llm` | none | An LLM of an API like OpenAI's that [converts prompts](#converting-prompts) when asked: `url` (the base of its API, which `/chat/completions` follows, such as `http://127.0.0.1:8000/v1`), and as needed `model`, `api_key` (sent as a bearer token, and told nowhere else) and `timeout` (seconds, 120 when not told). Without it, nothing is converted; everything else works. |
   | `tag_sources` | none | A file of the form of [`tags.yaml`](tags.yaml) (a path relative to the folder of the settings file) that pins the sources of the [tag dictionary](#tag-dictionary) instead of the built-in one, for example to fetch them from a mirror. |
 
   ```yaml
@@ -196,6 +198,7 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `POST /api/sets` | Keeps a prompt set: `{"label", "reading"?, "body"}`. Answers 201, or 409 when another set has the label. |
 | `PUT /api/sets/{id}` | Changes a prompt set, as `POST` keeps one. |
 | `DELETE /api/sets/{id}` | Removes a prompt set. |
+| `POST /api/prompts/convert` | Converts a prompt by the [LLM](#converting-prompts): `{"text", "to"}`, `to` being `words` (tags into a paragraph) or `tags` (words into tags). Answers the `text` converted, `to` and how long it took (`elapsed`, in milliseconds); 409 when no LLM is set or another prompt is being converted, 400 when the prompt holds nothing to convert, and 502, with why, when the LLM cannot be reached, does not answer in time or answers no prompt. The prompt given is not changed. |
 | `POST /api/prompts/preview` | How prompts are read and what a model is sent: `{"model", "positive", "negative"?}`. Answers the `family`, whether it reads `weights`, and for each prompt its `items` (`kind` `tag`, `text` or `lora`, what was written as `text`, the tag's or the LoRA's `name`, the tag's `type`, the `weight`, whether a line `break` follows, for text that is an alias of a tag the tag it is an alias of (`alias_of`), and for a LoRA the `strength` it is drawn at and, when it cannot be drawn with, the `problem`: `missing`, `not_ready`, `undecided`, `other_family` or `strength`), the text `sent`, and whether weights are left out (`weights_left_out`). Quick enough to call at each key. |
 | `GET /api/gachas?before=&limit=` | The gachas, newest first, each with its candidates (default 20, at most 100). |
 | `GET /api/gachas/{id}` | One gacha with its candidates. Each candidate tells the finished picture last asked for from it (`final`: `{"id", "state"}` or `null`). |
@@ -313,6 +316,30 @@ it finds tags: by romaji, kana, the beginning of the label or of a word of it, o
 Japanese label. Sets found from a beginning come before the tags (but after a tag named as
 typed), the others after them, five sets at most, which push out no tag. A set's `insert` is its prompt. Sets work without a
 dictionary.
+
+### Converting prompts
+
+With an `llm` in the settings, a prompt is converted when the user asks, and only then: tags
+into one paragraph of English that a model prompted with words reads, or words into tags as
+Danbooru names them. The LLM is given the instructions in
+[`src/convert_to_words.txt`](src/convert_to_words.txt) and
+[`src/convert_to_tags.txt`](src/convert_to_tags.txt), and asked to answer JSON of a schema
+(`llama-server` keeps its keys in order); what is around the JSON (a preface, a fence, quotes)
+is left out, and an answer that is empty, longer than 4000 characters or of no JSON fails.
+
+What the LLM cannot keep is held back from it:
+
+- the LoRAs the prompt names are put back after its answer, in their order: on the line after
+  the paragraph, or after the tags;
+- a weight is not given to the LLM: tags into words lose their weights, which words cannot
+  carry; words into tags give a weight back to the tag of the same words (of one thing or of
+  many: `(sunflowers:1.2)` weighs `sunflower`).
+
+Tags are written as [Prompts](#prompts) reads them, with spaces between their words, each once:
+those of the dictionary are read as its tags, the others as text, as any prompt is. A prompt is
+converted at a time: one asked for while another is converted is refused, to be asked again.
+The prompt is not written in any one family's way; it is sent as its model's family reads it,
+as every prompt is.
 
 ### History
 

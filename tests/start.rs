@@ -48,7 +48,7 @@ async fn without_settings_it_serves_and_keeps_its_database_across_restarts() {
         assert!(page.starts_with("<!doctype html>"), "{run}: {page}");
         assert_eq!(
             info(&server).await,
-            json!({"version": env!("CARGO_PKG_VERSION"), "video_desk": false, "restricted_categories": false}),
+            json!({"version": env!("CARGO_PKG_VERSION"), "video_desk": false, "restricted_categories": false, "llm": false}),
             "{run}"
         );
         // as a crash would end it

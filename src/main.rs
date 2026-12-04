@@ -118,6 +118,11 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
         jobs,
         tags,
         loras,
+        converter: config
+            .llm
+            .as_ref()
+            .map(image_desk::convert::Converter::new)
+            .transpose()?,
     };
     let fetches = tokio::spawn(desk.loras.clone().work());
     let worker = tokio::spawn(

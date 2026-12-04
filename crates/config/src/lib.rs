@@ -45,6 +45,39 @@ pub struct Config {
     /// Without it, no LoRA is installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comfyui_models: Option<String>,
+    /// The LLM that converts a prompt of tags to words and back, when the user asks: none, and
+    /// nothing is converted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm: Option<Llm>,
+}
+
+/// An LLM of an API like `OpenAI`'s.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Llm {
+    /// The base of its API, which `/chat/completions` follows (`http://host:8000/v1`).
+    pub url: String,
+    /// The model it is asked for, where it serves more than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The key it is asked with, sent as a bearer token and told nowhere else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// How many seconds a conversion waits for it: [`LLM_TIMEOUT`] when not told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<u32>,
+}
+
+/// How many seconds a conversion waits for the LLM when the settings do not say: the local
+/// LLM writes a long answer in some tens of seconds.
+pub const LLM_TIMEOUT: u32 = 120;
+
+impl Llm {
+    /// How many seconds a conversion waits for it.
+    #[must_use]
+    pub fn timeout(&self) -> u32 {
+        self.timeout.unwrap_or(LLM_TIMEOUT)
+    }
 }
 
 impl Default for Config {
@@ -55,6 +88,7 @@ impl Default for Config {
             manage_models: true,
             tag_sources: None,
             comfyui_models: None,
+            llm: None,
         }
     }
 }
@@ -104,6 +138,17 @@ pub fn parse(text: &str) -> Result<Config, String> {
         .is_some_and(|folder| folder.trim().is_empty() || is_web(folder))
     {
         return Err("comfyui_models: give the path of a folder".to_owned());
+    }
+    if let Some(llm) = &config.llm {
+        if !is_web(&llm.url) {
+            return Err(format!(
+                "llm: url {:?} is not an http or https address",
+                llm.url
+            ));
+        }
+        if llm.timeout == Some(0) {
+            return Err("llm: the timeout is 0 seconds".to_owned());
+        }
     }
     Ok(config)
 }
@@ -224,6 +269,50 @@ mod tests {
     }
 
     #[test]
+    fn an_llm_converts_prompts_once_its_address_is_given() {
+        assert_eq!(parse("").unwrap().llm, None);
+        let config = parse(
+            "llm:\n  url: http://192.168.1.10:8000/v1\n  model: sample\n  api_key: secret\n  timeout: 30\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config.llm,
+            Some(Llm {
+                url: "http://192.168.1.10:8000/v1".into(),
+                model: Some("sample".into()),
+                api_key: Some("secret".into()),
+                timeout: Some(30),
+            })
+        );
+        let plain = parse("llm: {url: 'https://llm.example/v1/'}\n")
+            .unwrap()
+            .llm
+            .unwrap();
+        assert_eq!(
+            (&plain.model, &plain.api_key, plain.timeout()),
+            (&None, &None, LLM_TIMEOUT)
+        );
+        for text in [
+            "llm: {url: ''}\n",
+            "llm: {url: 'llm.example/v1'}\n",
+            "llm: {url: 'http://a/v1', timeout: 0}\n",
+            "llm: {model: sample}\n",
+        ] {
+            let error = parse(text).expect_err(text);
+            assert!(error.contains("llm"), "{text:?}: {error}");
+        }
+        assert!(
+            !text(&Config::default()).contains("llm"),
+            "left out when unset"
+        );
+        assert_eq!(
+            parse(&text(&config)).unwrap(),
+            config,
+            "written as it is read"
+        );
+    }
+
+    #[test]
     fn an_unknown_setting_is_refused_by_its_name() {
         let error = parse("comfyui_url: http://127.0.0.1:8188\n").unwrap_err();
         assert!(error.contains("comfyui_url"), "{error}");
@@ -270,6 +359,12 @@ mod tests {
             manage_models: false,
             tag_sources: Some("mirror/tags.yaml".to_owned()),
             comfyui_models: Some("D:\\ComfyUI\\models".to_owned()),
+            llm: Some(Llm {
+                url: "http://127.0.0.1:8000/v1".to_owned(),
+                model: None,
+                api_key: Some("secret".to_owned()),
+                timeout: None,
+            }),
         };
         assert_eq!(parse(&text(&config)), Ok(config));
         assert!(

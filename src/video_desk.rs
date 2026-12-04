@@ -116,6 +116,10 @@ impl VideoDesk {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .timeout(WAIT)
+            // a connection kept from the last request may be one video-desk has closed since
+            // (stopped or started again), which would fail the next request for nothing and
+            // tell no true reason: each of the few requests of a send connects anew
+            .pool_max_idle_per_host(0)
             .build()
             .map_err(|error| format!("the HTTP client: {error}"))?;
         Ok(Self {

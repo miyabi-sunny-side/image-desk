@@ -20,11 +20,15 @@
   import PromptTools from "./PromptTools.svelte";
   import SentPreview from "./SentPreview.svelte";
   import ShelfPicker from "./ShelfPicker.svelte";
+  import TemplateEditor from "./TemplateEditor.svelte";
+  import { fromEdit } from "./templating";
 
   let { oninpaint }: { oninpaint?: (id: number) => void } = $props();
 
   let picking = $state(false);
   let choosing = $state(false);
+  /** Whether the edit is being kept as a template. */
+  let keeping = $state(false);
 
   // the models are read when the page opens on the edits, as the gachas read them
   $effect(() => {
@@ -151,6 +155,26 @@
         </option>
       {/each}
     </select>
+    {#if usable.length > 1}
+      <details class="also" open={(edit.draft.also ?? []).length > 0}>
+        <summary
+          >ほかのモデルにも頼む{edit.others.length > 0
+            ? `（${edit.others.length}）`
+            : ""}</summary
+        >
+        <div class="also-list">
+          {#each usable.filter((one) => one.id !== model?.id) as one (one.id)}
+            <label
+              ><input
+                type="checkbox"
+                checked={(edit.draft.also ?? []).includes(one.id)}
+                onchange={() => edit.toggleAlso(one.id)}
+              />{one.name}（{one.pictures}枚まで）</label
+            >
+          {/each}
+        </div>
+      </details>
+    {/if}
     {#if usable.length === 0}
       <p class="muted" role="status">
         加工の系統のモデルがまだ使えません。H3-ImageやP-Image-OSSなどの加工のモデルを入れると、ここで絵を加工できます。
@@ -323,6 +347,14 @@
         bind:value={edit.draft.seed}
       />
     </div>
+    <!-- the edit as it is, kept under a name, to be applied to other pictures -->
+    <button
+      class="btn small keep"
+      type="button"
+      data-keep-template
+      disabled={model === null}
+      onclick={() => (keeping = true)}>型として保存</button
+    >
   </div>
 
   <button
@@ -333,11 +365,14 @@
     aria-describedby={why === null ? undefined : "edit-why"}
   >
     {#if edit.sending}<span class="spinner" aria-hidden="true"
-      ></span>{/if}加工する
+      ></span>{/if}加工する{edit.others.length > 0
+      ? `（${edit.others.length + 1}モデル）`
+      : ""}
   </button>
   {#if why !== null}
     <p class="muted" id="edit-why" role="status">{why}</p>
   {/if}
+
   {#if edit.refused !== null}
     <p class="error" role="alert">頼めませんでした: {edit.refused}</p>
   {/if}
@@ -353,6 +388,16 @@
     onclose={() => {
       picking = false;
       void backTo("[data-pick]");
+    }}
+  />
+{/if}
+
+{#if keeping}
+  <TemplateEditor
+    start={fromEdit({ ...edit.draft, model: model?.id ?? null })}
+    onclose={() => {
+      keeping = false;
+      void backTo("[data-keep-template]");
     }}
   />
 {/if}
@@ -547,6 +592,35 @@
     margin: 0
     color: var(--c-danger)
     font-size: var(--fs-sm)
+
+  // the other models the edit is asked of: folded, a line of the model's field
+  .also
+    font-size: var(--fs-sm)
+
+    summary
+      color: var(--c-muted)
+      cursor: pointer
+
+  .also-list
+    display: flex
+    flex-direction: column
+    gap: var(--sp-1)
+    padding-top: var(--sp-1)
+
+    label
+      display: inline-flex
+      align-items: center
+      gap: var(--sp-1)
+      min-height: 32px
+
+    input
+      min-height: 0
+      padding: 0
+
+  .keep
+    flex-shrink: 0
+    align-self: flex-end
+    min-height: 44px
 
   .more
     display: flex

@@ -1189,6 +1189,29 @@ async fn draw_button_in_a_low_window(page: Arc<Page>, server: Arc<Server>) {
         at[3] == 0.0 && at[0] >= 0.0 && at[1] <= at[2],
         "the draw button is out of the window: {at:?}"
     );
+
+    // the edits too: what asks for an edit, and keeps it as a template, under the form
+    page.js(
+        "document.querySelector('a[href=\"/edit\"]').click();",
+        Value::Null,
+    )
+    .await;
+    let at = page
+        .until(
+            "the edits are shown",
+            "const form = document.querySelector('form.edit-form'); \
+             if (!form) return null; \
+             const ask = form.querySelector('button[type=submit]').getBoundingClientRect(); \
+             const keep = form.querySelector('[data-keep-template]').getBoundingClientRect(); \
+             return [ask.top, ask.bottom, keep.bottom, innerHeight, scrollY];",
+            Value::Null,
+        )
+        .await;
+    let at = numbers(&at);
+    assert!(
+        at[4] == 0.0 && at[0] >= 0.0 && at[1] <= at[3] && at[2] <= at[3],
+        "what asks for an edit is out of the window: {at:?}"
+    );
 }
 
 /// Where the surface the mask is painted on lies in the window, and the picture's size.

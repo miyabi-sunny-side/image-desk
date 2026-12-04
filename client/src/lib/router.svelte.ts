@@ -2,13 +2,21 @@
 // Back goes to the one before.
 
 export type Screen =
-  "gacha" | "edit" | "shelf" | "characters" | "settings" | "sets" | "loras";
+  | "gacha"
+  | "edit"
+  | "shelf"
+  | "characters"
+  | "templates"
+  | "settings"
+  | "sets"
+  | "loras";
 
 export const PATHS: Record<Screen, string> = {
   gacha: "/",
   edit: "/edit",
   shelf: "/shelf",
   characters: "/characters",
+  templates: "/templates",
   settings: "/settings",
   sets: "/sets",
   loras: "/loras",
@@ -20,6 +28,7 @@ export const TITLES: Record<Screen, string> = {
   edit: "加工",
   shelf: "棚",
   characters: "キャラクター",
+  templates: "型と流れ",
   settings: "設定",
   sets: "プロンプトセット",
   loras: "LoRA",

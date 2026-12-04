@@ -1,17 +1,18 @@
-// A prompt converted between tags and words by the LLM of the server, when the user asks: the
-// field is written as typing would, so that the undo takes the prompt before back.
+// A prompt converted between tags and words, or an instruction of an edit into English, by the
+// LLM of the server, when the user asks: the field is written as typing would, so that the
+// undo takes the prompt before back.
 import { convertPrompt } from "./api";
 import { write } from "./editing";
 import { fields } from "./fields.svelte";
 
 class Converting {
   /** What the prompt is being converted to, while it is. */
-  to = $state<"words" | "tags" | null>(null);
+  to = $state<"words" | "tags" | "instruction" | null>(null);
   /** Why the last conversion could not be done. */
   failure = $state<string | null>(null);
 
   /** Converts the prompt field to `to`. */
-  async convert(to: "words" | "tags"): Promise<void> {
+  async convert(to: "words" | "tags" | "instruction"): Promise<void> {
     const field = fields.element("positive");
     if (field === null || this.to !== null || field.value.trim() === "") {
       return;

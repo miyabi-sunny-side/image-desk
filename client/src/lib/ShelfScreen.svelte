@@ -17,6 +17,7 @@
   import { models } from "./models.svelte";
   import { toolFor, unusable, WORKS } from "./tools";
   import { working } from "./working.svelte";
+  import { applying } from "./applying.svelte";
   import { kindOf, KIND_NAMES, nameOf } from "./shelf";
   import { stateName } from "./words";
 
@@ -34,8 +35,8 @@
     }
   }
 
-  /** What else is done with the pictures chosen: a tool on each. Nothing is done with none
-   * chosen. */
+  /** What else is done with the pictures chosen: a tool on each, or a template or a flow.
+   * Nothing is done with none chosen. */
   const others = $derived.by((): Choice[] => {
     const none = selection.ids.length === 0 ? "絵を選んでください" : null;
     const work = (does: ToolWork): Choice => ({
@@ -48,7 +49,15 @@
           ? "頼んでいます…"
           : unusable(toolFor(models.tools, does))),
     });
-    return models.tools.length === 0 ? [] : [work("upscale"), work("cutout")];
+    return [
+      ...(models.tools.length === 0 ? [] : [work("upscale"), work("cutout")]),
+      {
+        label: "型・流れを当てる…",
+        mark: "data-apply",
+        run: () => applying.open([...selection.ids], "shelf"),
+        why: none,
+      },
+    ];
   });
 
   /** Has the tool that does `does` work on each picture chosen; once all are asked for, the
@@ -147,6 +156,14 @@
   {#each imports.failures as why (why)}
     <p class="error" role="alert">取り込めませんでした: {why}</p>
   {/each}
+  {#if applying.told?.from === "shelf"}
+    <p
+      class={applying.told.failed ? "error" : "told"}
+      role={applying.told.failed ? "alert" : "status"}
+    >
+      {applying.told.text}
+    </p>
+  {/if}
   {#if working.told?.from === "shelf"}
     <p
       class={working.told.failed ? "error" : "told"}

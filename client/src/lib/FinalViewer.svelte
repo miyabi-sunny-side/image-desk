@@ -16,6 +16,7 @@
   import { models } from "./models.svelte";
   import { toolFor, unusable, WORKS } from "./tools";
   import { working } from "./working.svelte";
+  import { applying } from "./applying.svelte";
   import { feed } from "./feed.svelte";
   import Icon from "./Icon.svelte";
   import { action, editable } from "./keys";
@@ -127,6 +128,9 @@
       if (working.told?.from === "viewer") {
         working.told = null;
       }
+      if (applying.told?.from === "viewer") {
+        applying.told = null;
+      }
     });
   });
 
@@ -187,6 +191,11 @@
             },
           ]),
       ...(models.tools.length === 0 ? [] : [work("upscale"), work("cutout")]),
+      {
+        label: "型・流れを当てる…",
+        mark: "data-apply",
+        run: () => applying.open([shown.id], "viewer"),
+      },
       ...(onbundle === undefined
         ? []
         : [
@@ -418,6 +427,15 @@
             role={bundling.told.failed ? "alert" : "status"}
           >
             {bundling.told.text}
+          </p>
+        {/if}
+        {#if applying.told?.from === "viewer"}
+          <p
+            class="state-line told"
+            class:error={applying.told.failed}
+            role={applying.told.failed ? "alert" : "status"}
+          >
+            {applying.told.text}
           </p>
         {/if}
         {#if working.told?.from === "viewer"}

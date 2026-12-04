@@ -6,6 +6,9 @@ import type {
   Asked,
   Candidate,
   Character,
+  Flow,
+  Run,
+  Template,
   Hold,
   Tool,
   ToolWork,
@@ -237,6 +240,10 @@ export class FakeDesk {
   ];
   /** Who holds the queue. */
   holds: Hold[] = [];
+  /** The templates of edits, the flows of them and their runs, the last first. */
+  templates: Template[] = [];
+  flows: Flow[] = [];
+  runs: Run[] = [];
 
   /** Has a picture of the shelf of `kind`, drawn, first in the list. */
   shelved(kind: "gacha" | "edit" | "import", more: Partial<Final> = {}): Final {
@@ -430,6 +437,251 @@ export class FakeDesk {
       case "DELETE /api/characters/:id":
         this.characters = this.characters.filter((one) => one.id !== id);
         return new Response(null, { status: 204 });
+      default:
+        return null;
+    }
+  }
+
+  /** Has a template of `given`. */
+  template(given: Partial<Template> & { name: string }): Template {
+    const template: Template = {
+      id: Math.max(0, ...this.templates.map((one) => one.id)) + 1,
+      reading: null,
+      model: "many-edit",
+      prompt: "make it evening",
+      references: [],
+      count: 2,
+      tool: null,
+      tool_id: null,
+      created: 1,
+      updated: 1,
+      ...given,
+    };
+    this.templates = [template, ...this.templates];
+    return template;
+  }
+
+  /** Has a flow of the templates `steps`. */
+  flow(name: string, steps: number[]): Flow {
+    const flow: Flow = {
+      id: Math.max(0, ...this.flows.map((one) => one.id)) + 1,
+      name,
+      reading: null,
+      steps: steps.map((id) => ({
+        template: id,
+        name: this.templates.find((one) => one.id === id)?.name ?? "",
+      })),
+      created: 1,
+      updated: 1,
+    };
+    this.flows = [flow, ...this.flows];
+    return flow;
+  }
+
+  /** The edit template `template` makes of picture `picture`: `count` pictures. */
+  #applied(template: Template, picture: number, count: number) {
+    const tool = template.tool;
+    const model = MODELS.find((one) => one.id === template.model);
+    const recipe = {
+      model: tool === null ? (model?.id ?? "") : (template.tool_id ?? tool),
+      family: tool === null ? (model?.family ?? null) : null,
+      positive: template.prompt,
+      negative: "",
+      settings: { ...MODELS[0].recommended },
+      gacha: null,
+      inputs: [picture, ...template.references],
+      ...(tool === null ? {} : { tool }),
+    };
+    const made = Array.from({ length: count }, () =>
+      this.shelved("edit", { state: "waiting", recipe }),
+    );
+    return { id: (this.#id += 1), created: Date.now(), recipe, finals: made };
+  }
+
+  /** The routes of the templates, the flows and their runs. */
+  #templating(route: string, id: number, body: unknown): Response | null {
+    const template = this.templates.find((one) => one.id === id);
+    switch (route) {
+      case "GET /api/templates":
+        return json({ templates: structuredClone(this.templates) });
+      case "POST /api/templates":
+      case "PUT /api/templates/:id": {
+        const given = body as Partial<Template> & { name: string };
+        const editing = route.startsWith("PUT") ? id : null;
+        if (
+          this.templates.some(
+            (one) => one.name === given.name && one.id !== editing,
+          )
+        ) {
+          return json(
+            { error: `name: another template is named ${given.name}` },
+            409,
+          );
+        }
+        const kept: Template = {
+          id:
+            editing ?? Math.max(0, ...this.templates.map((one) => one.id)) + 1,
+          name: given.name,
+          reading: given.reading ?? null,
+          model: given.model ?? null,
+          prompt: given.prompt ?? "",
+          references: given.references ?? [],
+          count: given.tool === undefined ? (given.count ?? 1) : 1,
+          tool: given.tool ?? null,
+          tool_id: given.tool_id ?? null,
+          created: 2,
+          updated: 2,
+        };
+        this.templates = [
+          kept,
+          ...this.templates.filter((one) => one.id !== kept.id),
+        ];
+        return json(structuredClone(kept), editing === null ? 201 : 200);
+      }
+      case "DELETE /api/templates/:id": {
+        const taking = this.flows
+          .filter((flow) => flow.steps.some((step) => step.template === id))
+          .map((flow) => flow.name);
+        if (taking.length > 0) {
+          return json(
+            {
+              error: `template ${id} is a step of the flows ${taking.join(", ")}`,
+            },
+            409,
+          );
+        }
+        this.templates = this.templates.filter((one) => one.id !== id);
+        return new Response(null, { status: 204 });
+      }
+      case "POST /api/templates/:id/apply": {
+        if (template === undefined) {
+          return json({ error: `there is no template ${id}` }, 404);
+        }
+        const asked = body as { picture: number };
+        const made = this.#applied(template, asked.picture, template.count);
+        this.bump();
+        return json(made, 201);
+      }
+      case "GET /api/flows":
+        return json({ flows: structuredClone(this.flows) });
+      case "POST /api/flows":
+      case "PUT /api/flows/:id": {
+        const given = body as {
+          name: string;
+          reading?: string;
+          steps: number[];
+        };
+        const editing = route.startsWith("PUT") ? id : null;
+        if (
+          this.flows.some(
+            (one) => one.name === given.name && one.id !== editing,
+          )
+        ) {
+          return json(
+            { error: `name: another flow is named ${given.name}` },
+            409,
+          );
+        }
+        const flow = this.flow(given.name, given.steps);
+        if (editing !== null) {
+          flow.id = editing;
+          this.flows = [
+            flow,
+            ...this.flows.filter((one) => one !== flow && one.id !== editing),
+          ];
+        }
+        return json(structuredClone(flow), editing === null ? 201 : 200);
+      }
+      case "DELETE /api/flows/:id":
+        this.flows = this.flows.filter((one) => one.id !== id);
+        return new Response(null, { status: 204 });
+      case "POST /api/flows/:id/runs": {
+        const flow = this.flows.find((one) => one.id === id);
+        if (flow === undefined) {
+          return json({ error: `there is no flow ${id}` }, 404);
+        }
+        const asked = body as { picture: number };
+        const first = this.templates.find(
+          (one) => one.id === flow.steps[0].template,
+        )!;
+        const made = this.#applied(first, asked.picture, 1);
+        const run: Run = {
+          id: Math.max(0, ...this.runs.map((one) => one.id)) + 1,
+          flow: flow.id,
+          name: flow.name,
+          picture: asked.picture,
+          state: "running",
+          error: null,
+          steps: flow.steps.map((step, index) => {
+            const template = this.templates.find(
+              (one) => one.id === step.template,
+            );
+            return {
+              template: step.template,
+              name: step.name,
+              does: template?.tool ?? "edit",
+              model: template?.model ?? template?.tool_id ?? "",
+              edit: index === 0 ? made.id : null,
+              picture: null,
+              state: index === 0 ? "waiting" : "pending",
+            };
+          }),
+          created: 1,
+          updated: 1,
+        };
+        this.runs = [run, ...this.runs];
+        this.bump();
+        return json(structuredClone(run), 201);
+      }
+      case "GET /api/runs":
+        return json({ runs: structuredClone(this.runs) });
+      case "POST /api/runs/:id/cancel": {
+        const run = this.runs.find((one) => one.id === id);
+        if (run === undefined) {
+          return json({ error: `there is no run ${id}` }, 404);
+        }
+        if (run.state === "running") {
+          run.state = "cancelled";
+          for (const step of run.steps) {
+            if (step.state !== "done") {
+              step.state = step.state === "pending" ? "pending" : "cancelled";
+            }
+          }
+        }
+        this.bump();
+        return json(structuredClone(run));
+      }
+      case "POST /api/edits/many": {
+        const asked = body as {
+          models: string[];
+          inputs: number[];
+          prompt: string;
+          count: number;
+        };
+        const edits = asked.models.map((model) => {
+          const found = MODELS.find((one) => one.id === model)!;
+          const recipe = {
+            model: found.id,
+            family: found.family,
+            positive: asked.prompt,
+            negative: "",
+            settings: { ...found.recommended },
+            gacha: null,
+            inputs: [...asked.inputs],
+          };
+          const made = Array.from({ length: asked.count }, () =>
+            this.shelved("edit", { state: "waiting", recipe }),
+          );
+          return {
+            id: (this.#id += 1),
+            created: Date.now(),
+            recipe,
+            finals: made,
+          };
+        });
+        this.bump();
+        return json({ edits }, 201);
+      }
       default:
         return null;
     }
@@ -1135,6 +1387,10 @@ export class FakeDesk {
     if (persons !== null) {
       return persons;
     }
+    const templating = this.#templating(route, id, body);
+    if (templating !== null) {
+      return templating;
+    }
     const tooling = this.#tooling(route, body, new URL(url, "http://desk"));
     if (tooling !== null) {
       return tooling;
@@ -1301,7 +1557,10 @@ export class FakeDesk {
         );
       }
       case "POST /api/prompts/convert": {
-        const asked = body as { text: string; to: "words" | "tags" };
+        const asked = body as {
+          text: string;
+          to: "words" | "tags" | "instruction";
+        };
         if (!this.llm) {
           return json({ error: "no LLM is set" }, 409);
         }
@@ -1312,7 +1571,9 @@ export class FakeDesk {
           text:
             asked.to === "words"
               ? `A picture of ${asked.text}.`
-              : asked.text.toLowerCase().replace(/\.$/, ""),
+              : asked.to === "instruction"
+                ? `Make <Picture 1> look like ${asked.text}.`
+                : asked.text.toLowerCase().replace(/\.$/, ""),
           to: asked.to,
           elapsed: 1200,
         });

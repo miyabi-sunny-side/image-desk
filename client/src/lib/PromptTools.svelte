@@ -1,12 +1,14 @@
 <script lang="ts">
   // Beside the label of a prompt: the words by their categories, a set kept of it, and with an
-  // LLM on the server, the prompt converted into words or tags. They stand out of the order of
+  // LLM on the server, the prompt converted into words or tags (on the edits, an instruction
+  // into English too). They stand out of the order of
   // Tab, as their keys (Ctrl+/, Ctrl+S) reach them; the conversion is reached by Tab.
   import { converting } from "./convert.svelte";
   import { desk } from "./desk.svelte";
   import { fields, type FieldId } from "./fields.svelte";
   import Icon from "./Icon.svelte";
   import { panels } from "./panels.svelte";
+  import { router } from "./router.svelte";
 
   let { id }: { id: FieldId } = $props();
 
@@ -35,6 +37,20 @@
       {#if converting.to === "tags"}<span class="spinner" aria-hidden="true"
         ></span>{/if}タグに
     </button>
+    {#if router.screen === "edit"}
+      <button
+        class="convert"
+        type="button"
+        disabled={converting.to !== null}
+        aria-busy={converting.to === "instruction"}
+        onclick={() => void converting.convert("instruction")}
+      >
+        {#if converting.to === "instruction"}<span
+            class="spinner"
+            aria-hidden="true"
+          ></span>{/if}英語の指示に
+      </button>
+    {/if}
   {/if}
   <button
     class="icon-btn browse"

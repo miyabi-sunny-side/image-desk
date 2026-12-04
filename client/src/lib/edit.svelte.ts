@@ -4,6 +4,7 @@
 import {
   Refused,
   askEdit,
+  askEdits,
   fetchFinal,
   type HistoryEntry,
   type Model,
@@ -13,6 +14,7 @@ import { added, bundled, moved, taken } from "./edits";
 import { feed } from "./feed.svelte";
 import { fields } from "./fields.svelte";
 import { editsPictures, models } from "./models.svelte";
+import { sharedLimit } from "./templating";
 
 export const EDIT_STORAGE_KEY = "image-desk:edit";
 
@@ -22,6 +24,8 @@ export const EDIT_MOST = 16;
 
 export interface EditDraft {
   model: string | null;
+  /** The other models the same edit is asked of at once, to be laid side by side. */
+  also?: string[];
   inputs: number[];
   prompt: string;
   count: number | null;
@@ -40,6 +44,9 @@ function kept(): EditDraft {
     return {
       ...emptyEdit(),
       model: typeof read.model === "string" ? read.model : null,
+      also: Array.isArray(read.also)
+        ? read.also.filter((id) => typeof id === "string")
+        : [],
       inputs: Array.isArray(read.inputs)
         ? read.inputs.filter((id) => Number.isInteger(id))
         : [],
@@ -73,9 +80,39 @@ class EditDesk {
     );
   }
 
-  /** How many pictures the model chosen takes. */
+  /** The other models the edit is asked of as well: those chosen that can be drawn with,
+   * but the model itself. */
+  get others(): Model[] {
+    const chosen = this.model?.id;
+    return this.models.filter(
+      (model) =>
+        model.available &&
+        model.id !== chosen &&
+        (this.draft.also ?? []).includes(model.id),
+    );
+  }
+
+  /** How many pictures the models chosen take: as many as the one that takes fewest. */
   get limit(): number {
-    return this.model?.pictures ?? 0;
+    const model = this.model;
+    return model === null
+      ? 0
+      : sharedLimit(this.models, [
+          model.id,
+          ...this.others.map((other) => other.id),
+        ]);
+  }
+
+  /** Asks the edit of `id` as well, or no longer. */
+  toggleAlso(id: string): void {
+    const also = this.draft.also ?? [];
+    this.draft.also = also.includes(id)
+      ? also.filter((one) => one !== id)
+      : [...also, id];
+    this.note =
+      this.draft.inputs.length > this.limit
+        ? `このモデルの組は${this.limit}枚までです。多い分を外してください`
+        : null;
   }
 
   keep(): void {
@@ -160,13 +197,18 @@ class EditDesk {
     }
     this.sending = true;
     try {
-      await askEdit({
-        model: model.id,
+      const asked = {
         inputs: [...this.draft.inputs],
         prompt: this.draft.prompt,
         count: count as number,
         ...(this.draft.seed === null ? {} : { seed: this.draft.seed }),
-      });
+      };
+      const others = this.others.map((other) => other.id);
+      if (others.length === 0) {
+        await askEdit({ model: model.id, ...asked });
+      } else {
+        await askEdits({ models: [model.id, ...others], ...asked });
+      }
       await feed.refresh();
       return true;
     } catch (error) {

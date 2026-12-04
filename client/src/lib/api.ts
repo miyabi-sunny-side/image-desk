@@ -791,10 +791,22 @@ export function askEdit(asked: EditAsked): Promise<Edit> {
   return send("POST", "/api/edits", asked);
 }
 
+/** Has several models each make the same edit, to be laid side by side. */
+export async function askEdits(
+  asked: Omit<EditAsked, "model"> & { models: string[] },
+): Promise<Edit[]> {
+  const answer = await send<{ edits: Edit[] }>(
+    "POST",
+    "/api/edits/many",
+    asked,
+  );
+  return answer.edits;
+}
+
 /** A prompt converted between tags and words by the LLM of the server. */
 export function convertPrompt(
   text: string,
-  to: "words" | "tags",
+  to: "words" | "tags" | "instruction",
 ): Promise<{ text: string; to: string; elapsed: number }> {
   return send("POST", "/api/prompts/convert", { text, to });
 }
@@ -914,4 +926,134 @@ export function holdQueue(
 /** Lifts the hold of `by`. */
 export function releaseQueue(by: string): Promise<Standing> {
   return send("DELETE", `/api/hold?by=${encodeURIComponent(by)}`);
+}
+
+/** A template: an edit kept under a name, applied to any picture of the shelf as its first:
+ * of a model with its instruction and references, or of a tool. */
+export interface Template {
+  id: number;
+  name: string;
+  reading: string | null;
+  /** The model that edits, for a template of a model. */
+  model: string | null;
+  /** Its instruction: empty for a tool. */
+  prompt: string;
+  /** The pictures of the shelf it takes after the one it is applied to. */
+  references: number[];
+  /** How many pictures it makes, applied alone: a step of a flow makes one. */
+  count: number;
+  /** What a template of a tool does, and by which tool (the first that can, when none). */
+  tool: ToolWork | null;
+  tool_id: string | null;
+  created: number;
+  updated: number;
+}
+
+/** A template as it is kept. */
+export type TemplateGiven =
+  | {
+      name: string;
+      reading?: string;
+      model: string;
+      prompt: string;
+      references?: number[];
+      count?: number;
+    }
+  | { name: string; reading?: string; tool: ToolWork; tool_id?: string };
+
+/** A flow: templates in their order, under a name. */
+export interface Flow {
+  id: number;
+  name: string;
+  reading: string | null;
+  steps: { template: number; name: string }[];
+  created: number;
+  updated: number;
+}
+
+/** Where a step of a run stands: `pending` until the step before has made its picture. */
+export type StepState = "pending" | JobState;
+
+/** A run of a flow from a picture of the shelf. */
+export interface Run {
+  id: number;
+  flow: number | null;
+  name: string;
+  picture: number;
+  state: "running" | "done" | "failed" | "cancelled";
+  /** Why it failed, naming the step. */
+  error: string | null;
+  steps: {
+    template: number;
+    name: string;
+    does: "edit" | ToolWork;
+    model: string;
+    edit: number | null;
+    picture: number | null;
+    state: StepState;
+  }[];
+  created: number;
+  updated: number;
+}
+
+export async function fetchTemplates(): Promise<Template[]> {
+  return (await requestJson<{ templates: Template[] }>("/api/templates"))
+    .templates;
+}
+
+export function createTemplate(given: TemplateGiven): Promise<Template> {
+  return send("POST", "/api/templates", given);
+}
+
+export function changeTemplate(
+  id: number,
+  given: TemplateGiven,
+): Promise<Template> {
+  return send("PUT", `/api/templates/${id}`, given);
+}
+
+export async function deleteTemplate(id: number): Promise<void> {
+  await send("DELETE", `/api/templates/${id}`);
+}
+
+/** Has template `id` edit picture `picture` of the shelf, as its first. */
+export function applyTemplate(id: number, picture: number): Promise<Edit> {
+  return send("POST", `/api/templates/${id}/apply`, { picture });
+}
+
+export async function fetchFlows(): Promise<Flow[]> {
+  return (await requestJson<{ flows: Flow[] }>("/api/flows")).flows;
+}
+
+export function createFlow(given: {
+  name: string;
+  reading?: string;
+  steps: number[];
+}): Promise<Flow> {
+  return send("POST", "/api/flows", given);
+}
+
+export function changeFlow(
+  id: number,
+  given: { name: string; reading?: string; steps: number[] },
+): Promise<Flow> {
+  return send("PUT", `/api/flows/${id}`, given);
+}
+
+export async function deleteFlow(id: number): Promise<void> {
+  await send("DELETE", `/api/flows/${id}`);
+}
+
+/** Runs flow `id` from picture `picture` of the shelf. */
+export function runFlow(id: number, picture: number): Promise<Run> {
+  return send("POST", `/api/flows/${id}/runs`, { picture });
+}
+
+export async function fetchRuns(limit = 20): Promise<Run[]> {
+  return (await requestJson<{ runs: Run[] }>(`/api/runs?limit=${limit}`)).runs;
+}
+
+/** Stops a run at the step it is at. */
+export function cancelRun(id: number): Promise<Run> {
+  return send("POST", `/api/runs/${id}/cancel`);
 }

@@ -42,6 +42,9 @@
   import CharacterEditor from "./lib/CharacterEditor.svelte";
   import { bundling } from "./lib/bundling.svelte";
   import { selection } from "./lib/selection.svelte";
+  import TemplatesScreen from "./lib/TemplatesScreen.svelte";
+  import ApplyChooser from "./lib/ApplyChooser.svelte";
+  import { applying } from "./lib/applying.svelte";
 
   type Region = "candidates" | "finals";
 
@@ -620,6 +623,12 @@
       group: "desks",
     },
     {
+      label: "型と流れ",
+      current: router.screen === "templates",
+      onopen: () => go("templates"),
+      group: "desks",
+    },
+    {
       label: "棚",
       current: router.screen === "shelf",
       onopen: () => go("shelf"),
@@ -684,6 +693,8 @@
     <LorasScreen />
   {:else if router.screen === "characters"}
     <CharactersScreen />
+  {:else if router.screen === "templates"}
+    <TemplatesScreen />
   {:else if router.screen === "shelf"}
     <ShelfScreen onopen={(id) => openFinal(id)} />
   {:else}
@@ -758,6 +769,13 @@
 
 {#if panels.saving !== null}
   <SetEditor body={panels.saving.body} onclose={saved} />
+{/if}
+
+{#if applying.asked !== null}
+  <ApplyChooser
+    count={applying.asked.ids.length}
+    onclose={() => applying.close()}
+  />
 {/if}
 
 {#if dragged > 0}

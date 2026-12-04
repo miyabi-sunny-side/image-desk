@@ -1,4 +1,5 @@
 // The keys of the page, in one place: what each does where, and the list the help shows.
+import type { Screen } from "./router.svelte";
 
 /** What a key does. */
 export type Action =
@@ -316,10 +317,7 @@ export interface Shortcut {
 }
 
 /** The groups of the keys each screen has, in the order the help lists them. */
-export const GROUPS: Record<
-  "gacha" | "edit" | "shelf" | "characters" | "settings" | "sets" | "loras",
-  Shortcut["group"][]
-> = {
+export const GROUPS: Record<Screen, Shortcut["group"][]> = {
   gacha: [
     "一覧",
     "拡大中",
@@ -344,6 +342,7 @@ export const GROUPS: Record<
   ],
   shelf: ["一覧", "選ぶ", "拡大中", "描き直し", "履歴", "全般"],
   characters: ["キャラクター", "補完の候補", "重み", "履歴", "全般"],
+  templates: ["補完の候補", "重み", "履歴", "全般"],
   settings: ["語を探す", "履歴", "全般"],
   sets: ["履歴", "全般"],
   loras: ["履歴", "全般"],

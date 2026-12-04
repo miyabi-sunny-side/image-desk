@@ -81,6 +81,16 @@ below it and are gone through with the arrows, a tool that cannot be run shown w
 done; its viewer tells the work, the tool and the picture it was made from, which opens on a
 press. Where a picture is transparent, a check shows through.
 
+An edit kept under a name is a [template](#templates-and-flows) (型として保存, beside the count of
+the edit, or on the screen 型と流れ, from the menu, at `/templates`), of a model with its
+instruction, its references and its count, or of a tool; templates in their order make a flow.
+Both are kept, changed and removed on that screen, a template a flow takes refused with the flow
+named. 型・流れを当てる… under 使う applies a template to a picture, or runs a flow from it, each
+step making one picture; the screen follows each run step by step, with the pictures made, where
+it stopped and why, and cancels one still going. The edits may be asked of other models at once
+(ほかのモデルにも頼む), as many pictures taken as the model that takes fewest, and with an LLM
+in the settings an instruction is turned into English for the models (英語の指示に).
+
 While the queue is [held](#holding-the-queue), the header says so wherever the page is, and the
 desks and the shelf tell who holds it, why and until when, each hold lifted there; the settings
 hold it from the page, with why and for how long.

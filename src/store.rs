@@ -6,7 +6,7 @@ use image_desk_catalog::{Family, Gacha, Settings};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::orders::Recipe;
+use crate::orders::{Prompts, Recipe};
 use crate::queue::{Kind, Open, State};
 
 /// Why the store did not do what it was asked.
@@ -118,8 +118,10 @@ pub fn instance(conn: &Connection) -> Result<u64> {
 }
 
 /// The columns of an order, as [`recipe`] reads them.
-const RECIPE: &str = "o.model, o.family, o.positive, o.negative, o.width, o.height, o.steps, \
-                      o.cfg, o.sampler, o.scheduler, o.cut";
+const RECIPE: &str = "o.model, o.family, o.positive, o.negative, \
+                      coalesce(o.positive_sent, o.positive) AS positive_sent, \
+                      coalesce(o.negative_sent, o.negative) AS negative_sent, \
+                      o.width, o.height, o.steps, o.cfg, o.sampler, o.scheduler, o.cut";
 
 fn recipe(row: &Row) -> rusqlite::Result<Recipe> {
     Ok(Recipe {
@@ -127,6 +129,10 @@ fn recipe(row: &Row) -> rusqlite::Result<Recipe> {
         family: named(row, "family")?,
         positive: row.get("positive")?,
         negative: row.get("negative")?,
+        sent: Prompts {
+            positive: row.get("positive_sent")?,
+            negative: row.get("negative_sent")?,
+        },
         settings: Settings {
             width: row.get("width")?,
             height: row.get("height")?,
@@ -152,7 +158,8 @@ pub fn add_gacha(conn: &mut Connection, recipe: &Recipe, seeds: &[u64], now: i64
     let settings = &recipe.settings;
     tx.execute(
         "INSERT INTO orders (model, family, positive, negative, width, height, steps, cfg, \
-         sampler, scheduler, cut, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+         sampler, scheduler, cut, created, positive_sent, negative_sent) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             recipe.model,
             word(recipe.family),
@@ -165,7 +172,9 @@ pub fn add_gacha(conn: &mut Connection, recipe: &Recipe, seeds: &[u64], now: i64
             settings.sampler,
             settings.scheduler,
             recipe.gacha.cut,
-            now
+            now,
+            recipe.sent.positive,
+            recipe.sent.negative
         ],
     )?;
     let order = tx.last_insert_rowid();
@@ -553,6 +562,10 @@ mod tests {
             family,
             positive: "a lighthouse on a cliff".into(),
             negative: "blurry".into(),
+            sent: Prompts {
+                positive: "a lighthouse \\(on a cliff\\)".into(),
+                negative: "blurry".into(),
+            },
             settings: Settings {
                 width: 832,
                 height: 1216,
@@ -602,6 +615,30 @@ mod tests {
         let ids: Vec<i64> = gacha.candidates.iter().map(|c| c.id).collect();
         assert_eq!(open, ids);
         assert_eq!(candidates(&conn, id).unwrap(), ids);
+    }
+
+    #[test]
+    fn an_order_of_an_earlier_build_is_sent_its_prompts_as_they_were_written() {
+        let mut conn = db::memory();
+        let id = add_gacha(&mut conn, &recipe(Family::Sdxl), &[1], 1).unwrap();
+        // as the build before the prompts were written for the family kept them
+        conn.execute(
+            "UPDATE orders SET positive_sent = NULL, negative_sent = NULL WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+        let kept = gacha(&conn, id).unwrap().unwrap().recipe;
+        assert_eq!(
+            kept.sent,
+            Prompts {
+                positive: "a lighthouse on a cliff".into(),
+                negative: "blurry".into(),
+            }
+        );
+        let job = job(&conn, candidates(&conn, id).unwrap()[0])
+            .unwrap()
+            .unwrap();
+        assert_eq!(job.recipe.sent, kept.sent, "the worker draws it so as well");
     }
 
     #[test]

@@ -74,6 +74,12 @@ const MIGRATIONS: &[&str] = &[
     ) WITHOUT ROWID;
     CREATE INDEX tag_override_terms_of ON tag_override_terms(name);
     ",
+    // 3: the prompts as the family of the model was sent them, beside those written; an order of
+    // an earlier build was sent them as they were written
+    "
+    ALTER TABLE orders ADD COLUMN positive_sent TEXT;
+    ALTER TABLE orders ADD COLUMN negative_sent TEXT;
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the

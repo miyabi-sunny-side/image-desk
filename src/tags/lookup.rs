@@ -73,6 +73,8 @@ pub struct Found {
     pub tag: Tag,
     /// `name`, `alias`, `ja` or `reading`.
     pub matched: &'static str,
+    /// What a prompt is written with when the candidate is chosen.
+    pub insert: String,
 }
 
 /// The Japanese name, reading and slot of a tag, each where it is given.
@@ -225,12 +227,61 @@ fn refresh(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// The name and type of the tag shown that `written`, an item of a prompt, names: by a name or
+/// an alias of the dictionary (the name first, then the most used), or the name of the user's
+/// own tag.
+///
+/// # Errors
+///
+/// When the database fails.
+pub fn resolve(conn: &Connection, written: &str) -> Result<Option<(String, Kind)>> {
+    let folded = fold(written);
+    if folded.is_empty() {
+        return Ok(None);
+    }
+    let named =
+        |row: &Row| -> rusqlite::Result<(String, String)> { Ok((row.get(0)?, row.get(1)?)) };
+    let mut found = conn
+        .prepare_cached(&format!(
+            "SELECT t.name, t.type FROM dict_terms m JOIN dict.tags t ON t.id = m.tag \
+             WHERE m.term = ?1 AND m.field IN ({name}, {alias}) AND m.place = {start} \
+             ORDER BY m.field, m.posts DESC LIMIT 1",
+            name = Field::Name as u8,
+            alias = Field::Alias as u8,
+            start = Place::Start as u8,
+        ))?
+        .query_row([&folded], named)
+        .optional()?;
+    if found.is_none() {
+        found = conn
+            .prepare_cached(&format!(
+                "SELECT e.name, e.type FROM main.tag_override_terms o \
+                 JOIN entries e ON e.name = o.name \
+                 WHERE o.term = ?1 AND o.field = {name} AND o.place = {start} LIMIT 1",
+                name = Field::Name as u8,
+                start = Place::Start as u8,
+            ))?
+            .query_row([&folded], named)
+            .optional()?;
+    }
+    Ok(match found {
+        Some((name, kind)) => Some((
+            name,
+            serde_json::from_value(serde_json::Value::String(kind))
+                .map_err(|error| Refused::Failed(error.to_string()))?,
+        )),
+        None => None,
+    })
+}
+
 /// Lets go of the dictionary, so that its file can be replaced.
 ///
 /// # Errors
 ///
 /// When the database fails.
 pub fn detach(conn: &Connection) -> Result<()> {
+    // statements kept prepared would hold on to the dictionary
+    conn.flush_prepared_statement_cache();
     conn.execute_batch(
         "DROP VIEW IF EXISTS temp.entries;
          DROP VIEW IF EXISTS temp.dict_tags;
@@ -335,6 +386,7 @@ pub fn search(conn: &Connection, typed: &str, limit: usize) -> Result<Vec<Found>
     Ok(tags
         .into_iter()
         .map(|(_, rank, tag)| Found {
+            insert: crate::prompt::quote(&tag.name.replace('_', " ")),
             tag,
             matched: matched(rank % 8),
         })
@@ -1289,6 +1341,57 @@ mod tests {
         let found = search(&conn, "kougan", 5).unwrap();
         assert_eq!((names(&found), found[0].tag.posts), (vec!["red_eyes"], 600));
         assert_eq!(searched(&conn, "akame"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_item_names_a_tag_by_its_name_or_an_alias_however_it_is_written() {
+        let (_dir, conn) = desk(false);
+        for written in ["red hair", "red_hair", "Red Hair", "redhead", "redhair"] {
+            assert_eq!(
+                resolve(&conn, written).unwrap(),
+                Some(("red_hair".to_owned(), Kind::General)),
+                "{written}"
+            );
+        }
+        assert_eq!(
+            resolve(&conn, "akashi sample").unwrap(),
+            Some(("akashi_sample".to_owned(), Kind::Character))
+        );
+        for written in ["赤髪", "hair", "red", "a lighthouse on a cliff", ""] {
+            assert_eq!(resolve(&conn, written).unwrap(), None, "{written}");
+        }
+    }
+
+    #[test]
+    fn an_item_names_the_users_own_tag_and_no_hidden_one_while_it_is_hidden() {
+        let (_dir, conn) = desk(false);
+        set_override(
+            &conn,
+            "my_lantern",
+            &values(Some("手提げ灯"), None, None),
+            5,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve(&conn, "my lantern").unwrap(),
+            Some(("my_lantern".to_owned(), Kind::Custom))
+        );
+        assert_eq!(resolve(&conn, "sample restricted").unwrap(), None);
+        let (_dir, conn) = desk(true);
+        assert_eq!(
+            resolve(&conn, "sample restricted").unwrap(),
+            Some(("sample_restricted".to_owned(), Kind::General))
+        );
+    }
+
+    #[test]
+    fn a_candidate_tells_what_to_write_for_it() {
+        let (_dir, conn) = desk(false);
+        let found = search(&conn, "redhead", 1).unwrap();
+        assert_eq!(found[0].insert, "red hair");
+        let json = serde_json::to_value(&found[0]).unwrap();
+        assert_eq!(json["insert"], "red hair");
+        assert_eq!(search(&conn, "t-sh", 1).unwrap()[0].insert, "t-shirt");
     }
 
     #[test]

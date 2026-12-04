@@ -26,6 +26,8 @@ use std::{
 };
 
 use crate::jobs::now;
+use crate::prompt::{self, Item};
+use image_desk_catalog::Family;
 use import::{Progress, Stage, State};
 use lookup::{Category, Detail, Found, Installed, Of, Refused, Tag, Values};
 use pins::Pins;
@@ -358,6 +360,32 @@ impl Tags {
     /// When the database fails.
     pub fn suggest(&self, typed: &str, limit: usize) -> Result<Vec<Found>, Refused> {
         lookup::search(&self.db(), typed, limit)
+    }
+
+    /// The items of `prompt`, a tag where the dictionary (or the user) names one.
+    ///
+    /// # Errors
+    ///
+    /// When the database fails.
+    pub fn items(&self, prompt: &str) -> Result<Vec<Item>, Refused> {
+        let conn = self.db();
+        let mut failed = None;
+        let items = prompt::items(prompt::parse(prompt), |written| {
+            lookup::resolve(&conn, written).unwrap_or_else(|error| {
+                failed.get_or_insert(error);
+                None
+            })
+        });
+        failed.map_or(Ok(items), Err)
+    }
+
+    /// What `prompt` is sent to a model of `family` as.
+    ///
+    /// # Errors
+    ///
+    /// When the database fails.
+    pub fn render(&self, prompt: &str, family: Family) -> Result<String, Refused> {
+        Ok(prompt::format(&self.items(prompt)?, family))
     }
 
     /// See [`lookup::categories`].

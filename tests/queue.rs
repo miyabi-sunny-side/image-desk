@@ -426,6 +426,56 @@ async fn a_finished_picture_is_drawn_before_the_drafts_that_wait_as_its_candidat
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_prompts_are_sent_as_the_family_reads_them_to_a_draft_and_its_finished_picture() {
+    let rig = Rig::start(false, false).await;
+    let written = "(red hair:1.2), a lighthouse (at night)";
+    let anima = r"(red hair:1.2), a lighthouse \(at night\)";
+    let moss = "red hair, a lighthouse (at night)";
+    for (model, sent) in [("anima-one", anima), ("moss-one", moss)] {
+        let (status, gacha) = rig
+            .post(
+                "/api/gachas",
+                &json!({"model": model, "positive": written, "negative": "blurry, (text:1.5)", "count": 1, "seed": 7}),
+            )
+            .await;
+        assert_eq!(status, 201, "{gacha}");
+        assert_eq!(gacha["recipe"]["positive"], written, "kept as written");
+        assert_eq!(gacha["recipe"]["sent"]["positive"], sent);
+        let done = rig.gacha_in(&gacha["id"], &["done"]).await;
+        let candidate = candidates(&done)[0].clone();
+        let (status, finished) = rig
+            .post("/api/finals", &json!({"candidate": candidate}))
+            .await;
+        assert_eq!(status, 201, "{finished}");
+        assert_eq!(finished["recipe"]["sent"]["positive"], sent);
+        rig.final_in(&finished["id"], "done").await;
+    }
+    let graphs: Vec<Value> = rig
+        .painter
+        .prompts()
+        .iter()
+        .map(|id| rig.painter.graph(id))
+        .collect();
+    let texts: Vec<&str> = graphs
+        .iter()
+        .map(|graph| {
+            graph["positive"]["inputs"]["text"]
+                .as_str()
+                .unwrap_or_default()
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [anima, anima, moss, moss],
+        "a draft and its finished picture alike"
+    );
+    assert_eq!(
+        graphs[2]["negative"]["inputs"]["text"], "blurry, text",
+        "no weights for MOSS-Image"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_stops_the_candidate_being_made_in_comfyui_and_the_others_are_never_given() {
     let rig = Rig::start(true, true).await;
     let gacha = rig.gacha("anima-one", 3, 1).await;
@@ -473,8 +523,11 @@ async fn cancelling_stops_the_candidate_being_made_in_comfyui_and_the_others_are
     let (_, finished) = rig
         .post("/api/finals", &json!({"candidate": candidates(&drawn)[0]}))
         .await;
+    // given and being made: one given but not begun is deleted from the queue instead
     rig.painter
-        .until("it is being made", |painter| painter.prompts().len() == 3)
+        .until("it is being made", |painter| {
+            painter.prompts().len() == 3 && painter.running().is_some()
+        })
         .await;
     let prompt = rig.painter.prompts()[2].clone();
     let (status, cancelled) = rig

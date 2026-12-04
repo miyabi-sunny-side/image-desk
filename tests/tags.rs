@@ -154,7 +154,7 @@ async fn the_dictionary_is_fetched_as_pinned_looked_up_and_kept_from_the_restric
         found["suggestions"][0],
         json!({"kind": "tag", "name": "red_hair", "type": "general", "category": "appearance",
                "slot": "appearance:hair", "posts": 700, "ja": "赤髪", "reading": "あかかみ",
-               "overridden": false, "matched": "reading"})
+               "overridden": false, "matched": "reading", "insert": "red hair"})
     );
     assert_eq!(suggested(&server, "とうだい").await, ["lighthouse"]);
     assert_eq!(suggested(&server, "light").await, ["lighthouse"]);
@@ -214,6 +214,93 @@ async fn the_dictionary_is_fetched_as_pinned_looked_up_and_kept_from_the_restric
     assert_eq!(listed["total"], 1);
     let (code, _) = get(&server, "/api/tags/entry?name=sample_restricted").await;
     assert_eq!(code, 200);
+}
+
+#[tokio::test]
+async fn a_prompt_is_read_by_the_dictionary_and_written_for_the_family_of_the_model() {
+    let home = tempfile::tempdir().unwrap();
+    let (_publisher, pins) = sources::publish(&home.path().join("work"));
+    let server = start(home.path(), &pins, false);
+    let written = "(red hair:1.2), sample painter, sample_restricted, a lighthouse (at night)";
+    let preview = |model: &'static str| {
+        let body = json!({"model": model, "positive": written, "negative": "blurry"});
+        let server = &server;
+        async move {
+            let (code, read) = send(
+                server,
+                reqwest::Method::POST,
+                "/api/prompts/preview",
+                Some(body),
+            )
+            .await;
+            assert_eq!(code, 200, "{read}");
+            read
+        }
+    };
+
+    // without a dictionary, brackets and weights alone are read
+    let read = preview("anima-turbo-v1.2").await;
+    assert!(
+        read["positive"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["kind"] == "text")
+    );
+    fetched(&server).await;
+
+    let read = preview("anima-turbo-v1.2").await;
+    assert_eq!(
+        (&read["family"], &read["weights"]),
+        (&json!("anima"), &json!(true))
+    );
+    let items = &read["positive"]["items"];
+    assert_eq!(
+        items[0],
+        json!({"kind": "tag", "text": "red hair", "name": "red_hair", "type": "general", "weight": 1.2, "break": false})
+    );
+    assert_eq!(
+        (&items[1]["name"], &items[1]["type"]),
+        (&json!("sample_painter"), &json!("artist"))
+    );
+    assert_eq!(
+        items[2],
+        json!({"kind": "text", "text": "sample_restricted", "weight": 1.0, "break": false}),
+        "hidden"
+    );
+    assert_eq!(
+        read["positive"]["sent"],
+        r"(red hair:1.2), @sample painter, sample_restricted, a lighthouse \(at night\)"
+    );
+    assert_eq!(read["positive"]["weights_left_out"], false);
+    assert_eq!(read["negative"]["sent"], "blurry");
+
+    let read = preview("illustrious-xl-v2.0").await;
+    assert_eq!(
+        read["positive"]["sent"],
+        r"(red hair:1.2), sample painter, sample_restricted, a lighthouse \(at night\)"
+    );
+    let read = preview("krea2-turbo").await;
+    assert_eq!(read["weights"], false);
+    assert_eq!(
+        read["positive"]["sent"],
+        "red hair, sample painter, sample_restricted, a lighthouse (at night)"
+    );
+    assert_eq!(read["positive"]["weights_left_out"], true);
+    let read = preview("moss-image-sft").await;
+    assert_eq!(
+        read["positive"]["sent"],
+        "red hair, @sample painter, sample_restricted, a lighthouse (at night)"
+    );
+
+    let (code, refused) = send(
+        &server,
+        reqwest::Method::POST,
+        "/api/prompts/preview",
+        Some(json!({"model": "missing", "positive": "x"})),
+    )
+    .await;
+    assert_eq!(code, 400, "{refused}");
 }
 
 #[tokio::test]

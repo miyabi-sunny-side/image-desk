@@ -7,13 +7,14 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::Desk;
 use crate::jobs::{Size, Status};
 use crate::orders::{self, Asked};
+use crate::prompt::{self, Item};
 use crate::queue::Kind;
 use crate::store::{FinalView, GachaView, Refused};
 
@@ -35,6 +36,7 @@ pub fn routes() -> Router<Desk> {
         .route("/finals/{id}/picture", get(final_picture))
         .route("/finals/{id}/small", get(final_small))
         .route("/queue", get(queue))
+        .route("/prompts/preview", post(preview))
 }
 
 /// An error, told with its status.
@@ -130,7 +132,12 @@ async fn add_gacha(
     asked: Result<Json<Asked>, JsonRejection>,
 ) -> Result<(StatusCode, Json<GachaView>), Failure> {
     let Json(asked) = asked.map_err(|rejection| unreadable(&rejection))?;
-    let (recipe, seeds) = orders::gacha(&desk.catalog, asked, random()).map_err(bad)?;
+    let render = |text: &str, family| {
+        desk.tags
+            .render(text, family)
+            .map_err(|error| format!("the prompt could not be written: {error:?}"))
+    };
+    let (recipe, seeds) = orders::gacha(&desk.catalog, asked, random(), &render).map_err(bad)?;
     if let Some(model) = desk.catalog.model(&recipe.model) {
         let paths = model.files.iter().map(|file| file.path.as_str());
         if let Ok(installed) = desk.comfyui.installed(paths).await {
@@ -259,6 +266,57 @@ async fn final_picture(State(desk): State<Desk>, Id(id): Id) -> Result<Response,
         Some(format!("image-desk-{id}.png")),
         bytes,
     ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Written {
+    /// The id of a model of the catalogs.
+    model: String,
+    positive: String,
+    #[serde(default)]
+    negative: String,
+}
+
+/// A prompt as it is read and as the model is sent it.
+#[derive(Debug, Serialize)]
+struct Read {
+    items: Vec<Item>,
+    sent: String,
+    /// Items are weighted, and the model reads no weights: they are left out.
+    weights_left_out: bool,
+}
+
+/// `POST /api/prompts/preview`: how the prompts are read, item by item, and what a model is
+/// sent: `{"model", "positive", "negative"?}`.
+async fn preview(
+    State(desk): State<Desk>,
+    written: Result<Json<Written>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, Failure> {
+    let Json(written) = written.map_err(|rejection| unreadable(&rejection))?;
+    let model = desk.catalog.model(&written.model).ok_or_else(|| {
+        bad(format!(
+            "model: there is no model `{}` in the catalogs",
+            written.model
+        ))
+    })?;
+    let family = model.family;
+    let weights = prompt::syntax(family).weights;
+    let read = |text: &str| -> Result<Read, Failure> {
+        let items = desk.tags.items(text)?;
+        Ok(Read {
+            sent: prompt::format(&items, family),
+            weights_left_out: !weights && items.iter().any(|item| (item.weight - 1.0).abs() > 1e-9),
+            items,
+        })
+    };
+    Ok(Json(json!({
+        "model": model.id,
+        "family": family,
+        "weights": weights,
+        "positive": read(&written.positive)?,
+        "negative": read(&written.negative)?,
+    })))
 }
 
 #[derive(Debug, Deserialize)]

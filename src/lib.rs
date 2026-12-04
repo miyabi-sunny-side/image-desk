@@ -9,6 +9,7 @@ pub mod jobs;
 pub mod models;
 pub mod orders;
 pub mod picture;
+pub mod prompt;
 pub mod queue;
 pub mod store;
 pub mod switches;

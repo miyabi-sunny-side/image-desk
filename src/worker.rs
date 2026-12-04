@@ -191,8 +191,8 @@ impl Worker {
             )));
         }
         let order = Order {
-            positive: &recipe.positive,
-            negative: &recipe.negative,
+            positive: &recipe.sent.positive,
+            negative: &recipe.sent.negative,
             seed: job.seed,
             settings: &recipe.settings,
             gacha: recipe.gacha,

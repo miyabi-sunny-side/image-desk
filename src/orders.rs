@@ -40,19 +40,35 @@ pub struct Asked {
 pub struct Recipe {
     pub model: String,
     pub family: Family,
+    /// The prompts as they were written.
     pub positive: String,
     pub negative: String,
+    /// The prompts as the family of the model was sent them.
+    pub sent: Prompts,
     pub settings: Settings,
     pub gacha: Gacha,
 }
 
+/// A positive and a negative prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Prompts {
+    pub positive: String,
+    pub negative: String,
+}
+
 /// The recipe of the gacha `asked` and the seeds of its candidates, by `catalog`; `random`
-/// chooses the first seed when it is not told.
+/// chooses the first seed when it is not told, and `render` writes a prompt as a family of
+/// models is sent it.
 ///
 /// # Errors
 ///
-/// Tells what of `asked` cannot be drawn.
-pub fn gacha(catalog: &Catalog, asked: Asked, random: u64) -> Result<(Recipe, Vec<u64>), String> {
+/// Tells what of `asked` cannot be drawn, or why a prompt could not be written.
+pub fn gacha(
+    catalog: &Catalog,
+    asked: Asked,
+    random: u64,
+    render: &dyn Fn(&str, Family) -> Result<String, String>,
+) -> Result<(Recipe, Vec<u64>), String> {
     let model = catalog
         .model(&asked.model)
         .ok_or_else(|| format!("model: there is no model `{}` in the catalogs", asked.model))?;
@@ -91,11 +107,19 @@ pub fn gacha(catalog: &Catalog, asked: Asked, random: u64) -> Result<(Recipe, Ve
         }
         None => random % (SEED_MAX - others + 1),
     };
+    let sent = Prompts {
+        positive: render(&asked.positive, model.family)?,
+        negative: render(&asked.negative, model.family)?,
+    };
+    if sent.positive.trim().is_empty() {
+        return Err("positive: the prompt holds no item".into());
+    }
     let recipe = Recipe {
         model: model.id.clone(),
         family: model.family,
         positive: asked.positive,
         negative: asked.negative,
+        sent,
         settings,
         gacha: model.gacha,
     };
@@ -130,6 +154,11 @@ models:
         .unwrap()
     }
 
+    /// Writes a prompt as it is.
+    fn plain() -> impl Fn(&str, Family) -> Result<String, String> {
+        |text, _| Ok(text.to_owned())
+    }
+
     fn asked() -> Asked {
         Asked {
             model: "one".into(),
@@ -144,7 +173,7 @@ models:
 
     #[test]
     fn a_gacha_takes_the_settings_the_catalog_recommends_for_its_model_now() {
-        let (recipe, _) = gacha(&catalog(), asked(), 0).unwrap();
+        let (recipe, _) = gacha(&catalog(), asked(), 0, &plain()).unwrap();
         assert_eq!(
             recipe,
             Recipe {
@@ -152,6 +181,10 @@ models:
                 family: Family::Anima,
                 positive: "a lighthouse on a cliff".into(),
                 negative: String::new(),
+                sent: Prompts {
+                    positive: "a lighthouse on a cliff".into(),
+                    negative: String::new(),
+                },
                 settings: Settings {
                     width: 1024,
                     height: 1344,
@@ -166,6 +199,40 @@ models:
     }
 
     #[test]
+    fn the_prompts_are_kept_as_written_and_as_the_family_of_the_model_is_sent_them() {
+        let render =
+            |text: &str, family: Family| Ok(format!("{family:?}: {}", text.to_uppercase()));
+        let asked = Asked {
+            negative: "blurry".into(),
+            ..asked()
+        };
+        let (recipe, _) = gacha(&catalog(), asked, 0, &render).unwrap();
+        assert_eq!(recipe.positive, "a lighthouse on a cliff");
+        assert_eq!(
+            recipe.sent,
+            Prompts {
+                positive: "Anima: A LIGHTHOUSE ON A CLIFF".into(),
+                negative: "Anima: BLURRY".into(),
+            }
+        );
+        let separators = Asked {
+            positive: " , \n ,".into(),
+            ..self::asked()
+        };
+        let render = |text: &str, _: Family| Ok(text.replace([',', '\n'], "").trim().to_owned());
+        let error = gacha(&catalog(), separators, 0, &render).unwrap_err();
+        assert!(
+            error.contains("positive"),
+            "nothing is left to send: {error}"
+        );
+        let refuse = |_: &str, _: Family| Err("the dictionary failed".to_owned());
+        assert_eq!(
+            gacha(&catalog(), self::asked(), 0, &refuse).unwrap_err(),
+            "the dictionary failed"
+        );
+    }
+
+    #[test]
     fn the_size_asked_for_takes_the_place_of_the_one_recommended() {
         let asked = Asked {
             width: Some(832),
@@ -173,20 +240,20 @@ models:
             negative: "blurry".into(),
             ..asked()
         };
-        let (recipe, _) = gacha(&catalog(), asked, 0).unwrap();
+        let (recipe, _) = gacha(&catalog(), asked, 0, &plain()).unwrap();
         assert_eq!((recipe.settings.width, recipe.settings.height), (832, 1216));
         assert_eq!(recipe.negative, "blurry");
     }
 
     #[test]
     fn the_candidates_have_the_seeds_that_follow_the_one_asked_for() {
-        let (_, seeds) = gacha(&catalog(), asked(), 0).unwrap();
+        let (_, seeds) = gacha(&catalog(), asked(), 0, &plain()).unwrap();
         assert_eq!(seeds, [1000, 1001, 1002]);
         let last = Asked {
             seed: Some(SEED_MAX - 2),
             ..asked()
         };
-        let (_, seeds) = gacha(&catalog(), last, 0).unwrap();
+        let (_, seeds) = gacha(&catalog(), last, 0, &plain()).unwrap();
         assert_eq!(seeds, [SEED_MAX - 2, SEED_MAX - 1, SEED_MAX]);
     }
 
@@ -197,16 +264,16 @@ models:
             count: 25,
             ..asked()
         };
-        let (_, seeds) = gacha(&catalog(), unseeded(), 12_345).unwrap();
+        let (_, seeds) = gacha(&catalog(), unseeded(), 12_345, &plain()).unwrap();
         assert_eq!(seeds.len(), 25);
         assert!(
             seeds.windows(2).all(|pair| pair[1] == pair[0] + 1),
             "{seeds:?}"
         );
-        let (_, other) = gacha(&catalog(), unseeded(), 67_890).unwrap();
+        let (_, other) = gacha(&catalog(), unseeded(), 67_890, &plain()).unwrap();
         assert_ne!(seeds[0], other[0], "another choice, another seed");
         for random in [0, u64::MAX, SEED_MAX, SEED_MAX - 24, SEED_MAX + 1] {
-            let (_, seeds) = gacha(&catalog(), unseeded(), random).unwrap();
+            let (_, seeds) = gacha(&catalog(), unseeded(), random, &plain()).unwrap();
             assert!(seeds[24] <= SEED_MAX, "{random}: {seeds:?}");
         }
     }
@@ -271,7 +338,8 @@ models:
                 "seed",
             ),
         ] {
-            let error = gacha(&catalog(), asked.clone(), 0).expect_err(&format!("{asked:?}"));
+            let error =
+                gacha(&catalog(), asked.clone(), 0, &plain()).expect_err(&format!("{asked:?}"));
             assert!(error.contains(named), "{asked:?}: {error}");
         }
         // the sides at the ends of what is allowed
@@ -281,6 +349,6 @@ models:
             count: COUNT_MAX,
             ..asked()
         };
-        assert!(gacha(&catalog(), edges, 0).is_ok());
+        assert!(gacha(&catalog(), edges, 0, &plain()).is_ok());
     }
 }

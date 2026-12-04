@@ -137,7 +137,8 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | Method and path | What it does |
 | --- | --- |
 | `GET /api/models` | The models of the catalogs, with whether each can be drawn with. |
-| `POST /api/gachas` | Draws a gacha: `{"model", "positive", "negative"?, "width"?, "height"?, "count", "seed"?}`. Answers 201 with the gacha and its waiting candidates. |
+| `POST /api/gachas` | Draws a gacha: `{"model", "positive", "negative"?, "width"?, "height"?, "count", "seed"?}`. Answers 201 with the gacha and its waiting candidates. Its `recipe` keeps the prompts as written (`positive`, `negative`) and as the model is sent them (`sent`), as [Prompts](#prompts) tells. |
+| `POST /api/prompts/preview` | How prompts are read and what a model is sent: `{"model", "positive", "negative"?}`. Answers the `family`, whether it reads `weights`, and for each prompt its `items` (`kind` `tag` or `text`, what was written as `text`, the tag's `name` and `type`, the `weight`, and whether a line `break` follows), the text `sent`, and whether weights are left out (`weights_left_out`). Quick enough to call at each key. |
 | `GET /api/gachas?before=&limit=` | The gachas, newest first, each with its candidates (default 20, at most 100). |
 | `GET /api/gachas/{id}` | One gacha with its candidates. Each candidate tells the finished picture last asked for from it (`final`: `{"id", "state"}` or `null`). |
 | `POST /api/gachas/{id}/cancel` | Cancels the candidates of the gacha that are still to be drawn. |
@@ -155,7 +156,7 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `POST /api/tags/dictionary/fetch` | Fetches the tag dictionary anew in the background. Answers 202, or 409 while a fetch runs. |
 | `POST /api/tags/dictionary/cancel` | Stops the fetch running. The dictionary in use stays. |
 | `DELETE /api/tags/dictionary` | Removes the tag dictionary. The user's overrides stay. Answers 409 while a fetch runs. |
-| `GET /api/tags/suggest?q=&limit=` | The candidates for what is typed (default 20, at most 100), each with `kind` (`tag`), `name`, `type`, `category`, `slot`, `posts`, `ja`, `reading`, whether it is `overridden`, and what of it `matched` (`name`, `alias`, `ja` or `reading`). |
+| `GET /api/tags/suggest?q=&limit=` | The candidates for what is typed (default 20, at most 100), each with `kind` (`tag`), `name`, `type`, `category`, `slot`, `posts`, `ja`, `reading`, whether it is `overridden`, what of it `matched` (`name`, `alias`, `ja` or `reading`), and what to write in a prompt when it is chosen (`insert`, such as `red hair`). |
 | `GET /api/tags/categories` | The categories of the tags and their slots, with how many tags each holds. |
 | `GET /api/tags?slot=&offset=&limit=` | The tags of a slot (or of a category, with `category=` instead), the most used first (default 50, at most 500), and how many there are (`total`). |
 | `GET /api/tags/entry?name=` | One tag, with its aliases, its other Japanese names (`ja_more`), what the dictionary says of it (`dictionary`) and the user's override (`override`). |
@@ -184,6 +185,42 @@ Then read the gachas or finished pictures you show again.
 curl -s -X POST http://127.0.0.1:5020/api/gachas -H 'content-type: application/json' \
   -d '{"model": "anima-turbo-v1.2", "positive": "a lighthouse on a cliff at dusk", "count": 25}'
 ```
+
+## Prompts
+
+A prompt is written one way for every model: items separated by commas or line breaks. An item
+is a tag, by a name or an alias of the [tag dictionary](#tag-dictionary) written with spaces or
+underscores (`red hair`, `red_hair` and `redhead` are the same tag), or text, which is sent as it
+is written. Either can be weighted:
+
+- `(red hair:1.2)` sets the weight of what the brackets hold, and `(red hair, blue eyes:0.8)`
+  weighs each item inside;
+- `(red hair)` multiplies the weight by 1.1 when the brackets hold the whole item, and nested
+  brackets multiply again, while a number inside sets the weight anew, as ComfyUI reads them;
+- a bracket with a weight inside an item splits it where it stands: `red (hair:1.2)` is two
+  items.
+
+Any other bracket is part of the item, as in `akagi (kancolle)`, as is a bracket left open or one
+that closes nothing. `\(`, `\)`, `\,` and `\\` write a bracket, a comma and a backslash. Without a
+dictionary every item is text; the brackets and weights are read all the same. While the
+[restricted categories](#restricted-categories) are off, their tags are read as text.
+
+When a gacha is asked for, the server keeps its prompts as written and writes them for the
+family of its model; its drafts and their finished pictures are all sent that text. A gacha of
+an earlier version is sent its prompts as they were written, so it draws the same pictures.
+
+| Family | Tags | Artists | Weights | Brackets in text | Why |
+| --- | --- | --- | --- | --- | --- |
+| `sdxl` | Spaces for underscores; score tags (`score_9`) keep theirs | As their name | `(red hair:1.2)` | Escaped: `\(` | The CLIP encoders, whose weights ComfyUI reads; the cards of Illustrious XL write Danbooru tags with spaces |
+| `anima` | As `sdxl` | `@name` | `(red hair:1.2)`; the card advises higher weights than for SDXL, such as 2 | Escaped | [Anima's card](https://huggingface.co/circlestone-labs/Anima): lowercase tags with spaces but for the score tags, artists with `@`; ComfyUI scales the output of its LLM adapter by the weights |
+| `krea2` | Spaces for underscores | As their name | Left out | As written | Qwen3-VL, whose tokenizer ComfyUI runs without weights, so a weight would reach the model as text; Krea 2 is prompted in natural language |
+| `moss-image` | As `sdxl` | `@name` | Left out | As written | Qwen3.5, run without weights as well; [MOSS-Image's user guide](https://github.com/OpenMOSS/MOSS-Image/blob/main/USERGUIDE.md) writes tag sequences as Anima does (`@foo bar`) |
+
+The items are joined by `, `, and a line break between two items is kept. Text keeps its case
+and its underscores. Compared with sending a plain prompt as it is, the spaces around commas are
+evened out, the tags of the dictionary are written as the family writes them, a bracket around
+part of an item without a number is text (ComfyUI would have read it as emphasis), and weights
+are left out for `krea2` and `moss-image`, which would have read them as text.
 
 ## Tag dictionary
 

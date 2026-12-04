@@ -276,7 +276,7 @@ export interface Shortcut {
 
 /** The groups of the keys each screen has, in the order the help lists them. */
 export const GROUPS: Record<
-  "gacha" | "settings" | "sets",
+  "gacha" | "settings" | "sets" | "loras",
   Shortcut["group"][]
 > = {
   gacha: [
@@ -291,6 +291,7 @@ export const GROUPS: Record<
   ],
   settings: ["語を探す", "履歴", "全般"],
   sets: ["履歴", "全般"],
+  loras: ["履歴", "全般"],
 };
 
 /** The lines of the help, with the keys of macOS when `mac`. */

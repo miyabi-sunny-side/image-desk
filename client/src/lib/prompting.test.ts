@@ -4,6 +4,9 @@ import {
   added,
   confirmed,
   items,
+  loraOf,
+  lorasIn,
+  removedLora,
   names,
   removed,
   tagOf,
@@ -297,5 +300,65 @@ describe("a tag taken out", () => {
 
   it("is nothing where the tag is not", () => {
     expect(take("red hair, smile", "sky")).toBeNull();
+  });
+});
+
+describe("the LoRAs of a prompt", () => {
+  it("are read from their items, with the strength written or none", () => {
+    expect(loraOf("<lora:sea_view:0.8>")).toEqual({
+      name: "sea_view",
+      strength: 0.8,
+    });
+    expect(loraOf("<lora:sea_view>")).toEqual({
+      name: "sea_view",
+      strength: null,
+    });
+    expect(loraOf("<lora:sea_view:-1.5>")?.strength).toBe(-1.5);
+    expect(loraOf("sea view")).toBeNull();
+    expect(lorasIn("sky, <lora:sea_view:0.8>\n<lora:soft_light>, sea")).toEqual(
+      new Set(["sea_view", "soft_light"]),
+    );
+  });
+
+  it("go up and down by 0.1 by the keys of the weight, from their own strength when none is written", () => {
+    const step = (written: string, steps: number) => {
+      const [text, caret] = at(written);
+      return applied(
+        text,
+        reweighed(text, caret, steps, (name) =>
+          name === "soft_light" ? 0.6 : 1,
+        ),
+      );
+    };
+    expect(step("sky, <lora:sea_v|iew:0.8>, sea", 1)).toBe(
+      "sky, <lora:sea_v|iew:0.9>, sea",
+    );
+    expect(step("<lora:sea_view:0.|8>", -1)).toBe("<lora:sea_view:0.7>|");
+    expect(step("<lora:soft_li|ght>", 1)).toBe("<lora:soft_li|ght:0.7>");
+    expect(step("<lora:soft_light>|", -1)).toBe("<lora:soft_light:0.5>|");
+    // 1 stays written, and the strength stays within -5 and 5
+    expect(step("<lora:sea_v|iew:0.9>", 1)).toBe("<lora:sea_v|iew:1>");
+    expect(step("<lora:sea_v|iew:5>", 1)).toBe("<lora:sea_v|iew:5>");
+    expect(step("<lora:sea_v|iew:-5>", -1)).toBe("<lora:sea_v|iew:-5>");
+    expect(step("<lora:sea_v|iew:0.1>", -2)).toBe("<lora:sea_v|iew:-0.1>");
+  });
+
+  it("go out with the trained words they were put in with, while those follow as they were", () => {
+    const take = (text: string) => {
+      const edit = removedLora(text, "sea_view", ["soft light", "calm sea"]);
+      return edit === null ? null : applied(text, edit);
+    };
+    expect(take("sky, <lora:sea_view:0.8>, soft light, calm sea, boat")).toBe(
+      "sky, |boat",
+    );
+    expect(take("sky, <lora:sea_view:0.8>, soft light, calm sea")).toBe("sky|");
+    // the words changed or moved: they are the user's now
+    expect(take("sky, <lora:sea_view:0.8>, soft light, boat, calm sea")).toBe(
+      "sky, |soft light, boat, calm sea",
+    );
+    expect(take("<lora:sea_view>, (soft light:1.2), calm sea")).toBe(
+      "|(soft light:1.2), calm sea",
+    );
+    expect(take("sky, sea")).toBeNull();
   });
 });

@@ -8,6 +8,7 @@
 
   import { completions, type Completion } from "./api";
   import { caretPoint } from "./caret";
+  import { loras } from "./loras.svelte";
   import { portal } from "./portal";
   import { pageWriting, write } from "./editing";
   import { fields, type FieldId } from "./fields.svelte";
@@ -31,9 +32,12 @@
     error,
     element = $bindable(null),
     aside,
+    model,
   }: {
     id: string;
     label: string;
+    /** The model whose LoRAs the candidates offer too. */
+    model?: string | null;
     /** What stands beside the label of a prompt of the form, given which it is. */
     aside?: Snippet<[FieldId]>;
     value?: string;
@@ -109,7 +113,7 @@
     const turn = asked;
     let answer: Completion[];
     try {
-      answer = await completions(item.query, mine.signal);
+      answer = await completions(item.query, mine.signal, model);
     } catch {
       return;
     }
@@ -219,6 +223,7 @@
           element.value,
           element.selectionStart,
           act === "heavier" ? 1 : -1,
+          (name) => loras.strengthOf(name),
         );
         if (edit !== null) {
           write(element, edit);
@@ -228,8 +233,27 @@
     }
   }
 
+  /** What a candidate tells under its name. */
   function describe(candidate: Completion): string {
-    return candidate.kind === "set" ? candidate.insert : (candidate.ja ?? "");
+    switch (candidate.kind) {
+      case "tag":
+        return candidate.ja ?? "";
+      case "lora":
+        return candidate.title;
+      default:
+        return candidate.insert;
+    }
+  }
+
+  /** The mark of a candidate that is no tag. */
+  const MARKS: Record<string, string> = {
+    set: "[SET]",
+    lora: "[LoRA]",
+    character: "[キャラ]",
+  };
+
+  function keyOf(candidate: Completion): string {
+    return `${candidate.kind}:${candidate.kind === "tag" ? candidate.name : candidate.id}`;
   }
 </script>
 
@@ -276,7 +300,7 @@
       style:max-height={place === null ? undefined : `${place.height}px`}
       style:visibility={place === null ? "hidden" : undefined}
     >
-      {#each found as candidate, index (`${candidate.kind}:${candidate.kind === "set" ? candidate.id : candidate.name}`)}
+      {#each found as candidate, index (keyOf(candidate))}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <li
           id="{id}-option-{index}"
@@ -287,10 +311,7 @@
           onclick={() => choose(candidate)}
         >
           <span class="line">
-            {#if candidate.kind === "set"}
-              <span class="mark">[SET]</span>
-              <span class="name">{candidate.label}</span>
-            {:else}
+            {#if candidate.kind === "tag"}
               <span class="name">{candidate.insert}</span>
               {#if candidate.matched === "alias"}
                 <span class="alias">別名で一致</span>
@@ -299,10 +320,22 @@
                 <span class="slot">{slotName(candidate.slot)}</span>
                 <span class="posts">{postCount(candidate.posts)}</span>
               </span>
+            {:else}
+              <span class="mark">{MARKS[candidate.kind]}</span>
+              <span class="name"
+                >{candidate.kind === "set"
+                  ? candidate.label
+                  : candidate.name}</span
+              >
+              {#if candidate.kind === "lora"}
+                <span class="about">
+                  <span class="posts">強度 {candidate.strength}</span>
+                </span>
+              {/if}
             {/if}
           </span>
           {#if describe(candidate) !== ""}
-            <span class={candidate.kind === "set" ? "ja body" : "ja"}
+            <span class={candidate.kind === "tag" ? "ja" : "ja body"}
               >{describe(candidate)}</span
             >
           {/if}

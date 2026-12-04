@@ -325,6 +325,12 @@ async fn a_lora_is_fetched_stopped_kept_over_a_restart_taken_up_again_and_remove
         )
     );
     assert_eq!(lora["preview"]["level"], 1, "for all ages");
+    assert!(
+        lora["insert"]
+            .as_str()
+            .is_some_and(|insert| insert.starts_with("<lora:sample_lighthouse_style:1>")),
+        "written as a completion writes it: {lora}"
+    );
     assert_eq!(
         lora["page"],
         format!("{base}/models/2001?modelVersionId={ANIMA}")

@@ -25,6 +25,8 @@
   import HistoryModal from "./lib/HistoryModal.svelte";
   import SetEditor from "./lib/SetEditor.svelte";
   import SetsScreen from "./lib/SetsScreen.svelte";
+  import LorasScreen from "./lib/LorasScreen.svelte";
+  import { loras } from "./lib/loras.svelte";
 
   type Region = "candidates" | "finals";
 
@@ -43,19 +45,28 @@
     void loadDesk();
     void feed.start();
     dictionary.start();
+    loras.start();
     const following = follow();
     return () => {
       feed.stop();
       dictionary.stop();
+      loras.stop();
       following();
     };
   });
 
-  /** A fetch of the tag dictionary running, told in the header wherever the page is. */
+  /** A fetch of the tag dictionary or a LoRA running, told in the header wherever the page
+   * is. */
   const activity = $derived.by(() => {
     const progress = dictionary.status?.fetch;
     if (progress === undefined || progress.state !== "running") {
-      return null;
+      const lora = loras.fetching;
+      if (lora === null) {
+        return null;
+      }
+      return lora.share === null
+        ? "LoRA 取得中"
+        : `LoRA ${Math.round(lora.share * 100)}%`;
     }
     // the share is of the stage, so the stage is told with it
     const stage =
@@ -386,6 +397,11 @@
       onopen: () => go("sets"),
     },
     {
+      label: "LoRA",
+      current: router.screen === "loras",
+      onopen: () => go("loras"),
+    },
+    {
       label: "設定",
       current: router.screen === "settings",
       onopen: () => go("settings"),
@@ -414,6 +430,8 @@
     <Settings />
   {:else if router.screen === "sets"}
     <SetsScreen />
+  {:else if router.screen === "loras"}
+    <LorasScreen />
   {:else}
     <aside class="side">
       <GachaForm />

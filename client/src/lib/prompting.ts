@@ -164,12 +164,18 @@ function written(weight: number): string {
 /** The edit that raises (`steps` > 0) or lowers the weight of the item at `caret` of `text` by
  * 0.1 a step, as `(x:w)`: of the brackets with a weight the caret is in or just after, else of
  * the item, whose `(x)` around it count 1.1 each. Back at 1 the brackets go. Null where there is
- * no item. */
+ * no item. A LoRA's item has its strength stepped instead, from `strengthOf` its name when none
+ * is written. */
 export function reweighed(
   text: string,
   caret: number,
   steps: number,
+  strengthOf: (name: string) => number = () => 1,
 ): Edit | null {
+  const lora = restrengthed(text, caret, steps, strengthOf);
+  if (lora !== undefined) {
+    return lora;
+  }
   const escaped = escapes(text);
   const groups = brackets(text, escaped)
     // a caret just after the brackets is where the last step left it
@@ -429,11 +435,97 @@ export function added(text: string, caret: number, insert: string): Edit {
  * it, else the one before it; null where no item names it. */
 export function removed(text: string, name: string): Edit | null {
   const item = items(text).find((one) => tagOf(one.text) === name);
-  if (item === undefined) {
+  return item === undefined ? null : cut(text, item.start, item.end);
+}
+
+/** How a LoRA is written as an item: `<lora:name>` or `<lora:name:strength>`. */
+const LORA = /^<lora:([^:>]+)(?::([^>]*))?>$/i;
+
+/** The LoRA an item written as `text` names, and the strength written, if one is. */
+export function loraOf(
+  text: string,
+): { name: string; strength: number | null } | null {
+  const found = LORA.exec(text.trim());
+  if (found === null) {
     return null;
   }
-  let from = item.start;
-  let to = item.end;
+  const written = found[2]?.trim() ?? "";
+  const strength = written === "" ? Number.NaN : Number(written);
+  return {
+    name: found[1],
+    strength: Number.isFinite(strength) ? strength : null,
+  };
+}
+
+/** The names of the LoRAs the items of `text` name. */
+export function lorasIn(text: string): Set<string> {
+  const found = new Set<string>();
+  for (const item of items(text)) {
+    const lora = loraOf(item.text);
+    if (lora !== null) {
+      found.add(lora.name);
+    }
+  }
+  return found;
+}
+
+/** How far the strength of a LoRA goes either way. */
+const STRENGTH_MOST = 5;
+
+/** The edit that steps the strength of the LoRA whose item `caret` is in or just after by 0.1
+ * a step, within -5 and 5, from `strengthOf` its name when none is written; undefined where the
+ * caret is in no LoRA's item. The caret stays on its letter of the name, else goes after it. */
+function restrengthed(
+  text: string,
+  caret: number,
+  steps: number,
+  strengthOf: (name: string) => number,
+): Edit | undefined {
+  const item = items(text).find(
+    (one) => one.start <= caret && caret <= one.end,
+  );
+  const lora = item === undefined ? null : loraOf(item.text);
+  if (item === undefined || lora === null) {
+    return undefined;
+  }
+  const from = lora.strength ?? strengthOf(lora.name);
+  const moved = Math.round((from + steps * STEP) * 10) / 10;
+  const strength = Math.min(Math.max(moved, -STRENGTH_MOST), STRENGTH_MOST);
+  const head = `<lora:${lora.name}`;
+  const insert = `${head}:${written(strength)}>`;
+  return {
+    from: item.start,
+    to: item.end,
+    insert,
+    caret:
+      caret - item.start <= head.length ? caret : item.start + insert.length,
+  };
+}
+
+/** The edit that takes the LoRA `name` out of `text`, with the trained `words` it was put in
+ * with while they follow it as they were written; null where no item names it. */
+export function removedLora(
+  text: string,
+  name: string,
+  words: readonly string[],
+): Edit | null {
+  const all = items(text);
+  const at = all.findIndex((one) => loraOf(one.text)?.name === name);
+  if (at < 0) {
+    return null;
+  }
+  const followed =
+    words.length > 0 &&
+    words.every((word, index) => all[at + 1 + index]?.text === word);
+  const last = all[followed ? at + words.length : at];
+  return cut(text, all[at].start, last.end);
+}
+
+/** The edit that takes what lies from `start` to `end` of `text` out, with the comma after it,
+ * else the one before it. */
+function cut(text: string, start: number, end: number): Edit {
+  let from = start;
+  let to = end;
   let after = to;
   while (after < text.length && text[after] === " ") {
     after += 1;

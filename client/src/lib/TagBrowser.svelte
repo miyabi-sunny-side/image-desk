@@ -10,6 +10,7 @@
     findTags,
     listTags,
     type ListedTag,
+    type Lora,
     type TagCompletion,
   } from "./api";
   import { dictionary } from "./dictionary.svelte";
@@ -20,16 +21,28 @@
   import OverrideEditor from "./OverrideEditor.svelte";
   import { overrides } from "./overrides.svelte";
   import { panels } from "./panels.svelte";
-  import { added, names, removed } from "./prompting";
+  import { loras } from "./loras.svelte";
+  import { chosenFamily, familyLabel } from "./models.svelte";
+  import {
+    added,
+    items,
+    lorasIn,
+    names,
+    removed,
+    removedLora,
+  } from "./prompting";
   import { go } from "./router.svelte";
   import { categoryName, slotName } from "./slots";
   import { postCount } from "./words";
 
-  /** A category, or a slot of one: what the words are of. */
+  /** A category, or a slot of one, or the LoRAs: what the words are of. */
   interface Place {
-    kind: "category" | "slot";
+    kind: "category" | "slot" | "lora";
     id: string;
   }
+
+  /** The LoRAs, at the head of the places. */
+  const LORAS: Place = { kind: "lora", id: "lora" };
 
   type Word = ListedTag | TagCompletion;
 
@@ -54,12 +67,30 @@
   const none = $derived(
     dictionary.state === "ready" && dictionary.status?.installed === null,
   );
-  const places = $derived(
-    overrides.categories.flatMap((category): Place[] => [
+  const places = $derived([
+    LORAS,
+    ...overrides.categories.flatMap((category): Place[] => [
       { kind: "category", id: category.id },
       ...category.slots.map((slot): Place => ({ kind: "slot", id: slot.id })),
     ]),
+  ]);
+
+  const onLoras = $derived(place?.kind === "lora");
+  /** The LoRAs of the family of the model chosen, narrowed by what is typed. */
+  const family = $derived(chosenFamily());
+  const loraRows = $derived(
+    loras
+      .usable(family)
+      .filter((lora) =>
+        `${lora.name} ${lora.title}`
+          .toLowerCase()
+          .includes(typed.trim().toLowerCase()),
+      ),
   );
+  /** The LoRAs the prompt names already: a LoRA goes into the prompt, never the negative. */
+  const heldLoras = $derived(lorasIn(form.draft.positive));
+  /** How many rows the words show. */
+  const count = $derived(onLoras ? loraRows.length : words.length);
   /** The tags the field the words go to names already. */
   const held = $derived(names(form.draft[fields.last]));
   const searching = $derived(everywhere && typed.trim() !== "");
@@ -73,7 +104,7 @@
         place === null ||
         !places.some((one) => one.kind === place?.kind && one.id === place.id)
       ) {
-        place = places.find((one) => one.kind === "slot") ?? null;
+        place = places.find((one) => one.kind === "slot") ?? LORAS;
       }
     });
   });
@@ -125,7 +156,11 @@
       reading = "loading";
     }
     try {
-      if (searching) {
+      if (place?.kind === "lora" && !searching) {
+        // the LoRAs are the page's, read by their own
+        words = [];
+        total = 0;
+      } else if (searching) {
         const found = await findTags(typed, mine.signal);
         if (turn !== asked) {
           return;
@@ -164,6 +199,26 @@
   function close() {
     panels.tags = false;
     fields.element()?.focus();
+  }
+
+  /** Puts `lora` into the prompt at its caret, with its trained words, or takes it out with
+   * them when it is there. */
+  function toggleLora(lora: Lora, index: number) {
+    const field = fields.element("positive");
+    if (field === null) {
+      return;
+    }
+    const words = items(lora.insert)
+      .slice(1)
+      .map((item) => item.text);
+    const edit = heldLoras.has(lora.name)
+      ? removedLora(field.value, lora.name, words)
+      : added(field.value, field.selectionStart, lora.insert);
+    if (edit !== null) {
+      write(field, edit);
+    }
+    cursor = index;
+    void tick().then(() => wordButton(index)?.focus());
   }
 
   /** Puts `word` into the field used last at its caret, or takes it out when it is there. */
@@ -220,17 +275,17 @@
   /** Moves the keys `by` words; past the last, to reading more of them. */
   function moveWord(by: number) {
     const more = panel?.querySelector<HTMLElement>("[data-more]");
-    if (by > 0 && cursor === words.length - 1 && more != null) {
+    if (by > 0 && cursor === count - 1 && more != null) {
       more.focus();
       return;
     }
-    cursor = Math.min(Math.max(cursor + by, 0), words.length - 1);
+    cursor = Math.min(Math.max(cursor + by, 0), count - 1);
     wordButton(cursor)?.focus();
   }
 
   function intoWords() {
-    if (words.length > 0) {
-      wordButton(Math.min(cursor, words.length - 1))?.focus();
+    if (count > 0) {
+      wordButton(Math.min(cursor, count - 1))?.focus();
     }
   }
 
@@ -293,7 +348,7 @@
           placeButton(place)?.focus();
           return true;
         }
-        if (key === "e" && target?.dataset.word !== undefined) {
+        if (key === "e" && target?.dataset.word !== undefined && !onLoras) {
           editing = words[Number(target.dataset.word)]?.name ?? undefined;
           return true;
         }
@@ -334,7 +389,14 @@
   }
 
   function placeName(of: Place): string {
-    return of.kind === "category" ? categoryName(of.id) : slotName(of.id);
+    switch (of.kind) {
+      case "lora":
+        return "LoRA";
+      case "category":
+        return categoryName(of.id);
+      default:
+        return slotName(of.id);
+    }
   }
 </script>
 
@@ -350,7 +412,9 @@
   <div class="head">
     <h2 class="title">語を選ぶ</h2>
     <span class="target"
-      >{fields.last === "positive" ? "プロンプト" : "ネガティブ"}へ</span
+      >{onLoras || fields.last === "positive"
+        ? "プロンプト"
+        : "ネガティブ"}へ</span
     >
     <button
       class="icon-btn"
@@ -383,113 +447,155 @@
         }}>設定を開く</a
       >
     </p>
-  {:else}
-    <div class="filter">
-      <input
-        id="tag-browser-filter"
-        type="search"
-        autocomplete="off"
-        spellcheck="false"
-        placeholder="絞り込む"
-        aria-label="語を絞り込む"
-        bind:value={typed}
-      />
-      <div class="scope" role="group" aria-label="絞り込む範囲">
-        <button
-          type="button"
-          aria-pressed={!everywhere}
-          onclick={() => (everywhere = false)}>この区分</button
-        >
-        <button
-          type="button"
-          aria-pressed={everywhere}
-          onclick={() => (everywhere = true)}>辞典全体</button
-        >
-      </div>
+  {/if}
+  <div class="filter">
+    <input
+      id="tag-browser-filter"
+      type="search"
+      autocomplete="off"
+      spellcheck="false"
+      placeholder="絞り込む"
+      aria-label="語を絞り込む"
+      bind:value={typed}
+    />
+    <div class="scope" role="group" aria-label="絞り込む範囲">
+      <button
+        type="button"
+        aria-pressed={!everywhere}
+        onclick={() => (everywhere = false)}>この区分</button
+      >
+      <button
+        type="button"
+        aria-pressed={everywhere}
+        onclick={() => (everywhere = true)}>辞典全体</button
+      >
     </div>
-    <div class="panes">
-      <ul class="places" aria-label="分類と区分">
-        {#each places as one (`${one.kind}:${one.id}`)}
-          <li class={one.kind}>
-            <button
-              type="button"
-              data-place="{one.kind}:{one.id}"
-              tabindex={one.kind === place?.kind && one.id === place?.id
-                ? 0
-                : -1}
-              aria-current={one.kind === place?.kind && one.id === place?.id
-                ? "true"
-                : undefined}
-              onclick={() => (place = one)}>{placeName(one)}</button
-            >
-          </li>
-        {/each}
-      </ul>
-      <div class="words" aria-busy={reading === "loading"}>
-        {#if reading === "error"}
+  </div>
+  <div class="panes">
+    <ul class="places" aria-label="分類と区分">
+      {#each places as one (`${one.kind}:${one.id}`)}
+        <li class={one.kind}>
+          <button
+            type="button"
+            data-place="{one.kind}:{one.id}"
+            tabindex={one.kind === place?.kind && one.id === place?.id ? 0 : -1}
+            aria-current={one.kind === place?.kind && one.id === place?.id
+              ? "true"
+              : undefined}
+            onclick={() => (place = one)}>{placeName(one)}</button
+          >
+        </li>
+      {/each}
+    </ul>
+    <div class="words" aria-busy={reading === "loading"}>
+      {#if onLoras && !searching}
+        {#if loraRows.length === 0}
           <p class="state-line">
-            読み込めませんでした
-            <button class="btn" type="button" onclick={() => void read(false)}
-              >再試行</button
+            {family === null
+              ? "モデルを選ぶと、その系統のLoRAが出ます"
+              : typed.trim() === ""
+                ? `${familyLabel(family)}のLoRAはありません`
+                : "当たるLoRAがありません"}
+            <a
+              href="/loras"
+              onclick={(event) => {
+                event.preventDefault();
+                panels.tags = false;
+                go("loras");
+              }}>LoRAの画面を開く</a
             >
-          </p>
-        {:else if reading === "ready" && words.length === 0}
-          <p class="state-line">
-            {typed.trim() === "" ? "語がありません" : "当たる語がありません"}
           </p>
         {/if}
-        <ul aria-label={searching ? "辞典全体で当たった語" : "語"}>
-          {#each words as word, index (word.name)}
+        <ul aria-label="LoRA">
+          {#each loraRows as lora, index (lora.id)}
             <li>
               <button
                 class="word"
                 type="button"
                 data-word={index}
                 tabindex={index === cursor ? 0 : -1}
-                aria-pressed={held.has(word.name)}
-                onclick={() => toggle(word, index)}
+                aria-pressed={heldLoras.has(lora.name)}
+                onclick={() => toggleLora(lora, index)}
               >
                 <span class="mark" aria-hidden="true"
-                  >{#if held.has(word.name)}<Icon name="check" />{/if}</span
+                  >{#if heldLoras.has(lora.name)}<Icon
+                      name="check"
+                    />{/if}</span
                 >
                 <span class="names">
-                  <span class="name">{word.insert}</span>
-                  {#if word.ja !== null}<span class="ja">{word.ja}</span>{/if}
+                  <span class="name">{lora.name}</span>
+                  <span class="ja">{lora.title}</span>
                 </span>
                 <span class="about">
-                  {#if searching}<span>{slotName(word.slot)}</span>{/if}
-                  <span class="posts">{postCount(word.posts)}</span>
+                  <span class="posts">強度 {lora.strength}</span>
                 </span>
-              </button>
-              <button
-                class="icon-btn"
-                type="button"
-                tabindex="-1"
-                aria-label="{word.insert}の上書きを開く"
-                title="上書きを開く"
-                onclick={() => {
-                  cursor = index;
-                  editing = word.name;
-                }}
-              >
-                <Icon name="pencil" />
               </button>
             </li>
           {/each}
         </ul>
-        {#if !searching && words.length < total}
-          <button
-            class="btn more"
-            type="button"
-            data-more
-            onclick={() => void loadMore()}
+      {:else if reading === "error"}
+        <p class="state-line">
+          読み込めませんでした
+          <button class="btn" type="button" onclick={() => void read(false)}
+            >再試行</button
           >
-            続きを読み込む<span class="rest">あと{total - words.length}</span>
-          </button>
-        {/if}
-      </div>
+        </p>
+      {:else if reading === "ready" && words.length === 0}
+        <p class="state-line">
+          {typed.trim() === "" ? "語がありません" : "当たる語がありません"}
+        </p>
+      {/if}
+      <ul aria-label={searching ? "辞典全体で当たった語" : "語"}>
+        {#each words as word, index (word.name)}
+          <li>
+            <button
+              class="word"
+              type="button"
+              data-word={index}
+              tabindex={index === cursor ? 0 : -1}
+              aria-pressed={held.has(word.name)}
+              onclick={() => toggle(word, index)}
+            >
+              <span class="mark" aria-hidden="true"
+                >{#if held.has(word.name)}<Icon name="check" />{/if}</span
+              >
+              <span class="names">
+                <span class="name">{word.insert}</span>
+                {#if word.ja !== null}<span class="ja">{word.ja}</span>{/if}
+              </span>
+              <span class="about">
+                {#if searching}<span>{slotName(word.slot)}</span>{/if}
+                <span class="posts">{postCount(word.posts)}</span>
+              </span>
+            </button>
+            <button
+              class="icon-btn"
+              type="button"
+              tabindex="-1"
+              aria-label="{word.insert}の上書きを開く"
+              title="上書きを開く"
+              onclick={() => {
+                cursor = index;
+                editing = word.name;
+              }}
+            >
+              <Icon name="pencil" />
+            </button>
+          </li>
+        {/each}
+      </ul>
+      {#if !searching && words.length < total}
+        <button
+          class="btn more"
+          type="button"
+          data-more
+          onclick={() => void loadMore()}
+        >
+          続きを読み込む<span class="rest">あと{total - words.length}</span>
+        </button>
+      {/if}
     </div>
-  {/if}
+  </div>
 </div>
 
 {#if editing !== undefined}

@@ -20,6 +20,13 @@
     }
   });
 
+  /** A refusal of the desk for a LoRA the prompt names: told by the prompt. */
+  const loraRefusal = $derived(
+    form.refused?.startsWith("LoRA") === true
+      ? `回せませんでした: ${form.refused}`
+      : undefined,
+  );
+
   // what is filled in is kept for the next visit
   $effect(() => {
     JSON.stringify(form.draft);
@@ -69,8 +76,9 @@
     rows={4}
     bind:value={form.draft.positive}
     bind:element={form.prompt}
-    error={form.errors.positive}
+    error={form.errors.positive ?? loraRefusal}
     aside={browse}
+    model={models.chosen}
   />
   <PromptField
     id="negative"
@@ -187,7 +195,7 @@
   <button class="btn primary" type="submit" aria-busy={form.sending}>
     {#if form.sending}<span class="spinner" aria-hidden="true"></span>{/if}回す
   </button>
-  {#if form.refused !== null}
+  {#if form.refused !== null && loraRefusal === undefined}
     <p class="error" role="alert">投入できませんでした: {form.refused}</p>
   {/if}
 </form>

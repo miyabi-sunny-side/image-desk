@@ -93,6 +93,19 @@ chosen in the prompt, or the whole of it, as a prompt set with a label and a rea
 candidates offer it at once. The sets are listed, changed and removed on their own screen
 (プロンプトセット, from the menu, at `/sets`), where a label another set has is refused.
 
+The LoRA screen (LoRA, from the menu, at `/loras`) installs a LoRA from the address or the
+number of a model of Civitai or Civitai.red and lists each with its preview, family, strength,
+trained words and where its fetch is, which goes on in the background and is told in the header
+wherever the page is; a fetch can be stopped and taken up again, and a LoRA changed (its name,
+strength, trained words and family) or removed with its file. The key of Civitai, for the LoRAs
+only a signed-in user can download, is kept and let go in the settings, which tell only whether
+one is kept. In the prompt, the candidates and the tags by their categories (LoRA, at the head
+of the slots) offer the LoRAs of the family of the model chosen; one chosen goes in with its
+trained words, and chosen again in the panel goes out with them while they follow it as they
+came. The keys of the weight step the strength of the LoRA at the caret, the box of the text
+sent tells each LoRA with its strength or why it cannot be drawn with, and a refusal of the
+server for a LoRA is told under the prompt.
+
 <kbd>Ctrl</kbd>+<kbd>R</kbd> (<kbd>Control</kbd>+<kbd>R</kbd> on macOS), wherever the keys are,
 or プロンプト履歴 in the menu, opens the history of the prompts in place of reloading the page.
 Every word typed narrows it, the last used first, each with its picture, model, size, when it
@@ -227,7 +240,7 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `POST /api/tags/dictionary/cancel` | Stops the fetch running. The dictionary in use stays. |
 | `DELETE /api/tags/dictionary` | Removes the tag dictionary. The user's overrides stay. Answers 409 while a fetch runs. |
 | `GET /api/tags/suggest?q=&limit=&model=` | The candidates for what is typed: the [prompt sets](#prompt-sets) it finds (`kind` `set`, with `id`, `label`, `reading`, what `matched` and the prompt to write as `insert`), the [characters](#characters) it finds (`kind` `character`, with `id`, `name`, `reading`, what `matched` and `insert`: its tags for a model prompted with tags, its description for one prompted with words, as the `model` tells), with a `model` the fetched [LoRAs](#loras) of its family whose name or title begins with it (`kind` `lora`, with `id`, `name`, `title`, `strength` and `insert`, five at most), and the tags (default 20, at most 100), each with `kind` (`tag`), `name`, `type`, `category`, `slot`, `posts`, `ja`, `reading`, whether it is `overridden`, what of it `matched` (`name`, `alias`, `ja` or `reading`), and what to write in a prompt when it is chosen (`insert`, such as `red hair`). |
-| `GET /api/loras?family=` | The [LoRAs](#loras), the last added first, of one family when it is given, and whether LoRAs can be installed (`installs`). Each has its `id`, `name`, `title`, `version`, the `site`, `model_id` and `version_id` it came from and the `page` that shows it, its `base_model`, `family` (`null` while undecided), `trained_words`, `strength`, `size`, the fetch's `state` (`waiting`, `fetching`, `ready`, `failed` or `stopped`), `error` and `progress` (`done` and `total` bytes while it is fetched), a `preview` image (`url` and age `level`, or `null`), `created` and `updated`. |
+| `GET /api/loras?family=` | The [LoRAs](#loras), the last added first, of one family when it is given, and whether LoRAs can be installed (`installs`). Each has its `id`, `name`, `title`, `version`, the `site`, `model_id` and `version_id` it came from and the `page` that shows it, its `base_model`, `family` (`null` while undecided), `trained_words`, `strength`, `size`, the fetch's `state` (`waiting`, `fetching`, `ready`, `failed` or `stopped`), `error` and `progress` (`done` and `total` bytes while it is fetched), a `preview` image (`url` and age `level`, or `null`), `created` and `updated`, and what a prompt is written with when it is chosen (`insert`), as `GET /api/tags/suggest` gives it. |
 | `POST /api/loras` | Installs a LoRA: `{"source", "version"?, "name"?}`. Answers 201 with it waiting to be fetched, 409 when it is installed already, its name is taken or no `comfyui_models` is set, and 400 when the source names no LoRA. |
 | `GET /api/loras/{id}` | One LoRA. |
 | `PATCH /api/loras/{id}` | Changes a LoRA: `{"name"?, "strength"?, "trained_words"?, "family"?}`; a `family` of `null` leaves it undecided. |

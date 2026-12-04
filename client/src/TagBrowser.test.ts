@@ -96,7 +96,15 @@ describe("the words by their categories", () => {
     const places = [
       ...browser().querySelectorAll<HTMLElement>("[data-place]"),
     ].map((place) => place.textContent);
-    expect(places).toEqual(["外見", "髪", "ポーズ", "表情", "背景", "場所"]);
+    expect(places).toEqual([
+      "LoRA",
+      "外見",
+      "髪",
+      "ポーズ",
+      "表情",
+      "背景",
+      "場所",
+    ]);
     expect(document.activeElement?.textContent, "the keys are on it").toBe(
       "髪",
     );

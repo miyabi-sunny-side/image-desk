@@ -94,6 +94,8 @@ pub struct View {
     pub preview: Option<Image>,
     pub created: i64,
     pub updated: i64,
+    /// What a prompt is written with when it is chosen, as a completion writes it.
+    pub insert: String,
 }
 
 /// A LoRA a completion found.
@@ -183,6 +185,7 @@ impl Loras {
                 total: lora.size,
             });
         View {
+            insert: insert(&lora),
             page: format!(
                 "{}/models/{}?modelVersionId={}",
                 lora.site, lora.model_id, lora.version_id

@@ -12,12 +12,19 @@ export interface Group {
 }
 
 /** The families in the order they are offered, with the names their makers use. */
-const FAMILIES: [string, string][] = [
+export const FAMILIES: [string, string][] = [
   ["sdxl", "SDXL"],
   ["anima", "Anima"],
   ["krea2", "Krea 2"],
   ["moss-image", "MOSS-Image"],
 ];
+
+/** The family of the model chosen, if one is. */
+export function chosenFamily(): string | null {
+  return (
+    models.list.find((model) => model.id === models.chosen)?.family ?? null
+  );
+}
 
 /** The name the makers of `family` use. */
 export function familyLabel(family: string): string {

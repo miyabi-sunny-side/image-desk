@@ -5,7 +5,12 @@
   // lines, the rest cut, the whole shown by its button.
   import { tick } from "svelte";
 
-  import { previewPrompts, type Preview, type PromptItem } from "./api";
+  import {
+    previewPrompts,
+    type LoraProblem,
+    type Preview,
+    type PromptItem,
+  } from "./api";
   import Icon from "./Icon.svelte";
   import { familyLabel } from "./models.svelte";
   import { pieces } from "./prompting";
@@ -79,6 +84,24 @@
         ].filter((line) => line.read.sent !== ""),
   );
 
+  /** The LoRAs the prompts name: drawn with, not sent as text. */
+  const named = $derived(
+    preview === null
+      ? []
+      : [...preview.positive.items, ...preview.negative.items].filter(
+          (item) => item.kind === "lora",
+        ),
+  );
+
+  /** Why a LoRA cannot be drawn with, in a word. */
+  const PROBLEMS: Record<LoraProblem, string> = {
+    missing: "未導入",
+    not_ready: "未取得",
+    undecided: "系統が未定",
+    other_family: "別の系統",
+    strength: "強度が−5〜5の外",
+  };
+
   const tags = $derived(
     lines.some((line) => line.read.items.some((item) => item.kind === "tag")),
   );
@@ -98,7 +121,9 @@
   });
 
   /** The items of `sent` with the text each is sent as, or the whole of it as one. */
-  function told(sent: string, items: PromptItem[]) {
+  function told(sent: string, all: PromptItem[]) {
+    // a LoRA is not sent as text
+    const items = all.filter((item) => item.kind !== "lora");
     const cut = pieces(sent, items);
     return cut === null
       ? [{ text: sent, item: null, after: "" }]
@@ -139,7 +164,21 @@
     </button>
   </div>
   <div class="body" id="sent-body" class:whole class:cut bind:this={body}>
-    {#if lines.length === 0}
+    {#if named.length > 0}
+      <p class="line loras" data-loras>
+        <span class="which">LoRA</span>
+        {#each named as lora, index (index)}<span
+            class="lora"
+            data-problem={lora.problem}
+            >{lora.name}{lora.strength === undefined
+              ? ""
+              : ` ${Math.round(lora.strength * 100) / 100}`}{#if lora.problem !== undefined}<span
+                class="problem">（使えない: {PROBLEMS[lora.problem]}）</span
+              >{/if}</span
+          >{index < named.length - 1 ? ", " : ""}{/each}
+      </p>
+    {/if}
+    {#if lines.length === 0 && named.length === 0}
       <p class="empty">
         プロンプトを書くと、選んだモデルへ送る文がここに出ます
       </p>
@@ -227,4 +266,12 @@
 
   .text
     color: var(--c-muted)
+
+  // a LoRA is drawn with, not sent: told apart, and why one cannot be
+  .lora
+    font-weight: 500
+
+  .problem
+    color: var(--c-danger)
+    font-weight: 400
 </style>

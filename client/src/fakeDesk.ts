@@ -8,6 +8,7 @@ import type {
   Final,
   Gacha,
   HistoryEntry,
+  Lora,
   JobState,
   Model,
   TagDetail,
@@ -76,6 +77,13 @@ function json(payload: unknown, status = 200): Response {
 
 function aborted(): Error {
   return new DOMException("aborted", "AbortError");
+}
+
+/** What a prompt is written with when `lora` is chosen, as the server writes it. */
+function written(lora: Lora): string {
+  return [`<lora:${lora.name}:${lora.strength}>`, ...lora.trained_words].join(
+    ", ",
+  );
 }
 
 /** The romaji of the readings of the stand-in's tags. */
@@ -150,6 +158,41 @@ export class FakeDesk {
     [];
   /** The history of the prompts, the last used first. */
   history: HistoryEntry[] = [];
+  /** The LoRAs, the last added first, and whether more can be installed. */
+  loras: Lora[] = [];
+  installs = true;
+  /** Whether the key of Civitai is kept. */
+  civitaiKey = false;
+  /** Why the next gachas are refused, if they are. */
+  refusing: string | null = null;
+
+  /** Has a LoRA of `given`, ready to be drawn with unless it says otherwise. */
+  lora(given: Partial<Lora> & { name: string }): Lora {
+    const lora: Lora = {
+      id: Math.max(0, ...this.loras.map((one) => one.id)) + 1,
+      title: "Sample Style",
+      version: "v1",
+      site: "https://civitai.example",
+      model_id: 100,
+      version_id: 200,
+      base_model: "SDXL 1.0",
+      family: "sdxl",
+      trained_words: [],
+      strength: 1,
+      size: 85_000_000,
+      state: "ready",
+      error: null,
+      progress: null,
+      preview: null,
+      created: 1,
+      updated: 1,
+      insert: "",
+      ...given,
+    };
+    lora.insert = written(lora);
+    this.loras = [lora, ...this.loras.filter((one) => one.id !== lora.id)];
+    return lora;
+  }
 
   /** Has the history hold three prompts, the last used first. */
   remembered(): void {
@@ -250,12 +293,39 @@ export class FakeDesk {
 
   /** How the stand-in reads a prompt and what a family is sent: tags by their names, weights
    * as `(x:w)` alone. */
-  #read(prompt: string, weights: boolean) {
+  #read(prompt: string, weights: boolean, family = "sdxl") {
     const items = prompt
       .split(",")
       .map((part) => part.trim())
       .filter((part) => part !== "")
       .map((part) => {
+        const named = /^<lora:([^:>]+)(?::([^>]*))?>$/.exec(part);
+        if (named !== null) {
+          const lora = this.loras.find((one) => one.name === named[1]);
+          const strength =
+            named[2] === undefined ? (lora?.strength ?? 1) : Number(named[2]);
+          const problem =
+            lora === undefined
+              ? "missing"
+              : lora.state !== "ready"
+                ? "not_ready"
+                : lora.family === null
+                  ? "undecided"
+                  : lora.family !== family
+                    ? "other_family"
+                    : Math.abs(strength) > 5
+                      ? "strength"
+                      : undefined;
+          return {
+            kind: "lora",
+            text: part,
+            name: named[1],
+            weight: 1,
+            break: false,
+            strength,
+            ...(problem === undefined ? {} : { problem }),
+          };
+        }
         const weighted = /^\((.*):([\d.]+)\)$/.exec(part);
         const text = weighted?.[1] ?? part;
         const name = text.replace(/ /g, "_");
@@ -271,6 +341,7 @@ export class FakeDesk {
         };
       });
     const sent = items
+      .filter((item) => item.kind !== "lora")
       .map((item) =>
         weights && item.weight !== 1
           ? `(${item.text}:${item.weight})`
@@ -292,7 +363,53 @@ export class FakeDesk {
     body: unknown,
   ): Response | null {
     const at = (time: number) => ({ created: time, updated: time });
+    const lora = this.loras.find((one) => one.id === id);
     switch (route) {
+      case "GET /api/loras":
+        return json({
+          installs: this.installs,
+          loras: structuredClone(this.loras),
+        });
+      case "POST /api/loras": {
+        const asked = body as { source: string; name?: string };
+        if (!this.installs) {
+          return json({ error: "no comfyui_models is set" }, 409);
+        }
+        if (!/\d/.test(asked.source)) {
+          return json({ error: "the source names no LoRA" }, 400);
+        }
+        const made = this.lora({
+          name: asked.name ?? `sample_${this.loras.length + 1}`,
+          state: "waiting",
+          trained_words: ["soft light"],
+        });
+        return json(made, 201);
+      }
+      case "PATCH /api/loras/:id": {
+        const changed = body as Partial<Lora>;
+        if (
+          changed.name !== undefined &&
+          this.loras.some((one) => one.name === changed.name && one.id !== id)
+        ) {
+          return json({ error: "the name is taken" }, 409);
+        }
+        return json(this.lora({ ...lora!, ...changed }));
+      }
+      case "POST /api/loras/:id/cancel":
+        return json(this.lora({ ...lora!, state: "stopped", progress: null }));
+      case "POST /api/loras/:id/fetch":
+        return json(this.lora({ ...lora!, state: "waiting", error: null }));
+      case "DELETE /api/loras/:id":
+        this.loras = this.loras.filter((one) => one.id !== id);
+        return new Response(null, { status: 204 });
+      case "GET /api/civitai":
+        return json({ key: this.civitaiKey });
+      case "PUT /api/civitai/key":
+        this.civitaiKey = true;
+        return new Response(null, { status: 204 });
+      case "DELETE /api/civitai/key":
+        this.civitaiKey = false;
+        return new Response(null, { status: 204 });
       case "GET /api/sets":
         return json({ sets: this.sets.map((set) => ({ ...set, ...at(1) })) });
       case "POST /api/sets":
@@ -362,8 +479,8 @@ export class FakeDesk {
           model: asked.model,
           family,
           weights,
-          positive: this.#read(asked.positive, weights),
-          negative: this.#read(asked.negative, weights),
+          positive: this.#read(asked.positive, weights, family),
+          negative: this.#read(asked.negative, weights, family),
         });
       }
       case "POST /api/tags/dictionary/fetch":
@@ -413,7 +530,26 @@ export class FakeDesk {
             matched: "label",
             insert: set.body,
           }));
-        return json({ suggestions: [...sets, ...found] });
+        const family = MODELS.find(
+          (model) => model.id === searchParams.get("model"),
+        )?.family;
+        const usable = this.loras
+          .filter(
+            (lora) =>
+              family !== undefined &&
+              lora.state === "ready" &&
+              lora.family === family &&
+              lora.name.startsWith(typed),
+          )
+          .map((lora) => ({
+            kind: "lora",
+            id: lora.id,
+            name: lora.name,
+            title: lora.title,
+            strength: lora.strength,
+            insert: lora.insert,
+          }));
+        return json({ suggestions: [...sets, ...usable, ...found] });
       }
       case "GET /api/tags/entry": {
         const detail = this.#detail(name);
@@ -621,6 +757,9 @@ export class FakeDesk {
           ),
         });
       case "POST /api/gachas":
+        if (this.refusing !== null) {
+          return json({ error: this.refusing }, 400);
+        }
         return this.#ask(body as Asked);
       case "POST /api/gachas/:id/cancel": {
         const gacha = this.gachas.find((one) => one.id === id);

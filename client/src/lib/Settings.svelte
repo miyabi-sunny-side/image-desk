@@ -1,5 +1,6 @@
 <script lang="ts">
   // The settings: a column of sections, one for each thing set (DESIGN.md, 設定の画面).
+  import CivitaiSection from "./CivitaiSection.svelte";
   import DictionarySection from "./DictionarySection.svelte";
   import { dictionary } from "./dictionary.svelte";
   import OverridesSection from "./OverridesSection.svelte";
@@ -17,6 +18,7 @@
   <h1 tabindex="-1" bind:this={title}>設定</h1>
   <DictionarySection />
   <OverridesSection />
+  <CivitaiSection />
 </div>
 
 <style lang="sass">

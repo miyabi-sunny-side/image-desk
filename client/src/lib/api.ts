@@ -405,14 +405,41 @@ export interface SetCompletion {
   insert: string;
 }
 
-export type Completion = TagCompletion | SetCompletion;
+/** A LoRA of the family of the model a completion was asked for: its item and trained words
+ * are written when it is chosen. */
+export interface LoraCompletion {
+  kind: "lora";
+  id: number;
+  name: string;
+  title: string;
+  strength: number;
+  insert: string;
+}
 
-/** The candidates for what is typed in a prompt: tags and prompt sets. */
+/** A character a completion found: what is known of it is written when it is chosen. */
+export interface CharacterCompletion {
+  kind: "character";
+  id: number;
+  name: string;
+  reading: string | null;
+  matched: "name" | "reading";
+  insert: string;
+}
+
+export type Completion =
+  TagCompletion | SetCompletion | LoraCompletion | CharacterCompletion;
+
+/** The candidates for what is typed in a prompt: tags, prompt sets, characters, and with
+ * `model` the LoRAs of its family. */
 export async function completions(
   typed: string,
   signal?: AbortSignal,
+  model?: string | null,
 ): Promise<Completion[]> {
   const query = new URLSearchParams({ q: typed, limit: "8" });
+  if (model !== undefined && model !== null) {
+    query.set("model", model);
+  }
   const answer = await requestJson<{ suggestions: Completion[] }>(
     `/api/tags/suggest?${query}`,
     signal,
@@ -420,9 +447,16 @@ export async function completions(
   return answer.suggestions;
 }
 
+/** Why a LoRA an item names cannot be drawn with. */
+export type LoraProblem =
+  "missing" | "not_ready" | "undecided" | "other_family" | "strength";
+
 /** An item of a prompt as the server reads it. */
 export interface PromptItem {
-  kind: "tag" | "text";
+  kind: "tag" | "text" | "lora";
+  /** The strength a LoRA is drawn at, and why it cannot be, for a LoRA. */
+  strength?: number;
+  problem?: LoraProblem;
   /** What was written. */
   text: string;
   /** The tag's name and type, for a tag. */
@@ -582,4 +616,84 @@ export async function fetchHistory(
 
 export async function deleteHistory(id: number): Promise<void> {
   await send("DELETE", `/api/history/${id}`);
+}
+
+/** Where the fetch of a LoRA is. */
+export type LoraState = "waiting" | "fetching" | "ready" | "failed" | "stopped";
+
+/** A LoRA installed from Civitai or Civitai.red. */
+export interface Lora {
+  id: number;
+  name: string;
+  title: string;
+  version: string;
+  site: string;
+  model_id: number;
+  version_id: number;
+  base_model: string;
+  /** Null while it is undecided. */
+  family: string | null;
+  trained_words: string[];
+  strength: number;
+  size: number;
+  state: LoraState;
+  error: string | null;
+  progress: { done: number; total: number } | null;
+  preview: { url: string; level: number } | null;
+  created: number;
+  updated: number;
+  /** What a prompt is written with when it is chosen. */
+  insert: string;
+}
+
+export function fetchLoras(
+  signal?: AbortSignal,
+): Promise<{ installs: boolean; loras: Lora[] }> {
+  return requestJson("/api/loras", signal);
+}
+
+/** Installs the LoRA of `source` (an address or a number of a model of Civitai). */
+export function addLora(asked: {
+  source: string;
+  version?: number;
+  name?: string;
+}): Promise<Lora> {
+  return send("POST", "/api/loras", asked);
+}
+
+export function changeLora(
+  id: number,
+  changed: {
+    name?: string;
+    strength?: number;
+    trained_words?: string[];
+    family?: string | null;
+  },
+): Promise<Lora> {
+  return send("PATCH", `/api/loras/${id}`, changed);
+}
+
+export async function deleteLora(id: number): Promise<void> {
+  await send("DELETE", `/api/loras/${id}`);
+}
+
+export function cancelLora(id: number): Promise<Lora> {
+  return send("POST", `/api/loras/${id}/cancel`, {});
+}
+
+export function refetchLora(id: number): Promise<Lora> {
+  return send("POST", `/api/loras/${id}/fetch`, {});
+}
+
+/** Whether the key of Civitai is kept; the key itself is never told. */
+export function fetchCivitai(): Promise<{ key: boolean }> {
+  return requestJson("/api/civitai");
+}
+
+export async function putCivitaiKey(key: string): Promise<void> {
+  await send("PUT", "/api/civitai/key", { key });
+}
+
+export async function deleteCivitaiKey(): Promise<void> {
+  await send("DELETE", "/api/civitai/key");
 }

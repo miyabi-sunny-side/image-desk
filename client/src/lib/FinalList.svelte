@@ -4,7 +4,8 @@
   import { feed } from "./feed.svelte";
   import { imports } from "./imports.svelte";
   import { go } from "./router.svelte";
-  import { kindOf, KIND_NAMES, nameOf } from "./shelf";
+  import { models } from "./models.svelte";
+  import { kindOf, KIND_NAMES, markOf } from "./shelf";
   import Icon from "./Icon.svelte";
   import ImportButton from "./ImportButton.svelte";
   import { sizeOf } from "./shelf";
@@ -103,7 +104,7 @@
             style:width="{wide(final)}px"
             tabindex={final.id === current ? 0 : -1}
             data-kind={kindOf(final)}
-            aria-label="{nameOf(final)} {kindOf(final) === 'import'
+            aria-label="{markOf(final, models.list)} {kindOf(final) === 'import'
               ? (final.name ?? '')
               : `seed ${final.seed}`} {stateName(final.state)}{final.album ===
             true
@@ -136,7 +137,9 @@
               <span class="note" aria-hidden="true">取り消し</span>
             {/if}
             {#if kindOf(final) !== "gacha"}
-              <span class="mark" aria-hidden="true">{nameOf(final)}</span>
+              <span class="mark" aria-hidden="true"
+                >{markOf(final, models.list)}</span
+              >
             {/if}
             {#if final.album === true}
               <span class="kept" aria-hidden="true"
@@ -197,12 +200,16 @@
     position: absolute
     left: 4px
     bottom: 4px
+    max-width: calc(100% - 8px)
+    overflow: hidden
     padding: 0 4px
     border-radius: var(--radius-sm)
     background: var(--c-surface-raised)
     color: var(--c-on-surface)
     font-size: var(--fs-xs)
     font-weight: 600
+    text-overflow: ellipsis
+    white-space: nowrap
 
   .empty
     margin: 0

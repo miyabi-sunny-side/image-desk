@@ -190,10 +190,10 @@ describe("a part drawn again", () => {
     const dialog = await painting(desk, picture.id);
     const surface = within(dialog).getByLabelText("塗る面");
     const undo = within(dialog).getByRole("button", {
-      name: "取り消し",
+      name: "元に戻す",
     }) as HTMLButtonElement;
     const redo = within(dialog).getByRole("button", {
-      name: "やり直し",
+      name: "やり直す",
     }) as HTMLButtonElement;
     expect(undo.disabled).toBe(true);
     await hand(surface, [100, 100], [200, 100]);

@@ -50,13 +50,17 @@
   import LabelDialog from "./lib/LabelDialog.svelte";
   import { album } from "./lib/album.svelte";
   import { labeling } from "./lib/labeling.svelte";
+  import ConfirmModal from "./lib/ConfirmModal.svelte";
 
-  type Region = "candidates" | "finals" | "album";
+  type Region = "candidates" | "finals" | "album" | "runs";
 
   /** The picture shown in a viewer: a candidate, or a finished picture. */
-  let viewing = $state<{ kind: "candidate" | "final"; id: number } | null>(
-    null,
-  );
+  let viewing = $state<{
+    kind: "candidate" | "final";
+    id: number;
+    /** Where it was opened among: the album's pictures are gone through as they are shown. */
+    from?: Region;
+  } | null>(null);
   let keysOpen = $state(false);
   let now = $state(Date.now());
   /** The cell the keys go back to once the viewer closes. */
@@ -158,7 +162,7 @@
     if (from !== "candidates" || back === null) {
       back = { region: from, id };
     }
-    viewing = { kind: "final", id };
+    viewing = { kind: "final", id, from };
   }
 
   /** Hands finished picture `id` on to the edit, as its last picture: the edit is shown, and
@@ -330,6 +334,77 @@
       way,
     );
     cellsOf(grids[to.gacha])[to.index]?.focus();
+  }
+
+  /** A control that goes away (or is made unusable) while it holds the keys leaves them
+   * nowhere: unless what made it go puts them somewhere at once, they go on to the dialog on
+   * top, else to the place of the screen. */
+  $effect(() => {
+    let held: HTMLElement | null = null;
+    const hold = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement) {
+        held = event.target;
+      }
+    };
+    const lost = () => {
+      const was = held;
+      if (
+        was === null ||
+        (was.isConnected && (was as HTMLButtonElement).disabled !== true)
+      ) {
+        return;
+      }
+      // what made it go is given its turn to put the keys somewhere first
+      setTimeout(() => {
+        if (
+          held === was &&
+          (document.activeElement ?? document.body) === document.body
+        ) {
+          held = null;
+          placeKeys();
+        }
+      });
+    };
+    const watching = new MutationObserver(lost);
+    watching.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["disabled"],
+    });
+    document.addEventListener("focusin", hold);
+    return () => {
+      watching.disconnect();
+      document.removeEventListener("focusin", hold);
+    };
+  });
+
+  /** Puts the keys on the dialog on top (what it marks, else its first control), else on the
+   * cell the keys act on in the screen, else on its heading. */
+  function placeKeys() {
+    const open = document.querySelectorAll<HTMLElement>('[aria-modal="true"]');
+    const top = open[open.length - 1];
+    if (top !== undefined) {
+      (
+        top.querySelector<HTMLElement>("[data-autofocus]") ??
+        top.querySelector<HTMLElement>(
+          "button:not(:disabled), a[href], input, select, textarea",
+        ) ??
+        top
+      ).focus();
+      return;
+    }
+    for (const place of [
+      'main [data-cell][tabindex="0"]',
+      "main #positive",
+      "main h1",
+    ]) {
+      const found = document.querySelector<HTMLElement>(place);
+      if (found !== null) {
+        found.focus();
+        return;
+      }
+    }
   }
 
   /** A held Enter does not press a button again, nor send the form again: what it opens or
@@ -651,9 +726,13 @@
   onhome={home}
   {activity}
   standing={[
-    ...(feed.holds.length > 0 ? ["待機列を停止中"] : []),
-    ...(feed.inbox > 0 ? [`受信箱 ${feed.inbox}`] : []),
-  ].join("・") || null}
+    ...(feed.holds.length > 0
+      ? [{ label: "待機列を停止中", onopen: () => go("settings") }]
+      : []),
+    ...(feed.inbox > 0
+      ? [{ label: `受信箱 ${feed.inbox}`, onopen: () => go("inbox") }]
+      : []),
+  ]}
   screens={[
     {
       label: "ガチャ",
@@ -751,7 +830,7 @@
   {:else if router.screen === "characters"}
     <CharactersScreen />
   {:else if router.screen === "templates"}
-    <TemplatesScreen />
+    <TemplatesScreen onopen={(id) => openFinal(id, "runs")} />
   {:else if router.screen === "album"}
     <AlbumScreen onopen={(id) => openFinal(id, "album")} />
   {:else if router.screen === "inbox"}
@@ -786,7 +865,19 @@
 {:else if viewing?.kind === "final"}
   <FinalViewer
     id={viewing.id}
-    onmove={(id) => openFinal(id)}
+    onmove={(id) =>
+      openFinal(
+        id,
+        viewing?.from === "album" || viewing?.from === "runs"
+          ? viewing.from
+          : "finals",
+      )}
+    list={viewing.from === "album"
+      ? album.shown
+      : viewing.from === "runs"
+        ? []
+        : undefined}
+    total={viewing.from === "album" ? album.shownTotal : undefined}
     onclose={closeViewer}
     onrelay={(id) => relay(id, true)}
     oninpaint={(final) => void inpaint(final)}
@@ -830,6 +921,19 @@
 
 {#if panels.saving !== null}
   <SetEditor body={panels.saving.body} onclose={saved} />
+{/if}
+
+{#if album.asking !== null}
+  {@const asked = album.asking}
+  <ConfirmModal
+    title="アルバムから外す"
+    message={`${asked.ids.length}枚をアルバムから外します。ラベル${asked.labels
+      .map((name) => `「${name}」`)
+      .join("")}もはがれます。絵は棚に残ります。`}
+    action="外す"
+    onconfirm={() => void album.answer(true)}
+    onclose={() => void album.answer(false)}
+  />
 {/if}
 
 {#if labeling.asked !== null}

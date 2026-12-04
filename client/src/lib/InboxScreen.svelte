@@ -12,6 +12,7 @@
   import Icon from "./Icon.svelte";
   import LabelField from "./LabelField.svelte";
   import { loadModels } from "./models.svelte";
+  import { fields } from "./fields.svelte";
   import { go } from "./router.svelte";
   import { onDate } from "./words";
 
@@ -100,6 +101,9 @@
       if (intoEdit) {
         edit.add(final.id);
         go("edit");
+        // the keys go on to the instruction of the edit it is a picture of
+        await tick();
+        fields.element("positive")?.focus();
         return;
       }
       told = `受け取りました。棚に並びます${intoAlbum || ids.length > 0 ? "（アルバムにも入れました）" : ""}`;
@@ -181,8 +185,17 @@
               <span>{onDate(item.received)}</span>
             </p>
             {#if taking?.id === item.id}
+              <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
               <form
                 class="take"
+                onkeydown={(event) => {
+                  // Esc, not taken by the field of the labels, calls it off
+                  if (event.key === "Escape" && !event.defaultPrevented) {
+                    event.preventDefault();
+                    taking = null;
+                    void focusOn(item.id, "data-take");
+                  }
+                }}
                 onsubmit={(event) => void take(event, item)}
                 novalidate
               >

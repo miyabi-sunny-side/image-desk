@@ -321,7 +321,7 @@ export interface Shortcut {
     | "語を探す"
     | "選ぶ"
     | "アルバム"
-    | "キャラクター"
+    | "並べ替え"
     | "全般";
 }
 
@@ -335,6 +335,7 @@ export const GROUPS: Record<Screen, Shortcut["group"][]> = {
     "重み",
     "語を選ぶ",
     "描き直し",
+    "アルバム",
     "履歴",
     "全般",
   ],
@@ -342,18 +343,20 @@ export const GROUPS: Record<Screen, Shortcut["group"][]> = {
     "一覧",
     "拡大中",
     "入力",
+    "並べ替え",
     "補完の候補",
     "重み",
     "語を選ぶ",
     "描き直し",
+    "アルバム",
     "履歴",
     "全般",
   ],
   shelf: ["一覧", "選ぶ", "アルバム", "拡大中", "描き直し", "履歴", "全般"],
   album: ["選ぶ", "アルバム", "拡大中", "履歴", "全般"],
   inbox: ["履歴", "全般"],
-  characters: ["キャラクター", "補完の候補", "重み", "履歴", "全般"],
-  templates: ["補完の候補", "重み", "履歴", "全般"],
+  characters: ["並べ替え", "補完の候補", "重み", "履歴", "全般"],
+  templates: ["並べ替え", "補完の候補", "重み", "履歴", "全般"],
   settings: ["語を探す", "履歴", "全般"],
   sets: ["履歴", "全般"],
   loras: ["履歴", "全般"],
@@ -507,7 +510,7 @@ const SHORTCUTS: readonly Shortcut[] = [
   { keys: ["l", "j", "→", "↓"], description: "次の候補へ", group: "拡大中" },
   {
     keys: ["a"],
-    description: "棚の絵を加工へ渡す（ほかの渡す先は「渡す」のボタンから）",
+    description: "棚の絵を加工へ渡す（ほかの使い方は「使う」のボタンから）",
     group: "拡大中",
   },
   {
@@ -523,14 +526,25 @@ const SHORTCUTS: readonly Shortcut[] = [
     group: "一覧",
   },
   {
-    keys: ["Shift+↑", "Shift+↓", "Shift+K", "Shift+J"],
-    description: "束の絵を1つ前・後へ（その絵で）",
-    group: "キャラクター",
+    keys: ["Shift+↑", "Shift+↓", "Shift+←", "Shift+→"],
+    description:
+      "絵や段を1つ前・後へ（加工の入力の絵、キャラクターの束の絵、流れの段で）",
+    group: "並べ替え",
+  },
+  {
+    keys: ["Shift+K", "Shift+J", "Shift+H", "Shift+L"],
+    description: "同じく1つ前・後へ（その絵や段で）",
+    group: "並べ替え",
   },
   {
     keys: ["Delete", "Backspace"],
-    description: "束から外す（その絵で）",
-    group: "キャラクター",
+    description: "外す（その絵や段で）",
+    group: "並べ替え",
+  },
+  {
+    keys: ["Enter"],
+    description: "指示に札を入れる（加工の入力の絵で）",
+    group: "並べ替え",
   },
   {
     keys: ["s"],

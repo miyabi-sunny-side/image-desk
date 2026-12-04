@@ -715,6 +715,19 @@ export class FakeDesk {
     return { id: (this.#id += 1), created: Date.now(), recipe, finals: made };
   }
 
+  /** Run `run` as it is told: a picture deleted from the shelf since is told so. */
+  #told(run: Run): Run {
+    const gone = (id: number) => !this.finals.some((one) => one.id === id);
+    return {
+      ...structuredClone(run),
+      picture_deleted: gone(run.picture),
+      steps: run.steps.map((step) => ({
+        ...structuredClone(step),
+        picture_deleted: step.picture !== null && gone(step.picture),
+      })),
+    };
+  }
+
   /** The routes of the templates, the flows and their runs. */
   #templating(route: string, id: number, body: unknown): Response | null {
     const template = this.templates.find((one) => one.id === id);
@@ -827,6 +840,7 @@ export class FakeDesk {
           flow: flow.id,
           name: flow.name,
           picture: asked.picture,
+          picture_deleted: false,
           state: "running",
           error: null,
           steps: flow.steps.map((step, index) => {
@@ -840,6 +854,7 @@ export class FakeDesk {
               model: template?.model ?? template?.tool_id ?? "",
               edit: index === 0 ? made.id : null,
               picture: null,
+              picture_deleted: false,
               state: index === 0 ? "waiting" : "pending",
             };
           }),
@@ -851,7 +866,18 @@ export class FakeDesk {
         return json(structuredClone(run), 201);
       }
       case "GET /api/runs":
-        return json({ runs: structuredClone(this.runs) });
+        return json({ runs: this.runs.map((run) => this.#told(run)) });
+      case "DELETE /api/runs/:id": {
+        const run = this.runs.find((one) => one.id === id);
+        if (run === undefined) {
+          return json({ error: `there is no run ${id}` }, 404);
+        }
+        if (run.state === "running") {
+          return json({ error: `run ${id} is going: cancel it first` }, 409);
+        }
+        this.runs = this.runs.filter((one) => one.id !== id);
+        return new Response(null, { status: 204 });
+      }
       case "POST /api/runs/:id/cancel": {
         const run = this.runs.find((one) => one.id === id);
         if (run === undefined) {
@@ -861,12 +887,12 @@ export class FakeDesk {
           run.state = "cancelled";
           for (const step of run.steps) {
             if (step.state !== "done") {
-              step.state = step.state === "pending" ? "pending" : "cancelled";
+              step.state = step.state === "pending" ? "skipped" : "cancelled";
             }
           }
         }
         this.bump();
-        return json(structuredClone(run));
+        return json(this.#told(run));
       }
       case "POST /api/edits/many": {
         const asked = body as {

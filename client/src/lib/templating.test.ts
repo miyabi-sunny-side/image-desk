@@ -94,6 +94,7 @@ describe("a run of a flow", () => {
     model: "m",
     edit: null,
     picture: null,
+    picture_deleted: false,
     state,
   });
 
@@ -103,6 +104,7 @@ describe("a run of a flow", () => {
       flow: 1,
       name: "f",
       picture: 1,
+      picture_deleted: false,
       state: "running",
       error: null,
       steps: states.map(step),
@@ -117,6 +119,10 @@ describe("a run of a flow", () => {
     expect(stepName("pending")).toBe("前の段待ち");
     expect(stepName("running")).toBe("生成中");
     expect(stepName("done")).toBe("完成");
+  });
+
+  it("names a step the run stopped before as never asked for", () => {
+    expect(stepName("skipped")).toBe("頼んでいない");
   });
 });
 

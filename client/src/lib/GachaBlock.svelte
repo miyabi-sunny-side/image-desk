@@ -78,8 +78,8 @@
       <button
         class="icon-btn"
         type="button"
-        aria-label="取り消し"
-        title="取り消し"
+        aria-label="取り消す"
+        title="取り消す"
         disabled={counted.open === 0}
         onclick={() => oncancel(gacha)}
       >

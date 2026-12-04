@@ -14,9 +14,9 @@
   import Icon from "./Icon.svelte";
   import { labeling } from "./labeling.svelte";
   import LabelsDialog from "./LabelsDialog.svelte";
-  import { loadModels } from "./models.svelte";
+  import { loadModels, models } from "./models.svelte";
   import { selection } from "./selection.svelte";
-  import { KIND_NAMES, nameOf } from "./shelf";
+  import { KIND_NAMES, markOf } from "./shelf";
 
   let { onopen }: { onopen: (id: number) => void } = $props();
 
@@ -46,6 +46,8 @@
       );
       pictures = from === 0 ? page.pictures : [...pictures, ...page.pictures];
       total = page.total;
+      album.shown = pictures;
+      album.shownTotal = total;
       reading = "ready";
     } catch {
       reading = "error";
@@ -69,10 +71,13 @@
     untrack(() => void load());
   });
 
+  /** Where the keys were among the pictures: once that picture goes, the one in its place
+   * takes the keys. */
+  let place = $state(0);
   const focused = $derived(
     pictures.some((one) => one.id === current)
       ? current
-      : (pictures[0]?.id ?? null),
+      : (pictures[Math.min(place, pictures.length - 1)]?.id ?? null),
   );
 
   function toggleLabel(id: number) {
@@ -90,13 +95,14 @@
     }
   }
 
+  /** Takes the pictures chosen out of the album (asking first when labels go with them);
+   * the choosing is over once they went. */
   async function takeOut() {
-    await album.remove([...selection.ids]);
-    selection.stop();
-    await tick();
-    document
-      .querySelector<HTMLElement>('.album-screen [data-cell][tabindex="0"]')
-      ?.focus();
+    await album.out([...selection.ids], (out) => {
+      if (out) {
+        stopChoosing();
+      }
+    });
   }
 
   function stopChoosing() {
@@ -191,12 +197,16 @@
             data-album
             tabindex={picture.id === focused ? 0 : -1}
             aria-pressed={selection.on ? at >= 0 : undefined}
-            aria-label="{nameOf(picture)} {picture.id}{(picture.labels ?? [])
-              .length > 0
+            aria-label="{markOf(picture, models.list)} {picture.id}{(
+              picture.labels ?? []
+            ).length > 0
               ? `（${(picture.labels ?? []).map((label) => label.name).join('・')}）`
               : ''}{at >= 0 ? `（${at + 1}番目に選択）` : ''}"
             onclick={() => press(picture.id)}
-            onfocus={() => (current = picture.id)}
+            onfocus={() => {
+              current = picture.id;
+              place = pictures.indexOf(picture);
+            }}
           >
             <img
               class="checker"

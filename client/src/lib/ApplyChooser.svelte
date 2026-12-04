@@ -50,6 +50,33 @@
     );
   }
 
+  /** ↑ ↓ and j k go through the templates and the flows, as they are listed. */
+  function onkeydown(event: KeyboardEvent) {
+    const all = [
+      ...(holder?.querySelectorAll<HTMLElement>(
+        "[data-template], [data-flow]",
+      ) ?? []),
+    ];
+    const at = all.indexOf(document.activeElement as HTMLElement);
+    const step =
+      event.key === "ArrowDown" || event.key === "j"
+        ? 1
+        : event.key === "ArrowUp" || event.key === "k"
+          ? -1
+          : 0;
+    if (
+      step === 0 ||
+      at < 0 ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    event.preventDefault();
+    all[Math.max(0, Math.min(at + step, all.length - 1))]?.focus();
+  }
+
   async function choose(what: () => Promise<void>) {
     if (busy) {
       return;
@@ -64,7 +91,8 @@
 </script>
 
 <Modal title="型・流れを当てる" {onclose}>
-  <div class="chooser" bind:this={holder} aria-busy={busy}>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="chooser" bind:this={holder} aria-busy={busy} {onkeydown}>
     <p class="muted">{count}枚に当てます。流れの段は1枚ずつ作ります</p>
     {#if reading === "loading"}
       <p class="muted" role="status">

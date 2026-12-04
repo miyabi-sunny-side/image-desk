@@ -112,6 +112,173 @@ describe("the album", () => {
     await waitFor(() => expect(desk.album).toHaveLength(1));
   });
 
+  it("asks before a picture is taken out with its labels, telling them; one without goes at once", async () => {
+    const desk = new FakeDesk();
+    const [a, b] = [desk.shelved("gacha"), desk.shelved("gacha")];
+    desk.labeled("Sky", [a.id]);
+    desk.labeled("Sea", [a.id]);
+    desk.album.push({ id: b.id, added: 1, labels: [] });
+    await opened(desk);
+    await toShelf();
+    shelfCell(a.id).focus();
+    await fireEvent.keyDown(shelfCell(a.id), { key: "s" });
+    const asked = await screen.findByRole("dialog", {
+      name: "アルバムから外す",
+    });
+    expect(asked.textContent).toContain("ラベル「Sea」「Sky」もはがれます");
+    // called off: it stays, the keys back on its cell
+    await fireEvent.click(
+      within(asked).getByRole("button", { name: "キャンセル" }),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(shelfCell(a.id)));
+    expect(desk.album.map((one) => one.id).sort()).toEqual([a.id, b.id].sort());
+    // asked again, and taken out with them
+    await fireEvent.keyDown(shelfCell(a.id), { key: "s" });
+    await fireEvent.click(
+      within(
+        await screen.findByRole("dialog", { name: "アルバムから外す" }),
+      ).getByRole("button", { name: "外す" }),
+    );
+    await waitFor(() =>
+      expect(desk.album.map((one) => one.id)).toEqual([b.id]),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(shelfCell(a.id)));
+    // one without a label goes at once
+    shelfCell(b.id).focus();
+    await fireEvent.keyDown(shelfCell(b.id), { key: "s" });
+    await waitFor(() => expect(desk.album).toEqual([]));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("goes through the album's pictures as narrowed in a viewer opened there, the keys back on the last", async () => {
+    const desk = new FakeDesk();
+    const [a, b, c] = [
+      desk.shelved("gacha"),
+      desk.shelved("gacha"),
+      desk.shelved("gacha"),
+    ];
+    desk.labeled("Sky", [a.id, c.id]);
+    desk.labeled("Sea", [b.id]);
+    await opened(desk);
+    go("album");
+    await waitFor(() => expect(albumCell(b.id)).toBeTruthy());
+    const narrow = screen.getByRole("group", { name: "ラベルで絞る" });
+    await fireEvent.click(within(narrow).getByRole("button", { name: /^Sky/ }));
+    await waitFor(() => expect(albumCell(b.id)).toBeNull());
+    const order = [
+      ...document.querySelectorAll<HTMLElement>(".album-screen [data-cell]"),
+    ].map((cell) => Number(cell.dataset.id));
+    expect(order.sort()).toEqual([a.id, c.id].sort());
+    const shown = [
+      ...document.querySelectorAll<HTMLElement>(".album-screen [data-cell]"),
+    ].map((cell) => Number(cell.dataset.id));
+
+    await fireEvent.click(albumCell(shown[0])!);
+    await screen.findByRole("dialog", { name: "本番 1/2" });
+    await fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "l",
+    });
+    await screen.findByRole("dialog", { name: "本番 2/2" });
+    // the last of them: on to none outside it
+    await fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "l",
+    });
+    expect(screen.getByRole("dialog", { name: "本番 2/2" })).toBeTruthy();
+    await fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(albumCell(shown[1])),
+    );
+  });
+
+  it("keeps the keys among its pictures when the one they are on is taken out by s", async () => {
+    const desk = new FakeDesk();
+    const [a, b] = [desk.shelved("gacha"), desk.shelved("gacha")];
+    desk.album.push({ id: a.id, added: 2, labels: [] });
+    desk.album.push({ id: b.id, added: 1, labels: [] });
+    await opened(desk);
+    go("album");
+    await waitFor(() => expect(albumCell(b.id)).toBeTruthy());
+    const [first, second] = [
+      ...document.querySelectorAll<HTMLElement>(".album-screen [data-cell]"),
+    ];
+    first.focus();
+    await fireEvent.keyDown(first, { key: "s" });
+    await waitFor(() => expect(first.isConnected).toBe(false));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(albumCell(Number(second.dataset.id))),
+    );
+  });
+
+  it("offers the labels with one chosen: the very name, else the first; one is made only from 新しく作る", async () => {
+    const desk = new FakeDesk();
+    const a = desk.shelved("gacha");
+    desk.labeled("kensa");
+    desk.labeled("Sky");
+    await opened(desk);
+    await toShelf();
+    shelfCell(a.id).focus();
+    await fireEvent.keyDown(shelfCell(a.id), { key: "L", shiftKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "ラベル" });
+    const field = within(dialog).getByLabelText("貼るラベル");
+    await fireEvent.input(field, { target: { value: "sky" } });
+    expect(
+      within(dialog)
+        .getByRole("option", { selected: true })
+        .textContent?.trim(),
+      "the very name",
+    ).toBe("Sky");
+    await fireEvent.input(field, { target: { value: "ken" } });
+    expect(
+      within(dialog)
+        .getByRole("option", { selected: true })
+        .textContent?.trim(),
+      "else the first",
+    ).toBe("kensa");
+    await fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() =>
+      expect(desk.album).toEqual([
+        expect.objectContaining({ id: a.id, labels: [1] }),
+      ]),
+    );
+    expect(desk.labels.map((one) => one.name)).toEqual(["kensa", "Sky"]);
+    // made anew only from its own line
+    await fireEvent.input(field, { target: { value: "ken" } });
+    await fireEvent.keyDown(field, { key: "ArrowDown" });
+    expect(
+      within(dialog)
+        .getByRole("option", { selected: true })
+        .textContent?.replace(/\s+/g, " ")
+        .trim(),
+    ).toBe("新しく作る ken");
+    await fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() =>
+      expect(desk.labels.map((one) => one.name)).toEqual([
+        "kensa",
+        "Sky",
+        "ken",
+      ]),
+    );
+    expect(
+      within(dialog).getAllByRole("button", { name: "閉じる" }),
+      "one way to close it",
+    ).toHaveLength(1);
+  });
+
+  it("keeps the place of the labels in the viewer of a picture without any, to put one on", async () => {
+    const desk = new FakeDesk();
+    const a = desk.shelved("gacha");
+    await opened(desk);
+    await toShelf();
+    await fireEvent.click(shelfCell(a.id));
+    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    const labels = within(viewer).getByRole("list", { name: "この絵のラベル" });
+    expect(
+      within(labels).getByRole("button", { name: "ラベルを貼る" }),
+    ).toBeTruthy();
+  });
+
   it("marks the pictures of the shelf as they tell themselves, without reading the album at the start", async () => {
     const desk = new FakeDesk();
     const [a, b] = [desk.shelved("gacha"), desk.shelved("gacha")];
@@ -202,7 +369,8 @@ describe("the album", () => {
         .getAllByRole("option")
         .map((one) => one.textContent?.replace(/\s+/g, " ").trim()),
     ).toEqual(["Sky", "Sea", "新しく作る s"]);
-    await putLabel("sk", 1);
+    // the label offered first is the one chosen: Enter takes it
+    await putLabel("sk");
     await waitFor(() =>
       expect(
         desk.sent.filter((one) => one.method === "PUT").map((one) => one.path),
@@ -302,6 +470,12 @@ describe("the album", () => {
         { name: "アルバムから外す" },
       ),
     );
+    // its label goes with it: told first, and asked again
+    const asked = await screen.findByRole("dialog", {
+      name: "アルバムから外す",
+    });
+    expect(asked.textContent).toContain("ラベル「Sky」もはがれます");
+    await fireEvent.click(within(asked).getByRole("button", { name: "外す" }));
     await waitFor(() => expect(albumCell(a.id)).toBeNull());
     expect(
       desk.finals.some((one) => one.id === a.id),

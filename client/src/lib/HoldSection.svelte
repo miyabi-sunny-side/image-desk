@@ -1,6 +1,8 @@
 <script lang="ts">
   // The queue held from the page, for a while or until it is lifted, with why; and the holds
   // there are (of others too), each lifted here.
+  import { tick } from "svelte";
+
   import { feed } from "./feed.svelte";
   import { holding, PAGE_BY } from "./holding.svelte";
   import { untilText } from "./tools";
@@ -20,6 +22,14 @@
   let error = $state<string | null>(null);
   const mine = $derived(feed.holds.some((hold) => hold.by === PAGE_BY));
 
+  /** Lifts the hold of `by`; its button gone, the keys go on to holding it again. */
+  async function lift(by: string) {
+    if (await holding.release(by)) {
+      await tick();
+      document.getElementById("hold-reason")?.focus();
+    }
+  }
+
   async function onsubmit(event: SubmitEvent) {
     event.preventDefault();
     error = null;
@@ -30,6 +40,13 @@
     }
     if (await holding.hold(reason, span === "" ? null : Number(span))) {
       reason = "";
+      // the keys go on to the hold made, to lift it
+      await tick();
+      document
+        .querySelector<HTMLElement>(
+          `.hold [aria-label="「${PAGE_BY}」の停止を解除"]`,
+        )
+        ?.focus();
     }
   }
 </script>
@@ -55,7 +72,7 @@
             type="button"
             disabled={holding.busy}
             aria-label="「{hold.by}」の停止を解除"
-            onclick={() => void holding.release(hold.by)}>解除</button
+            onclick={() => void lift(hold.by)}>解除</button
           >
         </li>
       {/each}

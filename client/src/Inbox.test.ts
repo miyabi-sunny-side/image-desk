@@ -62,6 +62,16 @@ describe("the inbox", () => {
     go("settings");
     await screen.findByRole("heading", { name: "設定" });
     expect(screen.getByRole("banner").textContent).toContain("受信箱 2");
+    // the header leads to it
+    await fireEvent.click(
+      within(screen.getByRole("banner")).getByRole("button", {
+        name: "受信箱 2",
+      }),
+    );
+    await screen.findByRole("heading", { name: "受信箱" });
+    expect(window.location.pathname).toBe("/inbox");
+    go("settings");
+    await screen.findByRole("heading", { name: "設定" });
     await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
     await fireEvent.click(
       within(document.querySelector<HTMLElement>("nav.menu")!).getByRole(
@@ -93,10 +103,10 @@ describe("the inbox", () => {
     expect(
       (into.getByLabelText("アルバムに入れる") as HTMLInputElement).checked,
     ).toBe(true);
-    // the labels there are offered as one is typed; a name no label has is made
+    // the labels there are offered as one is typed, the first chosen; a name no label has is
+    // made
     const field = into.getByLabelText("ラベル（任意）");
     await fireEvent.input(field, { target: { value: "sk" } });
-    await fireEvent.keyDown(field, { key: "ArrowDown" });
     await fireEvent.keyDown(field, { key: "Enter" });
     await fireEvent.input(field, { target: { value: "Sunset" } });
     await fireEvent.keyDown(field, { key: "Enter" });
@@ -142,9 +152,38 @@ describe("the inbox", () => {
     await fireEvent.click(into.getByRole("button", { name: "受け取る" }));
     await waitFor(() => expect(router.screen).toBe("edit"));
     expect(edit.draft.inputs).toEqual([desk.finals[0].id]);
+    // the keys on the instruction of the edit
+    await waitFor(() => expect(document.activeElement?.id).toBe("positive"));
     expect(desk.sent.find((one) => one.path.endsWith("/take"))?.body).toEqual({
       album: false,
     });
+  });
+
+  it("calls the taking off by Esc, the keys back on where it began", async () => {
+    const desk = new FakeDesk();
+    const handed = desk.handIn("video-tool");
+    await opened(desk);
+    go("inbox");
+    await waitFor(() => expect(item(handed.id)).toBeTruthy());
+    await fireEvent.click(
+      within(item(handed.id)).getByRole("button", { name: "受け取る…" }),
+    );
+    const field = within(item(handed.id)).getByLabelText("ラベル（任意）");
+    await fireEvent.input(field, { target: { value: "Sky" } });
+    // what is typed goes first, then the taking
+    await fireEvent.keyDown(field, { key: "Escape" });
+    expect((field as HTMLInputElement).value).toBe("");
+    await fireEvent.keyDown(field, { key: "Escape" });
+    await waitFor(() =>
+      expect(
+        within(item(handed.id)).queryByRole("button", { name: "受け取る" }),
+      ).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(item(handed.id)).getByRole("button", { name: "受け取る…" }),
+      ),
+    );
   });
 
   it("throws a picture away once asked again", async () => {

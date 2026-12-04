@@ -50,7 +50,11 @@ export function progress(run: Run): string {
 
 /** Where a step of a run stands. */
 export function stepName(state: StepState): string {
-  return state === "pending" ? "前の段待ち" : stateName(state);
+  return state === "pending"
+    ? "前の段待ち"
+    : state === "skipped"
+      ? "頼んでいない"
+      : stateName(state);
 }
 
 /** How many pictures an edit asked of the models `ids` at once can take: as many as the one

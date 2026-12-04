@@ -101,6 +101,10 @@ const TESTS: &[Test] = &[
         mask_painted
     ),
     test!(
+        "the edit asked of more models, the buttons of a template's dialog in a low window, and the choices of the shelf's bar in a narrow one, are seen without scrolling the page",
+        seen_in_low_and_narrow_windows
+    ),
+    test!(
         "the picture drawn again is seen whole with the button that asks, without scrolling, in a narrow, a tall and a low window",
         inpaint_in_the_windows
     ),
@@ -1211,6 +1215,124 @@ async fn draw_button_in_a_low_window(page: Arc<Page>, server: Arc<Server>) {
     assert!(
         at[4] == 0.0 && at[0] >= 0.0 && at[1] <= at[3] && at[2] <= at[3],
         "what asks for an edit is out of the window: {at:?}"
+    );
+}
+
+/// Where the controls named lie in the window (top, bottom), each also whether it is what is
+/// seen at its middle (nothing over it, nor scrolled out of what holds it).
+const SEEN_JS: &str = "
+const [selector, texts] = arguments;
+const found = texts.map((text) => [...document.querySelectorAll(selector)]
+  .find((element) => element.textContent.trim().startsWith(text)));
+if (found.some((one) => one === undefined)) return null;
+return found.map((one) => {
+  const box = one.getBoundingClientRect();
+  const over = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  return [box.top, box.bottom, innerHeight, scrollY, one.contains(over) ? 1 : 0];
+});";
+
+/// Asserts that each control told of by `SEEN_JS` is within the window, the page not scrolled,
+/// and seen.
+fn assert_seen(at: &Value, what: &str) {
+    for one in at.as_array().unwrap() {
+        let one = numbers(one);
+        assert!(
+            one[3] == 0.0 && one[0] >= 0.0 && one[1] <= one[2] && one[4] > 0.5,
+            "{what} is not seen in the window: {at}"
+        );
+    }
+}
+
+async fn seen_in_low_and_narrow_windows(page: Arc<Page>, server: Arc<Server>) {
+    // the desk of the tests has no model that edits: the page is told each can be edited with
+    let told = page
+        .before_each_page(
+            "const sent = window.fetch; \
+             window.fetch = async (input, init) => { \
+               const answer = await sent(input, init); \
+               if (!String(input).includes('/api/models')) return answer; \
+               const told = await answer.json(); \
+               told.models = told.models.map((model) => (model.pictures ?? 0) > 0 \
+                 ? {...model, available: true, missing: []} : model); \
+               return new Response(JSON.stringify(told), \
+                 {status: 200, headers: {'content-type': 'application/json'}}); \
+             };",
+        )
+        .await;
+    page.look("light", 1280, 720).await;
+    page.open(&server.url("/edit")).await;
+    page.until(
+        "another model is offered",
+        "const also = document.querySelector('form.edit-form details.also'); \
+         if (!also) return false; \
+         also.open = true; \
+         also.querySelector('input[type=checkbox]').click(); \
+         return true;",
+        Value::Null,
+    )
+    .await;
+    let asking = json!(["form.edit-form button", ["加工する（2モデル）"]]);
+    page.until("the edit asks two models", SEEN_JS, asking.clone())
+        .await;
+    let at = page.settled(SEEN_JS, asking).await;
+    assert_seen(&at, "what asks the edit of two models");
+
+    // a template kept from the edit, and one made on its own screen
+    click(&page, "form.edit-form button", "型として保存").await;
+    let at = page
+        .until(
+            "the template's dialog",
+            SEEN_JS,
+            json!(["[role=dialog] button", ["保存", "キャンセル"]]),
+        )
+        .await;
+    assert_seen(&at, "what keeps the template from the edit");
+    page.open(&server.url("/templates")).await;
+    click(&page, "button", "新しい型").await;
+    let at = page
+        .until(
+            "the dialog of a new template",
+            SEEN_JS,
+            json!(["[role=dialog] button", ["保存", "キャンセル"]]),
+        )
+        .await;
+    assert_seen(&at, "what keeps a new template");
+    page.forget(told).await;
+
+    // the choices of the bar of the pictures chosen, at the foot of a narrow window
+    page.look("light", 375, 812).await;
+    page.open(&server.url("/shelf")).await;
+    click(&page, ".shelf-screen button", "選ぶ").await;
+    page.until(
+        "a picture is chosen",
+        "const cell = document.querySelector('.shelf-screen [data-cell][data-state=done]'); \
+         cell?.click(); \
+         return cell !== null;",
+        Value::Null,
+    )
+    .await;
+    click(&page, ".shelf-screen [role=group] button", "使う").await;
+    page.until(
+        "the choices of the bar",
+        "return document.getElementById('chosen-choices') !== null;",
+        Value::Null,
+    )
+    .await;
+    let at = page
+        .settled(
+            "const list = document.getElementById('chosen-choices'); \
+             if (!list) return null; \
+             const box = list.getBoundingClientRect(); \
+             const header = document.querySelector('header').getBoundingClientRect(); \
+             return [box.top, box.bottom, header.bottom, innerHeight, \
+               list.scrollHeight > list.clientHeight ? 1 : 0];",
+            Value::Null,
+        )
+        .await;
+    let at = numbers(&at);
+    assert!(
+        at[0] >= at[2] && at[1] <= at[3],
+        "the choices of the bar are out of the window: {at:?}"
     );
 }
 

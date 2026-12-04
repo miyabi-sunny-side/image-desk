@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   completing,
+  GROUPS,
   shortcuts,
   action,
   editable,
@@ -149,6 +150,39 @@ describe("the keys of the page", () => {
       }
       expect(keys).toContain(mac ? "⌥⌘↑" : "Ctrl+↑");
     }
+  });
+});
+
+describe("the keys listed on each screen", () => {
+  const on = (screen: keyof typeof GROUPS) =>
+    shortcuts(false, screen === "edit" ? "edit" : "gacha")
+      .filter((shortcut) => GROUPS[screen].includes(shortcut.group))
+      .flatMap((shortcut) => shortcut.keys);
+
+  it("tell the keys of the album wherever cells of the shelf are", () => {
+    for (const screen of ["gacha", "edit", "shelf", "album"] as const) {
+      expect(on(screen), screen).toEqual(
+        expect.arrayContaining(["s", "Shift+L"]),
+      );
+    }
+  });
+
+  it("tell the keys that arrange where pictures or steps are arranged", () => {
+    for (const screen of ["edit", "characters", "templates"] as const) {
+      expect(on(screen), screen).toEqual(
+        expect.arrayContaining(["Shift+↑", "Shift+↓", "Delete"]),
+      );
+    }
+    expect(on("gacha")).not.toContain("Delete");
+  });
+
+  it("name the button of the viewer as it is named", () => {
+    expect(
+      shortcuts(false).find(
+        (shortcut) =>
+          shortcut.group === "拡大中" && shortcut.keys.includes("a"),
+      )?.description,
+    ).toContain("「使う」");
   });
 });
 

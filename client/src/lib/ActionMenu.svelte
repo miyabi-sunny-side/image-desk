@@ -30,11 +30,37 @@
     return [...(list?.querySelectorAll<HTMLElement>("button") ?? [])];
   }
 
+  /** Where the choices open: below the button, or above it where the window has no room
+   * below (a bar at its foot); at the button's left, or its right near the window's edge; and
+   * as high as the room lets them be, scrolling within. */
+  let up = $state(false);
+  let right = $state(false);
+  let room = $state<number | null>(null);
+
+  function place() {
+    if (button === undefined || list === undefined) {
+      return;
+    }
+    const at = button.getBoundingClientRect();
+    const top =
+      document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+    const high = list.scrollHeight;
+    const below = window.innerHeight - at.bottom - 12;
+    const above = at.top - top - 12;
+    up = high > below && above > below;
+    room = Math.max(120, Math.min(high, up ? above : below));
+    right = at.left + list.offsetWidth > window.innerWidth - 8;
+  }
+
   /** Opens the choices, the keys on the one at `at` (-1 the last). */
   async function show(at: number) {
+    up = false;
+    right = false;
+    room = null;
     open = true;
     await tick();
-    items().at(at)?.focus();
+    place();
+    items().at(at)?.focus({ preventScroll: true });
   }
 
   /** Closes the choices; the keys go back to their button. */
@@ -118,10 +144,13 @@
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <ul
       class="choices"
+      class:up
+      class:right
       {id}
       aria-label={label}
       bind:this={list}
       onkeydown={onlistkey}
+      style:max-height={room === null ? undefined : `${room}px`}
     >
       {#each choices as choice (choice.mark)}
         <li class:apart={choice.apart === true}>
@@ -172,6 +201,17 @@
     border-radius: var(--radius-lg)
     background: var(--c-surface-raised)
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25)
+    overflow-y: auto
+
+    // above the button, where the window has no room below it
+    &.up
+      top: auto
+      bottom: calc(100% + 4px)
+
+    // ending at the button's right, near the window's edge
+    &.right
+      left: auto
+      right: 0
 
     li.apart
       margin-top: var(--sp-1)

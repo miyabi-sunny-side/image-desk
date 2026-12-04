@@ -6,6 +6,7 @@
   import {
     Refused,
     cancelRun,
+    forgetRun,
     deleteFlow,
     deleteTemplate,
     fetchFlows,
@@ -19,10 +20,18 @@
   import ConfirmModal from "./ConfirmModal.svelte";
   import { feed } from "./feed.svelte";
   import FlowEditor from "./FlowEditor.svelte";
+  import HoldNotice from "./HoldNotice.svelte";
   import Icon from "./Icon.svelte";
   import { loadModels, models } from "./models.svelte";
   import TemplateEditor from "./TemplateEditor.svelte";
   import { progress, stepName, taking, whatItDoes } from "./templating";
+
+  let {
+    onopen,
+  }: {
+    /** Opens a picture a run began from or made, in the viewer. */
+    onopen?: (id: number) => void;
+  } = $props();
 
   let templates = $state<Template[]>([]);
   let flows = $state<Flow[]>([]);
@@ -32,7 +41,10 @@
   let editingTemplate = $state<Template | null | undefined>(undefined);
   let editingFlow = $state<Flow | null | undefined>(undefined);
   let removing = $state<
-    { kind: "template"; one: Template } | { kind: "flow"; one: Flow } | null
+    | { kind: "template"; one: Template }
+    | { kind: "flow"; one: Flow }
+    | { kind: "run"; one: Run }
+    | null
   >(null);
   let failed = $state<string | null>(null);
 
@@ -104,13 +116,22 @@
     try {
       if (what.kind === "template") {
         await deleteTemplate(what.one.id);
-      } else {
+      } else if (what.kind === "flow") {
         await deleteFlow(what.one.id);
+      } else {
+        await forgetRun(what.one.id);
       }
+      // the keys go on to the record after it (else the one before), when one is left
+      const after = runs.findIndex((one) => one.id === what.one.id);
       await load();
+      const next = runs[Math.min(after, runs.length - 1)];
       await focusOn(
-        what.kind === "template" ? "[data-new-template]" : "[data-new-flow]",
-        "h1",
+        what.kind === "template"
+          ? "[data-new-template]"
+          : what.kind === "flow"
+            ? "[data-new-flow]"
+            : `[data-run="${next?.id}"] [data-forget]`,
+        what.kind === "run" ? "#runs-title" : "h1",
       );
     } catch (error) {
       const names =
@@ -123,7 +144,10 @@
         names.length > 0
           ? `流れ${names.map((name) => `「${name}」`).join("")}が使っているので、型「${what.one.name}」は消せません。流れから外すと消せます`
           : `できませんでした: ${error instanceof Error ? error.message : String(error)}`;
-      await focusOn(`[data-${what.kind}="${what.one.id}"] [data-remove]`, "h1");
+      await focusOn(
+        `[data-${what.kind}="${what.one.id}"] ${what.kind === "run" ? "[data-forget]" : "[data-remove]"}`,
+        "h1",
+      );
     }
   }
 
@@ -132,6 +156,9 @@
     try {
       const stopped = await cancelRun(run.id);
       runs = runs.map((one) => (one.id === stopped.id ? stopped : one));
+      // its button gone, the keys go on to the runs
+      await tick();
+      document.getElementById("runs-title")?.focus();
     } catch (error) {
       failed = `止められませんでした: ${error instanceof Error ? error.message : String(error)}`;
     }
@@ -145,8 +172,29 @@
   };
 </script>
 
+<!-- a picture of a run: opened when pressed, or told deleted from the shelf since -->
+{#snippet picture(id: number, deleted: boolean, name: string)}
+  {#if deleted}
+    <span class="none gone" role="img" aria-label="{name}（消した絵）"
+      >消した絵</span
+    >
+  {:else}
+    <button
+      class="picture"
+      type="button"
+      data-cell
+      data-id={id}
+      aria-label="{name}を開く"
+      onclick={() => onopen?.(id)}
+    >
+      <img class="checker" src={finalSmall(id)} alt="" loading="lazy" />
+    </button>
+  {/if}
+{/snippet}
+
 <div class="templates" data-screen="templates">
   <h1 tabindex="-1">型と流れ</h1>
+  <HoldNotice />
   {#if failed !== null}
     <p class="error" role="alert">{failed}</p>
   {/if}
@@ -281,14 +329,14 @@
 
     <section aria-labelledby="runs-title">
       <div class="head">
-        <h2 id="runs-title">通した流れ</h2>
+        <h2 id="runs-title" tabindex="-1">通した流れ</h2>
       </div>
       {#if runs.length === 0}
         <p class="state-line">
           まだ通していません。棚の絵の「使う」から流れを当てられます
         </p>
       {:else}
-        <ul class="list runs">
+        <ul class="list runs" data-region="runs">
           {#each runs as run (run.id)}
             <li data-run={run.id} data-state={run.state}>
               <div class="text">
@@ -301,23 +349,21 @@
                 <!-- the picture it began from, then what each step made, in order -->
                 <ol class="steps" aria-label="段">
                   <li>
-                    <img
-                      class="checker"
-                      src={finalSmall(run.picture)}
-                      alt="元の絵"
-                      loading="lazy"
-                    />
+                    {@render picture(
+                      run.picture,
+                      run.picture_deleted,
+                      "元の絵",
+                    )}
                     <span class="step-name">元の絵</span>
                   </li>
                   {#each run.steps as step, index (index)}
                     <li data-step-state={step.state}>
                       {#if step.picture !== null}
-                        <img
-                          class="checker"
-                          src={finalSmall(step.picture)}
-                          alt="{index + 1}段目の絵"
-                          loading="lazy"
-                        />
+                        {@render picture(
+                          step.picture,
+                          step.picture_deleted,
+                          `${index + 1}段目の絵`,
+                        )}
                       {:else}
                         <span class="none" aria-hidden="true">
                           {#if step.state === "running"}<span class="spinner"
@@ -342,6 +388,17 @@
                   aria-label="流れ「{run.name}」を取り消す"
                   onclick={() => void stop(run)}>取り消す</button
                 >
+              {:else}
+                <button
+                  class="icon-btn"
+                  type="button"
+                  data-forget
+                  aria-label="流れ「{run.name}」の記録を消す"
+                  title="記録を消す"
+                  onclick={() => (removing = { kind: "run", one: run })}
+                >
+                  <Icon name="trash" />
+                </button>
               {/if}
             </li>
           {/each}
@@ -371,14 +428,20 @@
 {#if removing !== null}
   {@const what = removing}
   <ConfirmModal
-    title={what.kind === "template" ? "型を消す" : "流れを消す"}
+    title={what.kind === "template"
+      ? "型を消す"
+      : what.kind === "flow"
+        ? "流れを消す"
+        : "記録を消す"}
     message={what.kind === "template"
       ? `型「${what.one.name}」を消します。参照の絵は棚に残ります。`
-      : `流れ「${what.one.name}」を消します。通した流れの記録と絵は残ります。`}
-    action="消す"
+      : what.kind === "flow"
+        ? `流れ「${what.one.name}」を消します。通した流れの記録と絵は残ります。`
+        : `流れ「${what.one.name}」を通した記録を消します。消すのは記録だけで、できた絵は棚に残ります。`}
+    action={what.kind === "run" ? "記録を消す" : "消す"}
     onconfirm={() => void remove(what)}
     onclose={() => {
-      const selector = `[data-${what.kind}="${what.one.id}"] [data-remove]`;
+      const selector = `[data-${what.kind}="${what.one.id}"] ${what.kind === "run" ? "[data-forget]" : "[data-remove]"}`;
       removing = null;
       void focusOn(selector, "h1");
     }}
@@ -486,17 +549,31 @@
       gap: 2px
       width: 96px
 
-    img, .none
+    img, .none, .picture
       width: 64px
       height: 64px
       object-fit: cover
       border-radius: var(--radius-sm)
+
+    .picture
+      display: block
+      padding: 0
+      border: none
+      background: none
+      cursor: pointer
 
     .none
       display: flex
       align-items: center
       justify-content: center
       background: var(--c-wash-base)
+
+    // a picture deleted from the shelf since: told so, not opened
+    .gone
+      border: 1px dashed var(--c-border)
+      color: var(--c-muted)
+      font-size: var(--fs-xs)
+      text-align: center
 
     li[data-step-state="failed"] .step-name
       color: var(--c-danger)

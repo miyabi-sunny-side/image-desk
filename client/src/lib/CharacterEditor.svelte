@@ -495,8 +495,17 @@
     color: var(--c-danger)
     font-size: var(--fs-sm)
 
+  // what keeps it or calls it off stays at the foot of the dialog while it scrolls, so that
+  // it is seen in a low window as well
   .buttons
+    position: sticky
+    bottom: calc(var(--sp-4) * -1)
+    z-index: 1
     display: flex
     justify-content: flex-end
     gap: var(--sp-2)
+    margin-bottom: calc(var(--sp-4) * -1)
+    padding: var(--sp-2) 0 var(--sp-4)
+    border-top: 1px solid var(--c-border)
+    background: var(--c-surface-raised)
 </style>

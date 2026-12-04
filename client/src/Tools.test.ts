@@ -147,10 +147,34 @@ describe("the tools and the holds of the queue", () => {
     );
     expect(
       await screen.findByText(
-        "背景を切り抜くを頼みました（2枚）。できた絵は棚に並びます",
+        "背景の切り抜きを頼みました（2枚）。できた絵は棚に並びます",
       ),
     ).toBeTruthy();
     await waitFor(() => expect(selection.on).toBe(false));
+  });
+
+  it("leave the keys on the pictures beside one cancelled in its viewer, not on deleting it", async () => {
+    const desk = new FakeDesk();
+    desk.shelved("gacha");
+    const waiting = desk.shelved("edit", { state: "waiting" });
+    await opened(desk);
+    await toShelf();
+    await fireEvent.click(shelfCell(waiting.id));
+    const viewer = await screen.findByRole("dialog", { name: /^加工/ });
+    const cancel = within(viewer).getByRole("button", { name: "取り消す" });
+    cancel.focus();
+    await fireEvent.click(cancel);
+    await waitFor(() =>
+      expect(desk.finals.find((one) => one.id === waiting.id)?.state).toBe(
+        "cancelled",
+      ),
+    );
+    await waitFor(() =>
+      expect(["次の絵", "前の絵"]).toContain(
+        document.activeElement?.getAttribute("aria-label"),
+      ),
+    );
+    expect(viewer.contains(document.activeElement)).toBe(true);
   });
 
   it("tell what a tool made a picture of, by which tool, and lead to the picture it was made from", async () => {
@@ -240,8 +264,24 @@ describe("the tools and the holds of the queue", () => {
     expect(held.textContent).toContain("renderer");
     expect(held.textContent).toContain("batch render");
     expect(held.textContent).toMatch(/\d+:\d\dまで（あと(29|30)分）/);
+    // told on the screen of the templates and the flows as well
+    go("templates");
+    await screen.findByRole("heading", { name: "型と流れ" });
+    expect(screen.getByText(/待機列を止めています/)).toBeTruthy();
+    // the header leads to where it is lifted
     await fireEvent.click(
-      within(held).getByRole("button", { name: "「renderer」の停止を解除" }),
+      within(screen.getByRole("banner")).getByRole("button", {
+        name: "待機列を停止中",
+      }),
+    );
+    await screen.findByRole("heading", { name: "待機列" });
+    expect(window.location.pathname).toBe("/settings");
+    go("gacha");
+    const again = (
+      await screen.findByText(/待機列を止めています/)
+    ).closest<HTMLElement>("[data-held]")!;
+    await fireEvent.click(
+      within(again).getByRole("button", { name: "「renderer」の停止を解除" }),
     );
     await waitFor(() =>
       expect(screen.queryByText(/待機列を止めています/)).toBeNull(),
@@ -280,6 +320,14 @@ describe("the tools and the holds of the queue", () => {
     expect(
       await within(section).findByText(/model update・\d+:\d\dまで/),
     ).toBeTruthy();
+    // the keys on the hold made, to lift it
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(section).getByRole("button", {
+          name: "「image-desk の画面」の停止を解除",
+        }),
+      ),
+    );
     expect(
       within(section).getByRole("button", { name: "止め直す" }),
     ).toBeTruthy();
@@ -310,5 +358,11 @@ describe("the tools and the holds of the queue", () => {
       }),
     );
     await waitFor(() => expect(desk.holds).toEqual([]));
+    // its button gone, the keys on holding it again
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(section).getByLabelText("止める理由"),
+      ),
+    );
   });
 });

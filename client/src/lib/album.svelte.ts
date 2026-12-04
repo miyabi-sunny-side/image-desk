@@ -2,8 +2,11 @@
 // at once (a label named anew is made) or taken off them; and the labels there are, with how
 // many pictures bear each. Whether a picture is in the album, and its labels, it tells itself:
 // the lists are read again once it changed.
+import { tick } from "svelte";
+
 import {
   createLabel,
+  fetchFinal,
   fetchLabels,
   putInAlbum,
   putLabel,
@@ -21,6 +24,16 @@ class Album {
   count = $state(0);
   /** Why the last change could not be made. */
   failed = $state<string | null>(null);
+  /** Pictures to be taken out that bear labels, the labels with them, while it is asked
+   * whether to. */
+  asking = $state<{ ids: number[]; labels: string[] } | null>(null);
+  #back: HTMLElement | null = null;
+  /** The pictures the album's screen shows, in their order, and how many there are of what it
+   * is narrowed to: the viewer opened there goes through these. */
+  shown = $state<Final[]>([]);
+  shownTotal = $state(0);
+  /** What is done once the pictures asked about are taken out (or kept). */
+  #after: ((out: boolean) => void) | null = null;
 
   /** Reads the labels again, with how many each bears, and how many the album holds. */
   async load(): Promise<void> {
@@ -33,15 +46,57 @@ class Album {
     }
   }
 
-  /** Takes picture `id` out of the album when it is `in` it, else puts it in. */
+  /** Takes picture `id` out of the album when it is `in` it (asking first when it bears
+   * labels), else puts it in. */
   async toggle(id: number, inAlbum: boolean): Promise<void> {
-    await this.#do(async () => {
-      if (inAlbum) {
-        await takeOutOfAlbum(id);
-      } else {
-        await putInAlbum(id);
-      }
-    });
+    if (inAlbum) {
+      await this.out([id]);
+    } else {
+      await this.#do(() => putInAlbum(id).then(() => {}));
+    }
+  }
+
+  /** Takes `ids` out of the album: at once when none bears a label, else once the labels that
+   * go with them are told and it is asked again. `after` is told whether they went. */
+  async out(
+    ids: readonly number[],
+    after?: (out: boolean) => void,
+  ): Promise<void> {
+    const told = await Promise.all(ids.map((id) => fetchFinal(id))).catch(
+      () => [],
+    );
+    const labels = [
+      ...new Set(told.flatMap((one) => (one.labels ?? []).map((l) => l.name))),
+    ];
+    if (labels.length === 0) {
+      await this.remove(ids);
+      after?.(true);
+      return;
+    }
+    this.#back =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    this.#after = after ?? null;
+    this.asking = { ids: [...ids], labels };
+  }
+
+  /** Answers what was asked: the pictures are taken out with their labels, or kept. */
+  async answer(out: boolean): Promise<void> {
+    const asked = this.asking;
+    const after = this.#after;
+    const back = this.#back;
+    this.asking = null;
+    this.#after = null;
+    this.#back = null;
+    if (asked !== null && out) {
+      await this.remove(asked.ids);
+    }
+    await tick();
+    if (back?.isConnected === true) {
+      back.focus();
+    }
+    after?.(out);
   }
 
   /** Puts `ids` in the album. */

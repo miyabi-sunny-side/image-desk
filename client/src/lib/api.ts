@@ -981,8 +981,9 @@ export interface Flow {
   updated: number;
 }
 
-/** Where a step of a run stands: `pending` until the step before has made its picture. */
-export type StepState = "pending" | JobState;
+/** Where a step of a run stands: `pending` while the run waits on the step before, `skipped`
+ * when the run stopped before it and it was never asked for. */
+export type StepState = "pending" | "skipped" | JobState;
 
 /** A run of a flow from a picture of the shelf. */
 export interface Run {
@@ -990,6 +991,8 @@ export interface Run {
   flow: number | null;
   name: string;
   picture: number;
+  /** Whether the picture it began from was deleted from the shelf since. */
+  picture_deleted: boolean;
   state: "running" | "done" | "failed" | "cancelled";
   /** Why it failed, naming the step. */
   error: string | null;
@@ -1000,6 +1003,8 @@ export interface Run {
     model: string;
     edit: number | null;
     picture: number | null;
+    /** Whether the picture it handed on was deleted from the shelf since. */
+    picture_deleted: boolean;
     state: StepState;
   }[];
   created: number;
@@ -1066,6 +1071,11 @@ export async function fetchRuns(limit = 20): Promise<Run[]> {
 /** Stops a run at the step it is at. */
 export function cancelRun(id: number): Promise<Run> {
   return send("POST", `/api/runs/${id}/cancel`);
+}
+
+/** Lets the record of run `id`, which ended, go: the pictures it made stay on the shelf. */
+export async function forgetRun(id: number): Promise<void> {
+  await send("DELETE", `/api/runs/${id}`);
 }
 
 /** A label of the album, with how many pictures bear it. */

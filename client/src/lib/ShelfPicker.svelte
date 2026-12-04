@@ -10,7 +10,8 @@
   import { moved } from "./grid";
   import { action } from "./keys";
   import Modal from "./Modal.svelte";
-  import { kindOf, nameOf } from "./shelf";
+  import { models } from "./models.svelte";
+  import { kindOf, markOf } from "./shelf";
 
   let {
     lead,
@@ -155,7 +156,7 @@
             <button
               type="button"
               aria-pressed={place >= 0}
-              aria-label="{nameOf(final)} {final.id}{place >= 0
+              aria-label="{markOf(final, models.list)} {final.id}{place >= 0
                 ? `（${place + 1}枚目）`
                 : ''}"
               tabindex={index === Math.min(at, drawn.length - 1) ? 0 : -1}
@@ -177,7 +178,7 @@
               />
               {#if place >= 0}<span class="number">{place + 1}</span>{/if}
               {#if kindOf(final) !== "gacha"}<span class="kind"
-                  >{nameOf(final)}</span
+                  >{markOf(final, models.list)}</span
                 >{/if}
             </button>
           </li>
@@ -263,6 +264,10 @@
   .kind
     right: 4px
     bottom: 4px
+    max-width: calc(100% - 8px)
+    overflow: hidden
+    text-overflow: ellipsis
+    white-space: nowrap
 
   // where the pictures are taken from, and the labels the album's are narrowed by
   .from

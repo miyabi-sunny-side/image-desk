@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App.svelte";
 import { FakeDesk } from "./fakeDesk";
+import type { Run } from "./lib/api";
 import { applying } from "./lib/applying.svelte";
 import { dictionary } from "./lib/dictionary.svelte";
 import { form } from "./lib/draft.svelte";
@@ -238,6 +239,20 @@ describe("the templates and the flows", () => {
         String(cut.id),
       ),
     );
+    // gone through by ↑ ↓ and j k, as listed
+    const listed = [
+      ...chooser.querySelectorAll<HTMLElement>("[data-template], [data-flow]"),
+    ];
+    const at = () => listed.indexOf(document.activeElement as HTMLElement);
+    const from = at();
+    await fireEvent.keyDown(document.activeElement!, { key: "j" });
+    expect(at()).toBe(Math.min(from + 1, listed.length - 1));
+    await fireEvent.keyDown(document.activeElement!, { key: "k" });
+    expect(at()).toBe(from);
+    await fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(at()).toBe(Math.min(from + 1, listed.length - 1));
+    await fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+    expect(at()).toBe(from);
     await fireEvent.click(
       within(chooser).getByRole("button", { name: /^Evening Many Edit/ }),
     );
@@ -294,9 +309,11 @@ describe("the templates and the flows", () => {
     desk.runs[0].steps[1].state = "running";
     desk.bump();
     await waitFor(() => expect(run.textContent).toContain("進行中・1/2段"));
-    expect(run.querySelector("img[alt='1段目の絵']")?.getAttribute("src")).toBe(
-      `/api/finals/${desk.finals[0].id}/small`,
-    );
+    expect(
+      run
+        .querySelector("[aria-label='1段目の絵を開く'] img")
+        ?.getAttribute("src"),
+    ).toBe(`/api/finals/${desk.finals[0].id}/small`);
     await fireEvent.click(
       within(run).getByRole("button", {
         name: "流れ「Evening then cut」を取り消す",
@@ -304,6 +321,158 @@ describe("the templates and the flows", () => {
     );
     await waitFor(() => expect(run.textContent).toContain("取り消し・1/2段"));
     expect(within(run).queryByRole("button", { name: /取り消す/ })).toBeNull();
+    // its button gone, the keys go on to the runs
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("heading", { name: "通した流れ" }),
+      ),
+    );
+  });
+
+  it("are applied to the pictures chosen on the shelf, the keys back on the shelf once the choosing is over", async () => {
+    const desk = new FakeDesk();
+    const [a, b] = [desk.shelved("gacha"), desk.shelved("gacha")];
+    desk.template({ name: "Evening" });
+    await opened(desk);
+    go("shelf");
+    await screen.findByRole("heading", { name: "棚" });
+    await fireEvent.click(screen.getByRole("button", { name: "選ぶ" }));
+    for (const id of [a.id, b.id]) {
+      await fireEvent.click(
+        document.querySelector<HTMLElement>(
+          `.shelf-screen [data-cell][data-id="${id}"]`,
+        )!,
+      );
+    }
+    await handOn(
+      screen.getByRole("group", { name: "選んだ絵" }),
+      "型・流れを当てる…",
+    );
+    const chooser = await screen.findByRole("dialog", {
+      name: "型・流れを当てる",
+    });
+    const evening = await within(chooser).findByRole("button", {
+      name: /^Evening/,
+    });
+    evening.focus();
+    await fireEvent.click(evening);
+    await waitFor(() => expect(selection.on).toBe(false));
+    await waitFor(() =>
+      expect(
+        document.activeElement?.closest(".shelf-screen [data-cell]"),
+      ).toBeTruthy(),
+    );
+  });
+
+  it("keep the record of a run as it ended, a picture deleted since told so, and let it go", async () => {
+    const desk = new FakeDesk();
+    const a = desk.shelved("gacha");
+    const made = desk.shelved("edit");
+    const evening = desk.template({ name: "Evening" });
+    const cut = desk.template({
+      name: "Cut",
+      model: null,
+      prompt: "",
+      tool: "cutout",
+    });
+    const step = (
+      template: number,
+      name: string,
+      state: Run["steps"][number]["state"],
+      picture: number | null,
+    ) => ({
+      template,
+      name,
+      does: "edit" as const,
+      model: "many-edit",
+      edit: null,
+      picture,
+      picture_deleted: false,
+      state,
+    });
+    desk.runs = [
+      {
+        id: 2,
+        flow: 1,
+        name: "Evening then cut",
+        picture: a.id,
+        picture_deleted: false,
+        state: "cancelled",
+        error: null,
+        steps: [
+          step(evening.id, "Evening", "cancelled", null),
+          step(cut.id, "Cut", "skipped", null),
+        ],
+        created: 2,
+        updated: 2,
+      },
+      {
+        id: 1,
+        flow: 1,
+        name: "Evening only",
+        picture: a.id,
+        picture_deleted: false,
+        state: "done",
+        error: null,
+        steps: [step(evening.id, "Evening", "done", made.id)],
+        created: 1,
+        updated: 1,
+      },
+    ];
+    // the picture the run made is deleted from the shelf since
+    desk.finals = desk.finals.filter((one) => one.id !== made.id);
+    await opened(desk);
+    await toTemplates();
+    const [cancelled, done] = [
+      ...section("通した流れ").querySelectorAll<HTMLElement>("[data-run]"),
+    ];
+    // a step the run stopped before was never asked for
+    expect(
+      [...cancelled.querySelectorAll(".step-name")].map(
+        (one) => one.textContent,
+      ),
+    ).toEqual(["元の絵", "1. Evening・取り消し", "2. Cut・頼んでいない"]);
+    // the picture deleted is told so, and not opened
+    expect(done.textContent).toContain("完了・1/1段");
+    expect(
+      within(done).getByRole("img", { name: "1段目の絵（消した絵）" }),
+    ).toBeTruthy();
+    expect(
+      within(done).queryByRole("button", { name: "1段目の絵を開く" }),
+    ).toBeNull();
+    // the one still there is opened
+    await fireEvent.click(
+      within(done).getByRole("button", { name: "元の絵を開く" }),
+    );
+    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    await fireEvent.keyDown(viewer, { key: "Escape" });
+
+    // the record let go of, the pictures staying
+    await fireEvent.click(
+      within(done).getByRole("button", {
+        name: "流れ「Evening only」の記録を消す",
+      }),
+    );
+    const asked = await screen.findByRole("dialog", { name: "記録を消す" });
+    expect(asked.textContent).toContain(
+      "消すのは記録だけで、できた絵は棚に残ります",
+    );
+    await fireEvent.click(
+      within(asked).getByRole("button", { name: "記録を消す" }),
+    );
+    await waitFor(() => expect(done.isConnected).toBe(false));
+    expect(
+      desk.sent.filter((one) => one.method === "DELETE").map((one) => one.path),
+    ).toEqual(["/api/runs/1"]);
+    expect(desk.finals.some((one) => one.id === a.id)).toBe(true);
+    // the keys on the record left
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(cancelled).getByRole("button", {
+          name: "流れ「Evening then cut」の記録を消す",
+        }),
+      ),
+    );
   });
 
   it("tell where a run stopped and why", async () => {
@@ -317,6 +486,7 @@ describe("the templates and the flows", () => {
         flow: 1,
         name: "Evening",
         picture: a.id,
+        picture_deleted: false,
         state: "failed",
         error: "step 1 (Evening): ComfyUI refused the prompt",
         steps: [
@@ -327,6 +497,7 @@ describe("the templates and the flows", () => {
             model: "many-edit",
             edit: 9,
             picture: null,
+            picture_deleted: false,
             state: "failed",
           },
         ],

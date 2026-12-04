@@ -7,7 +7,7 @@
     screens = [],
     onhome,
     activity = null,
-    standing = null,
+    standing = [],
   }: {
     /** Opens the list of the keys of the page, from the menu: the keys go back to the menu
      * button once it closes. */
@@ -24,8 +24,9 @@
     onhome?: () => void;
     /** What runs in the background, told beside the menu while it runs. */
     activity?: string | null;
-    /** A state of the desk that stays until it is changed, told there when nothing runs. */
-    standing?: string | null;
+    /** States of the desk that stay until they are changed (the queue held, pictures waiting
+     * in the inbox), told there when nothing runs, each leading to where it is changed. */
+    standing?: { label: string; onopen: () => void }[];
   } = $props();
 
   let menuOpen = $state(false);
@@ -95,8 +96,14 @@
     <span class="activity" role="status">
       <span class="spinner" aria-hidden="true"></span>{activity}
     </span>
-  {:else if standing !== null}
-    <span class="activity" role="status">{standing}</span>
+  {:else if standing.length > 0}
+    <span class="activity standing" role="status">
+      {#each standing as one (one.label)}
+        <button class="standing-link" type="button" onclick={one.onopen}
+          >{one.label}</button
+        >
+      {/each}
+    </span>
   {/if}
   <div class="menu-wrapper" {onfocusout}>
     <button
@@ -179,6 +186,23 @@
     .spinner
       width: 0.9rem
       height: 0.9rem
+
+  // what stands, each a quiet link to where it is changed
+  .standing
+    gap: var(--sp-2)
+
+  .standing-link
+    padding: var(--sp-1)
+    border: none
+    border-radius: var(--radius-sm)
+    background: transparent
+    color: var(--c-muted)
+    font: inherit
+    cursor: pointer
+
+    &:hover
+      color: var(--c-on-surface)
+      text-decoration: underline
 
   .menu-wrapper
     position: relative

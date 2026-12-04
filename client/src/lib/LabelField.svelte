@@ -1,9 +1,10 @@
 <script lang="ts">
   // A name of a label typed, the labels there are offered as it is (those whose name or reading
-  // holds it, those that begin with it first) and a name no label has offered to be made. ↓ ↑
-  // go through them, Enter chooses (else what is typed), Esc lets what is typed go before
-  // anything else; an IME that composes keeps every key. What is chosen is handed on, and the
-  // field is let go of for the next.
+  // holds it, those that begin with it first) and a name no label has offered to be made. One
+  // is chosen as they open: the label of the very name, else the first. ↓ ↑ go through them,
+  // Enter takes the one chosen: a label is made only when that is the one chosen. Esc lets
+  // what is typed go before anything else; an IME that composes keeps every key. What is taken
+  // is handed on, and the field is let go of for the next.
   import { tick } from "svelte";
 
   import { album } from "./album.svelte";
@@ -24,6 +25,7 @@
   } = $props();
 
   let typed = $state("");
+  /** The choice chosen: as they open, the label of the very name typed, else the first. */
   let at = $state(-1);
 
   const offered = $derived(matching(album.labels, typed));
@@ -36,6 +38,14 @@
     ...(fresh ? [{ name: typed.trim(), fresh: true }] : []),
   ]);
   const open = $derived(choices.length > 0);
+
+  /** As the choices open anew, the one of the very name typed is chosen, else the first. */
+  function chooseFirst() {
+    const same = named(album.labels, typed);
+    const index =
+      same === null ? -1 : choices.findIndex((one) => one.name === same.name);
+    at = index >= 0 ? index : choices.length > 0 ? 0 : -1;
+  }
 
   async function choose(name: string) {
     if (busy || name.trim() === "") {
@@ -57,10 +67,12 @@
       at = Math.min(at + 1, choices.length - 1);
     } else if (event.key === "ArrowUp" && open) {
       event.preventDefault();
-      at = Math.max(at - 1, -1);
+      at = Math.max(at - 1, 0);
     } else if (event.key === "Enter") {
       event.preventDefault();
-      void choose(at >= 0 ? choices[at].name : typed);
+      if (open && at >= 0) {
+        void choose(choices[at].name);
+      }
     } else if (event.key === "Escape" && typed !== "") {
       event.preventDefault();
       typed = "";
@@ -83,7 +95,7 @@
     maxlength="100"
     bind:value={typed}
     bind:this={element}
-    oninput={() => (at = -1)}
+    oninput={chooseFirst}
     {onkeydown}
   />
   {#if open}

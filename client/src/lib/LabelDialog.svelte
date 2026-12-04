@@ -98,9 +98,6 @@
     {#if album.failed !== null}
       <p class="error" role="alert">できませんでした: {album.failed}</p>
     {/if}
-    <div class="actions">
-      <button class="btn" type="button" onclick={onclose}>閉じる</button>
-    </div>
   </div>
 </Modal>
 
@@ -145,8 +142,4 @@
   .error
     color: var(--c-danger)
     font-size: var(--fs-sm)
-
-  .actions
-    display: flex
-    justify-content: flex-end
 </style>

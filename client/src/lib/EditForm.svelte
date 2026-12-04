@@ -358,7 +358,7 @@
   </div>
 
   <button
-    class="btn primary"
+    class="btn primary send"
     type="submit"
     disabled={model === null || why !== null}
     aria-busy={edit.sending}
@@ -594,6 +594,18 @@
     font-size: var(--fs-sm)
 
   // the other models the edit is asked of: folded, a line of the model's field
+  // what sends it stays at the foot of the window while the form runs below it (more models
+  // asked of, more pictures in), so that it is seen without scrolling
+  .send
+    position: sticky
+    bottom: var(--sp-2)
+    z-index: 1
+    box-shadow: 0 0 0 var(--sp-2) var(--c-surface)
+
+  // and what the keys go to is scrolled clear of it, not left under it
+  :global(html:has(form.edit-form))
+    scroll-padding-bottom: 72px
+
   .also
     font-size: var(--fs-sm)
 

@@ -310,8 +310,8 @@
         <button
           class="icon-btn"
           type="button"
-          aria-label="取り消し"
-          title="取り消し（Ctrl+Z）"
+          aria-label="元に戻す"
+          title="元に戻す（Ctrl+Z）"
           disabled={hands.done.length === 0}
           onclick={undo}
         >
@@ -320,8 +320,8 @@
         <button
           class="icon-btn"
           type="button"
-          aria-label="やり直し"
-          title="やり直し（Ctrl+Shift+Z）"
+          aria-label="やり直す"
+          title="やり直す（Ctrl+Shift+Z）"
           disabled={hands.undone.length === 0}
           onclick={redo}
         >

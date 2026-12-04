@@ -20,7 +20,7 @@
   import { toolFor, unusable, WORKS } from "./tools";
   import { working } from "./working.svelte";
   import { applying } from "./applying.svelte";
-  import { kindOf, KIND_NAMES, nameOf } from "./shelf";
+  import { kindOf, KIND_NAMES, markOf } from "./shelf";
   import { stateName } from "./words";
 
   let { onopen }: { onopen: (id: number) => void } = $props();
@@ -239,7 +239,7 @@
             data-album={final.album === true ? "" : undefined}
             tabindex={final.id === current ? 0 : -1}
             aria-pressed={selection.on ? at >= 0 : undefined}
-            aria-label="{nameOf(final)} {final.id} {stateName(
+            aria-label="{markOf(final, models.list)} {final.id} {stateName(
               final.state,
             )}{final.album === true ? '（アルバム）' : ''}{at >= 0
               ? `（${at + 1}番目に選択）`
@@ -264,7 +264,9 @@
               >
             {/if}
             {#if kindOf(final) !== "gacha"}
-              <span class="mark" aria-hidden="true">{nameOf(final)}</span>
+              <span class="mark" aria-hidden="true"
+                >{markOf(final, models.list)}</span
+              >
             {/if}
             {#if final.album === true}
               <span class="kept" aria-hidden="true"
@@ -397,12 +399,16 @@
     position: absolute
     left: 4px
     bottom: 4px
+    max-width: calc(100% - 8px)
+    overflow: hidden
     padding: 0 4px
     border-radius: var(--radius-sm)
     background: var(--c-surface-raised)
     color: var(--c-on-surface)
     font-size: var(--fs-xs)
     font-weight: 600
+    text-overflow: ellipsis
+    white-space: nowrap
 
   .more
     align-self: flex-start

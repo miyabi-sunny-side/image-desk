@@ -328,7 +328,7 @@ describe("App", () => {
       `[data-gacha="${gacha.id}"]`,
     )!;
     await fireEvent.click(
-      within(block).getByRole("button", { name: "取り消し" }),
+      within(block).getByRole("button", { name: "取り消す" }),
     );
     await waitFor(() =>
       expect(cells().map((cell) => cell.dataset.state)).toEqual([
@@ -341,7 +341,7 @@ describe("App", () => {
     expect(
       (
         within(block).getByRole("button", {
-          name: "取り消し",
+          name: "取り消す",
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(true);
@@ -487,7 +487,7 @@ describe("App", () => {
     );
     // cancelled: back on asking for it
     await fireEvent.click(
-      await within(dialog()).findByRole("button", { name: "本番を取り消し" }),
+      await within(dialog()).findByRole("button", { name: "本番を取り消す" }),
     );
     await waitFor(() =>
       expect(document.activeElement?.textContent?.trim()).toBe("本番出力"),
@@ -642,9 +642,9 @@ describe("App", () => {
     const block = document.querySelector<HTMLElement>(
       `[data-gacha="${gacha.id}"]`,
     )!;
-    within(block).getByRole("button", { name: "取り消し" }).focus();
+    within(block).getByRole("button", { name: "取り消す" }).focus();
     await fireEvent.click(
-      within(block).getByRole("button", { name: "取り消し" }),
+      within(block).getByRole("button", { name: "取り消す" }),
     );
     await waitFor(() => expect(document.activeElement).toBe(cells()[0]));
   });

@@ -228,7 +228,7 @@
                 type="button"
                 onclick={() => void cancelFinal(mark.id)}
               >
-                本番を取り消し
+                本番を取り消す
               </button>
             {:else}
               {#if mark?.state === "failed"}

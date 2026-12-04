@@ -33,6 +33,8 @@
     onrelay,
     oninpaint,
     onbundle,
+    list,
+    total,
   }: {
     id: number;
     /** Shows another finished picture of the list. */
@@ -44,12 +46,18 @@
     oninpaint?: (final: Final) => void;
     /** Adds the picture to a character. */
     onbundle?: (id: number) => void;
+    /** The pictures it goes through, when not the shelf's, and how many there are of them. */
+    list?: Final[];
+    total?: number;
   } = $props();
 
   // one older than the finished pictures listed is read by itself, again on each change
   let alone = $state<Final | null>(null);
-  const index = $derived(feed.finals.findIndex((final) => final.id === id));
-  const listed = $derived(index >= 0 ? feed.finals[index] : null);
+  /** The pictures the viewer goes through: those it was opened among (the album's, narrowed),
+   * else the shelf's. */
+  const sequence = $derived(list ?? feed.finals);
+  const index = $derived(sequence.findIndex((final) => final.id === id));
+  const listed = $derived(index >= 0 ? sequence[index] : null);
   const final = $derived(listed ?? alone);
 
   /** Whether the picture an inpaint drew again is shown in the result's place. */
@@ -219,7 +227,7 @@
   const DELETE = "button[data-delete]";
 
   function neighbour(step: -1 | 1): number | null {
-    return index < 0 ? null : (feed.finals[index + step]?.id ?? null);
+    return index < 0 ? null : (sequence[index + step]?.id ?? null);
   }
 
   function move(step: -1 | 1) {
@@ -251,9 +259,11 @@
     void focusOn(DELETE);
   }
 
+  /** Cancels the picture still to be drawn; the keys go on to the pictures beside it, not to
+   * deleting it. */
   async function cancel(final: Final) {
     await act(() => feed.cancelFinal(final.id));
-    await focusOn(DELETE);
+    await focusOn(NEXT, PREVIOUS);
   }
 
   /** Deletes the picture; one a character holds is refused, and who holds it told. */
@@ -313,7 +323,7 @@
 {#if final !== null && layout !== null}
   <Modal
     title={index >= 0
-      ? `${nameOf(final)} ${index + 1}/${feed.finals.length}`
+      ? `${nameOf(final)} ${index + 1}/${total ?? sequence.length}`
       : nameOf(final)}
     size={layout.beside ? "fit" : "full"}
     {onclose}
@@ -403,7 +413,7 @@
                 type="button"
                 onclick={() => void cancel(final)}
               >
-                取り消し
+                取り消す
               </button>
             {/if}
             <button
@@ -436,8 +446,9 @@
             </button>
           </div>
         {/if}
-        {#if (final.labels ?? []).length > 0}
-          <!-- its labels: each taken off here, more put on by the button at their end -->
+        {#if final.state === "done"}
+          <!-- its labels: each taken off here, more put on by the button at their end, which
+               stays where there is none -->
           <ul class="labels" aria-label="この絵のラベル">
             {#each final.labels ?? [] as label (label.id)}
               <li>
@@ -531,7 +542,11 @@
           recipe={final.recipe}
           seed={final.seed}
           {final}
-          onopen={(source) => onmove(source)}
+          onopen={(source) => {
+            // the keys stay in the viewer, on going through the pictures
+            onmove(source);
+            void focusOn(NEXT, PREVIOUS);
+          }}
         />
       </div>
     </div>

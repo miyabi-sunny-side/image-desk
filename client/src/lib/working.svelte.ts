@@ -36,7 +36,7 @@ class Working {
       this.sending = false;
     }
     const asked = ids.length - refused.length;
-    const name = WORKS[work].ask;
+    const name = WORKS[work].made;
     this.told =
       refused.length === 0
         ? {

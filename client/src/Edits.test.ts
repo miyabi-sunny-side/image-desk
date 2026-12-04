@@ -98,8 +98,8 @@ describe("the shelf and the edits", () => {
       [...document.querySelectorAll("[data-region=finals] .mark")].map(
         (mark) => mark.textContent,
       ),
-      "told in words, not by colour alone",
-    ).toEqual(["取り込み", "加工"]);
+      "told in words, not by colour alone, an edit with the model it was made with",
+    ).toEqual(["取り込み", "加工・Many Edit"]);
 
     await fireEvent.change(screen.getByLabelText("棚の絵の種類"), {
       target: { value: "edit" },
@@ -198,12 +198,14 @@ describe("the shelf and the edits", () => {
     await fireEvent.click(screen.getByRole("button", { name: "棚から選ぶ" }));
     const picker = await screen.findByRole("dialog", { name: "棚から選ぶ" });
     await fireEvent.click(
-      within(picker).getByRole("button", { name: `加工 ${third.id}` }),
+      within(picker).getByRole("button", {
+        name: `加工・Many Edit ${third.id}`,
+      }),
     );
     expect(inputs()).toEqual([String(first.id), String(third.id)]);
     expect(
       within(picker)
-        .getByRole("button", { name: `加工 ${third.id}（2枚目）` })
+        .getByRole("button", { name: `加工・Many Edit ${third.id}（2枚目）` })
         .getAttribute("aria-pressed"),
     ).toBe("true");
   });

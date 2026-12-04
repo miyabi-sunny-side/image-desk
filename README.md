@@ -86,31 +86,37 @@ the edit, or on the screen 型と流れ, from the menu, at `/templates`), of a m
 instruction, its references and its count, or of a tool; templates in their order make a flow.
 Both are kept, changed and removed on that screen, a template a flow takes refused with the flow
 named. 型・流れを当てる… under 使う applies a template to a picture, or runs a flow from it, each
-step making one picture; the screen follows each run step by step, with the pictures made, where
-it stopped and why, and cancels one still going. The edits may be asked of other models at once
-(ほかのモデルにも頼む), as many pictures taken as the model that takes fewest, and with an LLM
+step making one picture; the screen follows each run step by step, with the pictures made (each
+opened in its viewer, one deleted from the shelf since told so), where it stopped and why and the
+steps never asked for, cancels one still going, and lets the record of one that ended go, its
+pictures staying on the shelf. The edits may be asked of other models at once
+(ほかのモデルにも頼む), as many pictures taken as the model that takes fewest, each cell named
+with the model it was made with, and with an LLM
 in the settings an instruction is turned into English for the models (英語の指示に).
 
 A picture is put in the [album](#album) or taken out of it by <kbd>s</kbd> on its cell or in its
 viewer, or by the star of its viewer, and the pictures in it are marked with a star on the
-shelf. Labels are put on the pictures chosen on the shelf (ラベル…, or <kbd>Shift</kbd>+<kbd>L</kbd>),
+shelf; one that bears labels is taken out once the labels that go with it are told and it is
+asked again. Labels are put on the pictures chosen on the shelf (ラベル…, or <kbd>Shift</kbd>+<kbd>L</kbd>),
 on one picture from its viewer, or on those chosen in the album: the labels there are offered as
-a name is typed, and a name no label has makes one. A picture's viewer shows the labels it bears,
-each taken off there. Each picture tells by itself whether it is in the album and its labels, so
+a name is typed, the one of that very name (else the first) chosen for Enter, and a label is made
+only from 新しく作る. A picture's viewer shows the labels it bears, each taken off there, and
+the button to put one on, also when it bears none. Each picture tells by itself whether it is in the album and its labels, so
 the page reads nothing more of the album to mark them. The album has a screen of its own (アルバム,
 from the menu, at `/album`), narrowed by every label chosen and by kind, where pictures are
-chosen to put labels on or to take out, and the labels are renamed and let go of. Choosing the
+chosen to put labels on or to take out, and the labels are renamed and let go of; a viewer opened
+there goes through the album's pictures as narrowed. Choosing the
 pictures of a character or an edit from the shelf, the album may be chosen from instead, by its
 labels.
 
-While pictures wait in the [inbox](#inbox), the header tells how many wherever the page is, and
-so does the menu. Its screen (受信箱, at `/inbox`) shows each with who sent it, what they ask,
+While pictures wait in the [inbox](#inbox), the header tells how many wherever the page is (and
+leads there), and so does the menu. Its screen (受信箱, at `/inbox`) shows each with who sent it, what they ask,
 where it came from, its size and when it came; a picture is taken onto the shelf (into the album,
 as it is unless told otherwise, with labels offered as the labels of the album are, and as the
 next picture of the edit when asked) or thrown away.
 
-While the queue is [held](#holding-the-queue), the header says so wherever the page is, and the
-desks and the shelf tell who holds it, why and until when, each hold lifted there; the settings
+While the queue is [held](#holding-the-queue), the header says so wherever the page is (and leads
+to the settings), and the desks, the shelf and the templates tell who holds it, why and until when, each hold lifted there; the settings
 hold it from the page, with why and for how long.
 
 Each gacha can be cancelled, deleted (its finished pictures stay), or put back into the form to
@@ -221,11 +227,12 @@ to the dictionary. The page works the same without a dictionary.
 | <kbd>j</kbd> <kbd>k</kbd> (<kbd>↓</kbd> <kbd>↑</kbd>), <kbd>l</kbd> <kbd>h</kbd> (<kbd>→</kbd> <kbd>←</kbd>) | In them: move among the slots or the words, into the words and back |
 | <kbd>Enter</kbd> or <kbd>Space</kbd>, <kbd>e</kbd>, <kbd>/</kbd>, <kbd>Esc</kbd> | In them: put a word in or take it out, open its override, go to the filter, close them |
 | <kbd>g</kbd>, <kbd>e</kbd> | Go to the gachas, or to the edits, from any screen (but from a field or a dialog) |
-| <kbd>a</kbd> | On a picture of the shelf, or in its viewer: hand it on to the edit |
+| <kbd>a</kbd> | On a picture of the shelf, or in its viewer: hand it on to the edit (the other uses are under 使う) |
+| <kbd>↑</kbd> <kbd>↓</kbd> (or <kbd>j</kbd> <kbd>k</kbd>) | Choosing a template or a flow to apply: go through them |
 | <kbd>s</kbd>, <kbd>Shift</kbd>+<kbd>L</kbd> | On a picture of the shelf or the album, or in its viewer: put it in the album or take it out; put labels on it (on those chosen, while choosing) |
 | <kbd>Shift</kbd>+<kbd>←</kbd> <kbd>→</kbd> (or <kbd>H</kbd> <kbd>L</kbd>), <kbd>Delete</kbd>, <kbd>Enter</kbd> | On a picture of the edit: move it one before or after, take it off, name it in the instruction |
 | <kbd>x</kbd>, <kbd>Esc</kbd> | On the shelf's own screen: choose a picture or let it go, stop choosing |
-| <kbd>Shift</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> (or <kbd>K</kbd> <kbd>J</kbd>), <kbd>Delete</kbd> | On a picture of a character: move it one before or after, take it off |
+| <kbd>Shift</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> (or <kbd>K</kbd> <kbd>J</kbd>), <kbd>Delete</kbd> | On a picture of a character or a step of a flow: move it one before or after, take it off |
 | <kbd>[</kbd> <kbd>]</kbd>, <kbd>e</kbd>, <kbd>v</kbd>, <kbd>Ctrl</kbd>+<kbd>Z</kbd> (with <kbd>Shift</kbd>, or <kbd>Ctrl</kbd>+<kbd>Y</kbd>), <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Painting a mask: a thinner or thicker brush, the eraser, the paint hidden, a hand undone or done again, ask |
 | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Keep what is chosen in a prompt, or the whole of it (from outside the prompts, the one used last), as a prompt set |
 | <kbd>Ctrl</kbd>+<kbd>R</kbd> | Open the history of the prompts, from anywhere |

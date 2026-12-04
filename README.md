@@ -175,7 +175,7 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | --- | --- |
 | `GET /api/models` | The models of the catalogs, with whether each can be drawn with, and how many pictures an edit by it takes at most (`pictures`, 0 for a model that draws gachas). |
 | `POST /api/gachas` | Draws a gacha: `{"model", "positive", "negative"?, "width"?, "height"?, "count", "seed"?}`. Answers 201 with the gacha and its waiting candidates. Its `recipe` keeps the prompts as written (`positive`, `negative`), as the model is sent them (`sent`), as [Prompts](#prompts) tells, and the [LoRAs](#loras) the prompts name (`loras`: `name`, `file`, `strength`). Answers 400 with the reason when a LoRA cannot be drawn with, or the model edits pictures. |
-| `GET /api/history?q=&offset=&limit=` | The [history](#history) of the prompts: the entries that hold every word of `q`, the last used first (default 30, at most 200). Each has its `positive` and `negative` prompts, the `model`, `width`, `height`, `count` and first `seed` it was used with last, how many `uses`, `first_used` and `last_used`, its last `gacha` while it is there, and a `picture` (`{"kind", "id", "url"}` or `null`). |
+| `GET /api/history?q=&kind=&offset=&limit=` | The [history](#history) of the prompts: the entries that hold every word of `q`, of one `kind` (`gacha` or `edit`) when it is told, the last used first (default 30, at most 200). Each has its `kind`, its `positive` and `negative` prompts, the `model`, `width`, `height`, `count` and first `seed` it was used with last, how many `uses`, `first_used` and `last_used`, its last `gacha` or `edit` while it is there, the pictures an edit was made from last (`inputs`), and a `picture` (`{"kind", "id", "url"}` or `null`). |
 | `DELETE /api/history/{id}` | Removes an entry of the history. |
 | `GET /api/sets` | The [prompt sets](#prompt-sets), the last changed first: `id`, `label`, `reading`, `body`, `created`, `updated`. |
 | `POST /api/sets` | Keeps a prompt set: `{"label", "reading"?, "body"}`. Answers 201, or 409 when another set has the label. |
@@ -191,10 +191,15 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `GET /api/finals?before=&limit=&kind=` | The finished pictures of the shelf, newest first, of one `kind` when it is told: `gacha`, `edit` or `import`. Each has its `id`, `kind`, `state`, `width` and `height`, and its `recipe` (the edit's has its `inputs`), or, for a picture brought, its `name` and no recipe. |
 | `GET /api/finals/{id}` | One finished picture. |
 | `POST /api/finals/{id}/cancel` | Cancels the finished picture if it is still to be drawn. |
-| `DELETE /api/finals/{id}` | Deletes the finished picture and its PNG. Answers 409 while an edit still to be made takes it. |
+| `DELETE /api/finals/{id}` | Deletes the finished picture and its PNG. Answers 409, naming them, while an edit still to be made takes it or characters hold it. |
 | `POST /api/edits` | Has a model that [edits pictures](#edits) make finished pictures: `{"model", "inputs"?, "prompt", "width"?, "height"?, "count", "seed"?}`, `inputs` being ids of the shelf in the order the prompt counts them. Answers 201 with the edit (`id`, `created`, `recipe`, `finals`), 404 when an input is not on the shelf, 409 when one is not drawn yet. |
 | `GET /api/edits/{id}` | One edit with its finished pictures. |
 | `POST /api/imports?name=` | Keeps the picture of the body (PNG, JPEG or WebP) on the shelf. Answers 201 with it, or 400 when it is of another kind, broken or too large. |
+| `GET /api/characters` | The [characters](#characters), the last changed first, each as `GET /api/characters/{id}` tells it. |
+| `POST /api/characters` | Keeps a character: `{"name", "reading"?, "memo"?, "tags"?, "description"?, "voice_id"?, "pictures"?: [{"id", "role"?}]}`. Answers 201, 409 when another character has the name or a picture is not drawn, 404 when a picture is not on the shelf. |
+| `GET /api/characters/{id}` | A character: its `id`, `name`, `reading`, `memo`, `tags`, `description`, `voice_id`, `created`, `updated`, and its `pictures` in their order, each with its `id`, `role`, `width`, `height` and where it is fetched whole (`picture`) and small (`small`). |
+| `PATCH /api/characters/{id}` | Changes what is given of a character, as `POST` keeps one; `pictures` given take the place of all it held (to add, take off, turn round or change a role), and an empty `reading` or `voice_id` lets it go. |
+| `DELETE /api/characters/{id}` | Removes a character. Its pictures stay on the shelf. |
 | `GET /api/finals/{id}/picture` | The finished picture, as PNG. |
 | `GET /api/finals/{id}/small` | The finished picture shrunk to a WebP whose longest side is 384px, as a draft is. |
 | `GET /api/queue?after=` | Where the queue stands: `revision`, the job being drawn, how many wait, and why ComfyUI cannot be reached while it cannot. |
@@ -202,7 +207,7 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `POST /api/tags/dictionary/fetch` | Fetches the tag dictionary anew in the background. Answers 202, or 409 while a fetch runs. |
 | `POST /api/tags/dictionary/cancel` | Stops the fetch running. The dictionary in use stays. |
 | `DELETE /api/tags/dictionary` | Removes the tag dictionary. The user's overrides stay. Answers 409 while a fetch runs. |
-| `GET /api/tags/suggest?q=&limit=&model=` | The candidates for what is typed: the [prompt sets](#prompt-sets) it finds (`kind` `set`, with `id`, `label`, `reading`, what `matched` and the prompt to write as `insert`), with a `model` the fetched [LoRAs](#loras) of its family whose name or title begins with it (`kind` `lora`, with `id`, `name`, `title`, `strength` and `insert`, five at most), and the tags (default 20, at most 100), each with `kind` (`tag`), `name`, `type`, `category`, `slot`, `posts`, `ja`, `reading`, whether it is `overridden`, what of it `matched` (`name`, `alias`, `ja` or `reading`), and what to write in a prompt when it is chosen (`insert`, such as `red hair`). |
+| `GET /api/tags/suggest?q=&limit=&model=` | The candidates for what is typed: the [prompt sets](#prompt-sets) it finds (`kind` `set`, with `id`, `label`, `reading`, what `matched` and the prompt to write as `insert`), the [characters](#characters) it finds (`kind` `character`, with `id`, `name`, `reading`, what `matched` and `insert`: its tags for a model prompted with tags, its description for one prompted with words, as the `model` tells), with a `model` the fetched [LoRAs](#loras) of its family whose name or title begins with it (`kind` `lora`, with `id`, `name`, `title`, `strength` and `insert`, five at most), and the tags (default 20, at most 100), each with `kind` (`tag`), `name`, `type`, `category`, `slot`, `posts`, `ja`, `reading`, whether it is `overridden`, what of it `matched` (`name`, `alias`, `ja` or `reading`), and what to write in a prompt when it is chosen (`insert`, such as `red hair`). |
 | `GET /api/loras?family=` | The [LoRAs](#loras), the last added first, of one family when it is given, and whether LoRAs can be installed (`installs`). Each has its `id`, `name`, `title`, `version`, the `site`, `model_id` and `version_id` it came from and the `page` that shows it, its `base_model`, `family` (`null` while undecided), `trained_words`, `strength`, `size`, the fetch's `state` (`waiting`, `fetching`, `ready`, `failed` or `stopped`), `error` and `progress` (`done` and `total` bytes while it is fetched), a `preview` image (`url` and age `level`, or `null`), `created` and `updated`. |
 | `POST /api/loras` | Installs a LoRA: `{"source", "version"?, "name"?}`. Answers 201 with it waiting to be fetched, 409 when it is installed already, its name is taken or no `comfyui_models` is set, and 400 when the source names no LoRA. |
 | `GET /api/loras/{id}` | One LoRA. |
@@ -295,14 +300,17 @@ dictionary.
 
 ### History
 
-Each gacha asked for adds its prompts, as they were written, to the history, when it is asked
-for, whether it is drawn or not. A prompt used again is the same entry, which keeps the model,
-the size, the count and the first seed it was used with last, and counts its uses. Two prompts
+Each gacha asked for adds its prompts, as they were written, to the history, and each edit its
+prompt with the pictures it was made from, when it is asked for, whether it is drawn or not.
+An entry tells which it was (`kind`), so that it is taken back to a gacha or to an edit; the
+same words asked for as a gacha and as an edit are two entries. A prompt used again is the same
+entry, which keeps the model, the size, the count, the first seed and the pictures it was used
+with last, and counts its uses. Two prompts
 are the same when they have the same items, each with the same text and weight, and the same
 line breaks between them: spaces around items, runs of spaces, empty items and a line break at
 the end make no difference, while case, the order of the items and the negative prompt do. The
-picture of an entry is the finished picture of its last gacha drawn last, or else its first
-candidate drawn. An entry outlasts its gacha, without a picture once the gacha and its finished
+picture of an entry is the finished picture of its last gacha or edit drawn last, or else the
+first candidate of its gacha drawn. An entry outlasts its gacha, without a picture once the gacha and its finished
 pictures are deleted. A search finds the entries that hold every word it is given, in either
 prompt and in any case. The gachas made before the history was kept join it when the server
 first opens the database.
@@ -377,7 +385,7 @@ pictures are chosen from among the finished ones.
 
 The shelf holds every finished picture by one id: those of the gachas, those of the edits, and
 those the user brought (`POST /api/imports`, PNG, JPEG or WebP, up to 8192 pixels a side and 40
-megapixels, kept as PNG). Any of them can be a picture of an edit, so a picture drawn by one
+megapixels, kept as PNG; a JPEG is turned upright as its EXIF orientation tells). Any of them can be a picture of an edit, so a picture drawn by one
 model can be changed by another, and the result by a third. A picture an edit still to be made
 takes cannot be deleted; once the edit is made, it can, and the edit still names it.
 
@@ -404,6 +412,28 @@ The pictures of an edit are uploaded into ComfyUI's input, into the folder `imag
 named by the SHA-256 of its PNG (`input/image-desk/<sha256>.png`), so that a picture is one file
 however often it is edited. ComfyUI has no way to delete what was uploaded: the folder grows with
 the pictures edited, and is for whoever runs ComfyUI to clean.
+
+## Characters
+
+A character keeps what draws one person: a name (and a reading in kana, if one is given), a
+memo, a prompt of tags (written as [Prompts](#prompts) tells, which may name LoRAs), a description
+in words, the id of a voice to be heard with later (`voice_id`, which image-desk does not use),
+and pictures of the shelf that show them, in their order, each with its role (the front, the
+whole body, a face). Names are told apart as the labels of the prompt sets are, so `Sample One`
+and `sample_one` are one name: a second character of it is refused.
+
+`GET /api/characters/{id}` tells all of it at once, with where each picture is fetched whole
+and small, for other services to use as they are (a picture is `/api/finals/{id}/picture` of
+the desk). The order of the pictures matters: one that takes a few takes them from the first,
+as video-desk takes at most 9 references. A picture a character holds is not deleted from the
+shelf; removing the character leaves its pictures there. Its pictures can be the pictures of an
+edit, as any of the shelf.
+
+A completion finds a character by its name and reading as it finds the prompt sets, and puts
+them among the candidates as it puts the sets (five at most). Chosen, it writes its prompt of
+tags for a model prompted with tags (`sdxl`, `anima`, `moss-image`), and its description for one
+prompted with words (`krea2` and the families that edit pictures); where the one is empty, the
+other.
 
 ## Tag dictionary
 

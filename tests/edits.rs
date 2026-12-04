@@ -369,3 +369,92 @@ async fn an_edit_is_refused_for_a_model_or_pictures_it_cannot_take() {
     assert_eq!(status, 201, "{made}");
     assert_eq!(made["recipe"]["settings"]["width"], 1024);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_character_holds_pictures_of_the_shelf_and_is_found_for_the_family_of_the_model() {
+    let rig = Rig::start().await;
+    let (_, front) = rig.import("front.png", png(64, 96)).await;
+    let (_, face) = rig.import("face.png", png(48, 48)).await;
+    let given = json!({"name": "Sample One", "reading": "ミホン", "tags": "red hair, smile",
+                       "description": "a girl with red hair", "voice_id": "voice-1",
+                       "pictures": [{"id": front["id"], "role": "front"}, {"id": face["id"], "role": "face"}]});
+    let (status, made) = rig.post("/api/characters", &given).await;
+    assert_eq!(status, 201, "{made}");
+    let id = made["id"].clone();
+    let (_, fetched) = rig.get(&format!("/api/characters/{id}")).await;
+    assert_eq!(
+        fetched["pictures"][0],
+        json!({"id": front["id"], "role": "front", "width": 64, "height": 96,
+               "picture": format!("/api/finals/{}/picture", front["id"]),
+               "small": format!("/api/finals/{}/small", front["id"])})
+    );
+    let url = rig
+        .server
+        .url(fetched["pictures"][1]["picture"].as_str().unwrap());
+    assert_eq!(rig.bytes(&url).await.0, 200, "fetched as it is told");
+    let (status, _) = rig
+        .post("/api/characters", &json!({"name": "sample  one"}))
+        .await;
+    assert_eq!(status, 409, "the name is another's");
+
+    // the tags for a model prompted with tags, the words for one prompted with words
+    let insert = |model: &'static str| {
+        let rig = &rig;
+        async move {
+            let (_, found) = rig
+                .get(&format!("/api/tags/suggest?q=mihon&model={model}"))
+                .await;
+            let character = found["suggestions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|found| found["kind"] == "character")
+                .cloned()
+                .expect("the character is a candidate");
+            character["insert"].as_str().unwrap().to_owned()
+        }
+    };
+    assert_eq!(insert("anima-one").await, "red hair, smile");
+    assert_eq!(insert("editor-qwen").await, "a girl with red hair");
+
+    // a picture it holds stays on the shelf, and goes on to an edit
+    let path = format!("/api/finals/{}", front["id"]);
+    let (status, refused) = rig.answer(rig.http.delete(rig.server.url(&path))).await;
+    assert_eq!(status, 409);
+    assert!(
+        refused["error"].as_str().unwrap().contains("Sample One"),
+        "{refused}"
+    );
+    let asked = json!({"model": "editor-p", "inputs": [face["id"], front["id"]], "count": 1,
+                       "prompt": "the girl of <Picture 1> in a garden"});
+    let (status, edit) = rig.post("/api/edits", &asked).await;
+    assert_eq!(status, 201, "{edit}");
+    rig.made(&edit["id"]).await;
+    let (_, history) = rig.get("/api/history?kind=edit").await;
+    assert_eq!(
+        history["history"][0]["inputs"],
+        json!([face["id"], front["id"]])
+    );
+    assert_eq!(history["history"][0]["edit"], edit["id"]);
+
+    // turned round, then gone; the pictures stay
+    let asked = json!({"pictures": [{"id": face["id"], "role": "smile"}]});
+    let path = format!("/api/characters/{id}");
+    let (status, after) = rig
+        .answer(rig.http.patch(rig.server.url(&path)).json(&asked))
+        .await;
+    assert_eq!(status, 200, "{after}");
+    assert_eq!(after["pictures"].as_array().unwrap().len(), 1);
+    assert_eq!(after["tags"], "red hair, smile");
+    let (status, _) = rig.answer(rig.http.delete(rig.server.url(&path))).await;
+    assert_eq!(status, 204);
+    let (status, _) = rig.get(&format!("/api/finals/{}", face["id"])).await;
+    assert_eq!(status, 200);
+    let (status, _) = rig
+        .answer(
+            rig.http
+                .delete(rig.server.url(&format!("/api/finals/{}", front["id"]))),
+        )
+        .await;
+    assert_eq!(status, 204, "held by none now");
+}

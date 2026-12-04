@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Status;
+use super::characters;
 use super::lookup::{self, Detail, Of, Refused, Values};
 use super::sets::{Given, Set};
 use crate::Desk;
@@ -37,6 +38,13 @@ pub fn routes() -> Router<Desk> {
         )
         .route("/sets", get(sets).post(create_set))
         .route("/sets/{id}", put(update_set).delete(delete_set))
+        .route("/characters", get(characters).post(create_character))
+        .route(
+            "/characters/{id}",
+            get(character)
+                .patch(change_character)
+                .delete(delete_character),
+        )
 }
 
 impl From<Refused> for Failure {
@@ -91,17 +99,20 @@ async fn suggest(
     Asking(typed): Asking<Typed>,
 ) -> Result<Json<Value>, Failure> {
     let limit = typed.limit.unwrap_or(SUGGESTED).clamp(1, SUGGESTED_MAX);
-    let loras = match &typed.model {
-        Some(id) => {
-            let model = desk
-                .catalog
+    let family = match &typed.model {
+        Some(id) => Some(
+            desk.catalog
                 .model(id)
-                .ok_or_else(|| bad(format!("model: there is no model `{id}` in the catalogs")))?;
-            desk.loras.suggest(&typed.q, model.family)?
-        }
+                .ok_or_else(|| bad(format!("model: there is no model `{id}` in the catalogs")))?
+                .family,
+        ),
+        None => None,
+    };
+    let loras = match family {
+        Some(family) => desk.loras.suggest(&typed.q, family)?,
         None => Vec::new(),
     };
-    let found = desk.tags.suggest(&typed.q, limit, loras)?;
+    let found = desk.tags.suggest(&typed.q, limit, family, loras)?;
     Ok(Json(json!({ "suggestions": found })))
 }
 
@@ -254,5 +265,73 @@ async fn update_set(
 /// `DELETE /api/sets/{id}`: removes a prompt set.
 async fn delete_set(State(desk): State<Desk>, Id(id): Id) -> Result<StatusCode, Failure> {
     desk.tags.delete_set(id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CharacterGiven {
+    name: String,
+    reading: Option<String>,
+    #[serde(default)]
+    memo: String,
+    #[serde(default)]
+    tags: String,
+    #[serde(default)]
+    description: String,
+    voice_id: Option<String>,
+    #[serde(default)]
+    pictures: Vec<characters::Picked>,
+}
+
+/// `GET /api/characters`: the characters, the last changed first, each with its pictures.
+async fn characters(State(desk): State<Desk>) -> Result<Json<Value>, Failure> {
+    Ok(Json(json!({ "characters": desk.tags.characters()? })))
+}
+
+/// `POST /api/characters`: keeps a character: its name, prompts, voice and pictures.
+async fn create_character(
+    State(desk): State<Desk>,
+    given: Result<Json<CharacterGiven>, JsonRejection>,
+) -> Result<(StatusCode, Json<characters::Character>), Failure> {
+    let Json(given) = given.map_err(|rejection| unreadable(&rejection))?;
+    let given = characters::Given {
+        name: given.name,
+        reading: given.reading,
+        memo: given.memo,
+        tags: given.tags,
+        description: given.description,
+        voice_id: given.voice_id,
+        pictures: given.pictures,
+    };
+    Ok((
+        StatusCode::CREATED,
+        Json(desk.tags.create_character(&given)?),
+    ))
+}
+
+/// `GET /api/characters/{id}`: a character, its prompts and its pictures, with where each is
+/// fetched whole and small.
+async fn character(
+    State(desk): State<Desk>,
+    Id(id): Id,
+) -> Result<Json<characters::Character>, Failure> {
+    Ok(Json(desk.tags.character(id)?))
+}
+
+/// `PATCH /api/characters/{id}`: changes what is given of a character; pictures given take the
+/// place of all it held.
+async fn change_character(
+    State(desk): State<Desk>,
+    Id(id): Id,
+    changes: Result<Json<characters::Changes>, JsonRejection>,
+) -> Result<Json<characters::Character>, Failure> {
+    let Json(changes) = changes.map_err(|rejection| unreadable(&rejection))?;
+    Ok(Json(desk.tags.change_character(id, changes)?))
+}
+
+/// `DELETE /api/characters/{id}`: removes a character; its pictures stay on the shelf.
+async fn delete_character(State(desk): State<Desk>, Id(id): Id) -> Result<StatusCode, Failure> {
+    desk.tags.delete_character(id)?;
     Ok(StatusCode::NO_CONTENT)
 }

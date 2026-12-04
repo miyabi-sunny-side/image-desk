@@ -338,6 +338,17 @@ pub struct Syntax {
     /// How the prompt names the pictures it is given, for a family that takes them: a tag of
     /// a picture written either way is written so.
     pub pictures: Option<Pictures>,
+    /// What the family is prompted with, as its models were taught.
+    pub prompted: Prompted,
+}
+
+/// What a family of models is prompted with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prompted {
+    /// Tags, as Danbooru writes them.
+    Tags,
+    /// Words: a description.
+    Words,
 }
 
 /// How a prompt names the pictures a model is given.
@@ -361,6 +372,7 @@ pub fn syntax(family: Family) -> Syntax {
             artist_at: false,
             score_underscores: true,
             pictures: None,
+            prompted: Prompted::Tags,
         },
         // the card of Anima: lowercase tags with spaces but for the score tags, an artist
         // prefixed with @, and weights that work (ComfyUI scales the output of its LLM adapter
@@ -370,6 +382,7 @@ pub fn syntax(family: Family) -> Syntax {
             artist_at: true,
             score_underscores: true,
             pictures: None,
+            prompted: Prompted::Tags,
         },
         // Qwen3-VL, whose tokenizer ComfyUI runs with disable_weights (text_encoders/qwen3vl.py):
         // a weight would be sent as text; the model is prompted in natural language
@@ -378,6 +391,7 @@ pub fn syntax(family: Family) -> Syntax {
             artist_at: false,
             score_underscores: false,
             pictures: None,
+            prompted: Prompted::Words,
         },
         // Qwen3.5, with disable_weights as well (text_encoders/qwen35.py); its user guide writes
         // tag sequences as Anima does (`@foo bar`)
@@ -386,6 +400,7 @@ pub fn syntax(family: Family) -> Syntax {
             artist_at: true,
             score_underscores: true,
             pictures: None,
+            prompted: Prompted::Tags,
         },
         // Qwen3-VL in the minimax tokenizer, with disable_weights (text_encoders/minimax.py),
         // which labels the pictures `<Picture n>` as the nodes' descriptions name them
@@ -394,6 +409,7 @@ pub fn syntax(family: Family) -> Syntax {
             artist_at: false,
             score_underscores: false,
             pictures: Some(Pictures::Picture),
+            prompted: Prompted::Words,
         },
         // Qwen3-VL with disable_weights (text_encoders/qwen_image21.py), which names the
         // pictures `<image1>`, `<image2>`, ... before the prompt
@@ -402,6 +418,7 @@ pub fn syntax(family: Family) -> Syntax {
             artist_at: false,
             score_underscores: false,
             pictures: Some(Pictures::Image),
+            prompted: Prompted::Words,
         },
     }
 }
@@ -619,6 +636,24 @@ mod tests {
             assert!(parse(text).iter().all(|raw| raw.lora.is_none()), "{text:?}");
         }
         assert_eq!(texts("<lora:a"), ["<lora:a"]);
+    }
+
+    #[test]
+    fn a_family_is_prompted_with_tags_or_with_words() {
+        use Family::{Anima, Krea2, MinimaxH3Image, MossImage, PH3Image, QwenImage21, Sdxl};
+        let tags: Vec<bool> = [
+            Sdxl,
+            Anima,
+            MossImage,
+            Krea2,
+            MinimaxH3Image,
+            PH3Image,
+            QwenImage21,
+        ]
+        .into_iter()
+        .map(|family| syntax(family).prompted == Prompted::Tags)
+        .collect();
+        assert_eq!(tags, [true, true, true, false, false, false, false]);
     }
 
     #[test]

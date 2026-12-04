@@ -1,6 +1,7 @@
 //! The history of the prompts: each gacha asked for adds its prompts as they were written, with
-//! the model and what it was asked with, when it is asked for. A prompt used again is the same
-//! entry, which keeps what it was used with last. An entry outlasts its gacha.
+//! the model and what it was asked with, when it is asked for, and each edit its prompt, with
+//! the pictures it was made from. A prompt used again for the same kind is the same entry, which
+//! keeps what it was used with last. An entry outlasts its gacha or its edit.
 use rusqlite::{Connection, Row, params, params_from_iter};
 use serde::Serialize;
 
@@ -8,6 +9,7 @@ use std::fmt::Write as _;
 
 use crate::orders::Recipe;
 use crate::prompt;
+use crate::store::Made;
 
 /// What makes two prompts the same: their items, each with its text (its spaces evened out) and
 /// its weight, and the line breaks between them. Spaces around the items, empty items and a
@@ -17,12 +19,24 @@ pub fn key(positive: &str, negative: &str) -> String {
     format!("{}{PROMPT}{}", side(positive), side(negative))
 }
 
-/// What the signs of a key stand for: the end of an item, a line break after one, a weight
-/// and the end of the positive prompt. No prompt holds them.
+/// What the signs of a key stand for: the end of an item, a line break after one, a weight,
+/// the end of the positive prompt, and the beginning of the key of an edit. No prompt holds
+/// them.
 const ITEM: char = '\u{1}';
 const BREAK: char = '\u{2}';
 const WEIGHT: char = '\u{3}';
 const PROMPT: char = '\u{4}';
+const EDIT: char = '\u{5}';
+
+/// The key of the prompts of an entry of `kind`: an edit's is told apart from a gacha's.
+fn key_of(kind: Made, positive: &str, negative: &str) -> String {
+    let key = key(positive, negative);
+    if kind == Made::Edit {
+        format!("{EDIT}{key}")
+    } else {
+        key
+    }
+}
 
 /// The key of one prompt.
 fn side(prompt: &str) -> String {
@@ -69,8 +83,11 @@ fn haystack(positive: &str, negative: &str) -> String {
     format!("{}\n{}", positive.to_lowercase(), negative.to_lowercase())
 }
 
-/// A gacha as the history keeps it.
+/// A gacha or an edit as the history keeps it.
 struct Use {
+    kind: Made,
+    /// The pictures an edit was made from.
+    inputs: Vec<i64>,
     positive: String,
     negative: String,
     model: String,
@@ -78,24 +95,28 @@ struct Use {
     height: u32,
     count: u32,
     seed: u64,
+    /// The order: the gacha or the edit.
     gacha: i64,
     at: i64,
 }
 
-/// Adds the gacha of `asked` to the history: to the entry of its prompts, if there is one.
+/// Adds the gacha or the edit of `asked` to the history: to the entry of its prompts, if there
+/// is one.
 fn add(conn: &Connection, asked: &Use) -> rusqlite::Result<()> {
+    let inputs = (!asked.inputs.is_empty())
+        .then(|| serde_json::to_string(&asked.inputs).unwrap_or_default());
     conn.prepare_cached(
         "INSERT INTO prompt_history (key, positive, negative, haystack, model, width, height, \
-         count, seed, gacha, uses, first_used, last_used) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?11) \
+         count, seed, gacha, uses, first_used, last_used, kind, inputs) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?11, ?12, ?13) \
          ON CONFLICT (key) DO UPDATE SET positive = excluded.positive, \
          negative = excluded.negative, haystack = excluded.haystack, model = excluded.model, \
          width = excluded.width, height = excluded.height, count = excluded.count, \
          seed = excluded.seed, gacha = excluded.gacha, uses = uses + 1, \
-         last_used = excluded.last_used",
+         last_used = excluded.last_used, inputs = excluded.inputs",
     )?
     .execute(params![
-        key(&asked.positive, &asked.negative),
+        key_of(asked.kind, &asked.positive, &asked.negative),
         asked.positive,
         asked.negative,
         haystack(&asked.positive, &asked.negative),
@@ -106,6 +127,12 @@ fn add(conn: &Connection, asked: &Use) -> rusqlite::Result<()> {
         asked.seed.cast_signed(),
         asked.gacha,
         asked.at,
+        if asked.kind == Made::Edit {
+            "edit"
+        } else {
+            "gacha"
+        },
+        inputs,
     ])?;
     Ok(())
 }
@@ -141,10 +168,17 @@ pub struct Entry {
     /// picture drawn last, or else its first candidate drawn.
     pub gacha: Option<i64>,
     pub picture: Option<Picture>,
+    /// Whether it was asked for as a gacha or as an edit.
+    pub kind: Made,
+    /// The edit it was asked for last, while it is there.
+    pub edit: Option<i64>,
+    /// The pictures an edit was made from last.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<i64>,
 }
 
-/// Adds the prompts of gacha `gacha`, asked for at `now` with `recipe` and `seeds`, to the
-/// history.
+/// Adds the prompts of gacha or edit `gacha`, asked for at `now` with `recipe` and `seeds`, to
+/// the history.
 ///
 /// # Errors
 ///
@@ -159,6 +193,12 @@ pub fn record(
     add(
         conn,
         &Use {
+            kind: if recipe.gacha.is_some() {
+                Made::Gacha
+            } else {
+                Made::Edit
+            },
+            inputs: recipe.inputs.clone(),
             positive: recipe.positive.clone(),
             negative: recipe.negative.clone(),
             model: recipe.model.clone(),
@@ -191,6 +231,8 @@ pub fn settle(conn: &mut Connection) -> rusqlite::Result<usize> {
         )?
         .query_map([], |row| {
             Ok(Use {
+                kind: Made::Gacha,
+                inputs: Vec::new(),
                 gacha: row.get(0)?,
                 positive: row.get(1)?,
                 negative: row.get(2)?,
@@ -214,8 +256,8 @@ pub fn settle(conn: &mut Connection) -> rusqlite::Result<usize> {
     Ok(waiting.len())
 }
 
-/// The entries that hold every word of `query`, the last used first, from the `offset`th on, at
-/// most `limit`.
+/// The entries that hold every word of `query`, of `kind` alone when it is given, the last used
+/// first, from the `offset`th on, at most `limit`.
 ///
 /// # Errors
 ///
@@ -223,17 +265,23 @@ pub fn settle(conn: &mut Connection) -> rusqlite::Result<usize> {
 pub fn search(
     conn: &Connection,
     query: &str,
+    kind: Option<Made>,
     offset: u32,
     limit: u32,
 ) -> rusqlite::Result<Vec<Entry>> {
     let words = words(query);
-    let holds = (1..=words.len()).fold(String::new(), |mut holds, at| {
+    let mut holds = (1..=words.len()).fold(String::new(), |mut holds, at| {
         let _ = write!(holds, " AND instr(h.haystack, ?{at}) > 0");
         holds
     });
+    match kind {
+        Some(Made::Edit) => holds.push_str(" AND h.kind = 'edit'"),
+        Some(_) => holds.push_str(" AND h.kind = 'gacha'"),
+        None => {}
+    }
     let mut found = conn.prepare(&format!(
         "SELECT h.id, h.positive, h.negative, h.model, h.width, h.height, h.count, h.seed, \
-         h.uses, h.first_used, h.last_used, h.gacha, \
+         h.uses, h.first_used, h.last_used, h.gacha, h.kind, h.inputs, \
          (SELECT j.id FROM jobs j WHERE j.order_id = h.gacha AND j.kind = 'final' \
           AND j.state = 'done' ORDER BY j.id DESC LIMIT 1) AS final_id, \
          (SELECT j.id FROM jobs j WHERE j.order_id = h.gacha AND j.kind = 'draft' \
@@ -265,7 +313,22 @@ fn entry(row: &Row) -> rusqlite::Result<Entry> {
         }),
         (None, None) => None,
     };
+    let edit = row.get::<_, String>("kind")? == "edit";
+    let order: Option<i64> = row.get("gacha")?;
+    let inputs = match row.get::<_, Option<String>>("inputs")? {
+        Some(text) => serde_json::from_str(&text).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?,
+        None => Vec::new(),
+    };
     Ok(Entry {
+        kind: if edit { Made::Edit } else { Made::Gacha },
+        edit: order.filter(|_| edit),
+        inputs,
         id: row.get("id")?,
         positive: row.get("positive")?,
         negative: row.get("negative")?,
@@ -277,7 +340,7 @@ fn entry(row: &Row) -> rusqlite::Result<Entry> {
         uses: row.get("uses")?,
         first_used: row.get("first_used")?,
         last_used: row.get("last_used")?,
-        gacha: row.get("gacha")?,
+        gacha: order.filter(|_| !edit),
         picture,
     })
 }
@@ -296,7 +359,7 @@ mod tests {
     use super::*;
     use crate::db;
     use crate::orders::Prompts;
-    use crate::store;
+    use crate::store::{self, Made};
     use image_desk_catalog::{Family, Gacha, Settings};
 
     #[test]
@@ -376,7 +439,7 @@ mod tests {
     }
 
     fn found(conn: &Connection, query: &str) -> Vec<String> {
-        search(conn, query, 0, 50)
+        search(conn, query, None, 0, 50)
             .unwrap()
             .into_iter()
             .map(|entry| entry.positive)
@@ -392,7 +455,7 @@ mod tests {
             &[7, 8, 9],
             100,
         );
-        let entries = search(&conn, "", 0, 10).unwrap();
+        let entries = search(&conn, "", None, 0, 10).unwrap();
         assert_eq!(
             entries,
             [Entry {
@@ -409,7 +472,99 @@ mod tests {
                 last_used: 100,
                 gacha: Some(gacha),
                 picture: None,
+                kind: Made::Gacha,
+                edit: None,
+                inputs: Vec::new(),
             }]
+        );
+    }
+
+    /// The recipe of an edit of `inputs` as `prompt` tells.
+    fn edit_recipe(prompt: &str, inputs: Vec<i64>) -> Recipe {
+        Recipe {
+            positive: prompt.into(),
+            negative: String::new(),
+            sent: Prompts {
+                positive: prompt.into(),
+                negative: String::new(),
+            },
+            family: Family::PH3Image,
+            gacha: None,
+            inputs,
+            ..recipe("editor", prompt, "", 1024)
+        }
+    }
+
+    /// An entry as it is told: its kind, its gacha, its edit, its pictures, its count and its
+    /// first seed.
+    type Told = (Made, Option<i64>, Option<i64>, Vec<i64>, u32, u64);
+
+    #[test]
+    fn an_edit_is_an_entry_of_its_own_kind_with_the_pictures_it_was_made_from_last() {
+        let mut conn = db::memory();
+        let gacha = ask(
+            &mut conn,
+            &recipe("one", "a lighthouse", "", 832),
+            &[7],
+            100,
+        );
+        let first = store::import(&mut conn, "a.png", (64, 64), 110).unwrap();
+        let edit = store::add_edit(
+            &mut conn,
+            &edit_recipe("a lighthouse", vec![first]),
+            &[5, 6],
+            120,
+        )
+        .unwrap();
+        let entries = search(&conn, "", None, 0, 10).unwrap();
+        let told: Vec<Told> = entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.kind,
+                    entry.gacha,
+                    entry.edit,
+                    entry.inputs.clone(),
+                    entry.count,
+                    entry.seed,
+                )
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (Made::Edit, None, Some(edit), vec![first], 2, 5),
+                (Made::Gacha, Some(gacha), None, Vec::new(), 1, 7),
+            ],
+            "the same words asked for as a gacha and as an edit are two entries"
+        );
+        let second = store::import(&mut conn, "b.png", (64, 64), 130).unwrap();
+        store::add_edit(
+            &mut conn,
+            &edit_recipe("a  lighthouse", vec![second, first]),
+            &[9],
+            140,
+        )
+        .unwrap();
+        let edits = search(&conn, "lighthouse", Some(Made::Edit), 0, 10).unwrap();
+        assert_eq!(
+            (
+                edits.len(),
+                edits[0].uses,
+                &edits[0].inputs,
+                edits[0].last_used
+            ),
+            (1, 2, &vec![second, first], 140)
+        );
+        let gachas = search(&conn, "", Some(Made::Gacha), 0, 10).unwrap();
+        assert_eq!(gachas.len(), 1);
+        let told = serde_json::to_value(&edits[0]).unwrap();
+        assert_eq!(
+            (&told["kind"], &told["inputs"]),
+            (
+                &serde_json::json!("edit"),
+                &serde_json::json!([second, first])
+            )
         );
     }
 
@@ -434,7 +589,7 @@ mod tests {
             &[5, 6],
             300,
         );
-        let entries = search(&conn, "", 0, 10).unwrap();
+        let entries = search(&conn, "", None, 0, 10).unwrap();
         assert_eq!(entries.len(), 2);
         let again = &entries[0];
         assert_eq!(again.positive, "red hair,smile\n", "as it was written last");
@@ -484,7 +639,7 @@ mod tests {
         assert_eq!(found(&conn, "赤い"), ["red ribbon, 赤い服"]);
         assert!(found(&conn, "red cat").is_empty());
         assert_eq!(found(&conn, " ").len(), 3);
-        let page: Vec<String> = search(&conn, "", 1, 1)
+        let page: Vec<String> = search(&conn, "", None, 1, 1)
             .unwrap()
             .into_iter()
             .map(|entry| entry.positive)
@@ -521,7 +676,7 @@ mod tests {
             100,
         );
         let ids = store::candidates(&conn, gacha).unwrap();
-        let picture = |conn: &Connection| search(conn, "", 0, 1).unwrap()[0].picture.clone();
+        let picture = |conn: &Connection| search(conn, "", None, 0, 1).unwrap()[0].picture.clone();
         assert_eq!(picture(&conn), None, "nothing drawn yet");
         let draw = |conn: &Connection, id| {
             assert!(store::start(conn, id, 1).unwrap());
@@ -556,7 +711,7 @@ mod tests {
         store::delete(&mut conn, &ids).unwrap();
         assert_eq!(picture(&conn).map(|p| p.kind), Some("final"));
         store::delete(&mut conn, &[finished]).unwrap();
-        let entry = &search(&conn, "", 0, 1).unwrap()[0];
+        let entry = &search(&conn, "", None, 0, 1).unwrap()[0];
         assert_eq!(
             (entry.gacha, &entry.picture),
             (None, &None),
@@ -573,9 +728,9 @@ mod tests {
             &[1],
             100,
         );
-        let id = search(&conn, "", 0, 1).unwrap()[0].id;
+        let id = search(&conn, "", None, 0, 1).unwrap()[0].id;
         assert!(delete(&conn, id).unwrap());
-        assert!(search(&conn, "", 0, 1).unwrap().is_empty());
+        assert!(search(&conn, "", None, 0, 1).unwrap().is_empty());
         assert!(!delete(&conn, id).unwrap());
         ask(
             &mut conn,
@@ -583,7 +738,11 @@ mod tests {
             &[1],
             200,
         );
-        assert_eq!(search(&conn, "", 0, 1).unwrap()[0].uses, 1, "begun anew");
+        assert_eq!(
+            search(&conn, "", None, 0, 1).unwrap()[0].uses,
+            1,
+            "begun anew"
+        );
     }
 
     #[test]
@@ -599,7 +758,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(settle(&mut conn).unwrap(), 2);
-        let entries = search(&conn, "", 0, 10).unwrap();
+        let entries = search(&conn, "", None, 0, 10).unwrap();
         assert_eq!(entries.len(), 1);
         let entry = &entries[0];
         assert_eq!(

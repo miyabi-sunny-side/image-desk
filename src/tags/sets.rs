@@ -4,6 +4,7 @@
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 use serde::Serialize;
 
+use super::characters::FoundCharacter;
 use super::dictionary::{self, Field};
 use super::lookup::{Candidate, Found, Refused, forms, ranked};
 use super::text::{fold, hiragana, is_japanese, is_kana};
@@ -55,6 +56,7 @@ pub enum Suggestion {
     Tag(Found),
     Set(FoundSet),
     Lora(FoundLora),
+    Character(FoundCharacter),
 }
 
 /// The sets, the last changed first.
@@ -97,14 +99,27 @@ fn one(conn: &Connection, id: i64) -> Result<Option<Set>> {
         .optional()?)
 }
 
-/// `given` as it is kept: its label with its spaces evened out, as it is told from the others,
-/// and its reading in hiragana.
-fn checked(given: &Given) -> Result<(String, String, Option<String>, String)> {
-    let label = given.label.split_whitespace().collect::<Vec<_>>().join(" ");
-    if label.is_empty() {
-        return Err(Refused::Bad("label: a set has a label".to_owned()));
+/// A name a set or a character is kept under: as it was written, with its spaces evened out;
+/// as names are told apart; and its reading, in hiragana.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub name: String,
+    pub folded: String,
+    pub reading: Option<String>,
+}
+
+/// The name `name` read `reading` as it is kept; `field` is what the name is called where it
+/// is refused.
+///
+/// # Errors
+///
+/// [`Refused::Bad`] when there is no name, or the reading is not in kana.
+pub fn named(name: &str, reading: Option<&str>, field: &str) -> Result<Named> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return Err(Refused::Bad(format!("{field}: it is empty")));
     }
-    let reading = match given.reading.as_deref().map(str::trim) {
+    let reading = match reading.map(str::trim) {
         Some(reading) if !reading.is_empty() => {
             if !reading.chars().all(is_kana) {
                 return Err(Refused::Bad("reading: write it in kana".to_owned()));
@@ -113,15 +128,44 @@ fn checked(given: &Given) -> Result<(String, String, Option<String>, String)> {
         }
         _ => None,
     };
+    Ok(Named {
+        folded: fold(&name),
+        name,
+        reading,
+    })
+}
+
+/// What `named` is looked up by, as a tag is by its name, Japanese name and reading: a name in
+/// kana alone reads as it is written.
+#[must_use]
+pub fn terms(named: &Named) -> Vec<dictionary::Term> {
+    let readings: Vec<String> = named
+        .reading
+        .clone()
+        .or_else(|| {
+            named
+                .name
+                .chars()
+                .all(is_kana)
+                .then(|| hiragana(&named.name))
+        })
+        .into_iter()
+        .collect();
+    let japanese = is_japanese(&named.name).then_some(named.name.as_str());
+    dictionary::terms(&named.name, &[], japanese, &[], &readings)
+}
+
+/// `given` as it is kept: its label named, and its prompt.
+fn checked(given: &Given) -> Result<(String, String, Option<String>, String)> {
+    let Named {
+        name: label,
+        folded,
+        reading,
+    } = named(&given.label, given.reading.as_deref(), "label")?;
     if crate::prompt::parse(&given.body).is_empty() {
         return Err(Refused::Bad("body: a set holds a prompt".to_owned()));
     }
-    Ok((
-        label.clone(),
-        fold(&label),
-        reading,
-        given.body.trim().to_owned(),
-    ))
+    Ok((label, folded, reading, given.body.trim().to_owned()))
 }
 
 /// Keeps `given` as set `id` (a new one when there is none), at `now`.
@@ -159,14 +203,11 @@ fn keep(conn: &Connection, id: Option<i64>, given: &Given, now: i64) -> Result<S
         )?;
         tx.last_insert_rowid()
     };
-    // a label in kana alone reads as it is written
-    let readings: Vec<String> = reading
-        .clone()
-        .or_else(|| label.chars().all(is_kana).then(|| hiragana(&label)))
-        .into_iter()
-        .collect();
-    let japanese = is_japanese(&label).then_some(label.as_str());
-    let terms = dictionary::terms(&label, &[], japanese, &[], &readings);
+    let terms = terms(&Named {
+        name: label.clone(),
+        folded: folded.clone(),
+        reading: reading.clone(),
+    });
     {
         let mut add = tx.prepare(
             "INSERT OR IGNORE INTO main.prompt_set_terms (term, set_id, field, place) \
@@ -253,18 +294,23 @@ pub fn search(conn: &Connection, typed: &str, most: usize) -> Result<Vec<(u8, Fo
     Ok(sets)
 }
 
-/// The candidates of a completion of what was `typed`: a tag named so, the `sets` found from a
-/// beginning, the `loras`, the other `tags`, then the sets found inside, at most `most` sets in
-/// all, which push out no tag.
+/// The candidates of a completion of what was `typed`: a tag named so, the `sets` and the
+/// `characters` found from a beginning, the `loras`, the other `tags`, then the sets and the
+/// characters found inside, at most `most` sets and `most` characters, which push out no tag.
 #[must_use]
 pub fn merge(
     typed: &str,
     sets: Vec<(u8, FoundSet)>,
+    characters: Vec<(u8, FoundCharacter)>,
     loras: Vec<FoundLora>,
     tags: Vec<Found>,
     most: usize,
 ) -> Vec<Suggestion> {
-    let (first, inside): (Vec<_>, Vec<_>) = sets
+    let (first_sets, inside_sets): (Vec<_>, Vec<_>) = sets
+        .into_iter()
+        .take(most)
+        .partition(|(tier, _)| *tier < INSIDE);
+    let (first_characters, inside_characters): (Vec<_>, Vec<_>) = characters
         .into_iter()
         .take(most)
         .partition(|(tier, _)| *tier < INSIDE);
@@ -275,10 +321,20 @@ pub fn merge(
     exact
         .into_iter()
         .map(Suggestion::Tag)
-        .chain(first.into_iter().map(|(_, set)| Suggestion::Set(set)))
+        .chain(first_sets.into_iter().map(|(_, set)| Suggestion::Set(set)))
+        .chain(
+            first_characters
+                .into_iter()
+                .map(|(_, character)| Suggestion::Character(character)),
+        )
         .chain(loras.into_iter().map(Suggestion::Lora))
         .chain(tags.into_iter().map(Suggestion::Tag))
-        .chain(inside.into_iter().map(|(_, set)| Suggestion::Set(set)))
+        .chain(inside_sets.into_iter().map(|(_, set)| Suggestion::Set(set)))
+        .chain(
+            inside_characters
+                .into_iter()
+                .map(|(_, character)| Suggestion::Character(character)),
+        )
         .collect()
 }
 
@@ -519,8 +575,35 @@ mod tests {
                 Suggestion::Tag(found) => found.tag.name.as_str(),
                 Suggestion::Set(set) => set.label.as_str(),
                 Suggestion::Lora(lora) => lora.name.as_str(),
+                Suggestion::Character(character) => character.name.as_str(),
             })
             .collect()
+    }
+
+    fn character(name: &str) -> FoundCharacter {
+        FoundCharacter {
+            kind: Candidate::Character,
+            id: 1,
+            name: name.into(),
+            reading: None,
+            matched: "name",
+            insert: "x".into(),
+        }
+    }
+
+    #[test]
+    fn the_characters_follow_the_sets_found_alike() {
+        let sets = vec![(1, set("start")), (2, set("inside"))];
+        let characters = vec![(1, character("Sample One")), (2, character("Two Sample"))];
+        let merged = merge("sample", sets, characters, Vec::new(), vec![tag("a")], MOST);
+        assert_eq!(
+            names(&merged),
+            ["start", "Sample One", "a", "inside", "Two Sample"]
+        );
+        assert_eq!(
+            serde_json::to_value(&merged[1]).unwrap()["kind"],
+            "character"
+        );
     }
 
     #[test]
@@ -534,7 +617,7 @@ mod tests {
             insert: "<lora:sea_view:0.8>".into(),
         };
         let sets = vec![(1, set("start")), (2, set("inside"))];
-        let merged = merge("x", sets, vec![lora], vec![tag("a")], MOST);
+        let merged = merge("x", sets, Vec::new(), vec![lora], vec![tag("a")], MOST);
         assert_eq!(names(&merged), ["start", "sea_view", "a", "inside"]);
         assert_eq!(serde_json::to_value(&merged[1]).unwrap()["kind"], "lora");
     }
@@ -543,7 +626,7 @@ mod tests {
     fn a_tag_named_as_it_was_typed_comes_before_every_set() {
         let sets = vec![(0, set("night")), (1, set("nightfall"))];
         let tags = vec![tag("night_sky"), tag("night"), tag("nightgown")];
-        let merged = merge(" Night ", sets, Vec::new(), tags, MOST);
+        let merged = merge(" Night ", sets, Vec::new(), Vec::new(), tags, MOST);
         assert_eq!(
             names(&merged),
             ["night", "night", "nightfall", "night_sky", "nightgown"]
@@ -551,6 +634,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&merged[0]).unwrap()["kind"], "tag");
         let merged = merge(
             "red hair",
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             vec![tag("red_hair")],
@@ -562,7 +646,14 @@ mod tests {
     #[test]
     fn the_sets_found_from_a_beginning_come_before_the_tags_and_the_others_after() {
         let sets = vec![(0, set("whole")), (1, set("start")), (2, set("inside"))];
-        let merged = merge("x", sets, Vec::new(), vec![tag("a"), tag("b")], MOST);
+        let merged = merge(
+            "x",
+            sets,
+            Vec::new(),
+            Vec::new(),
+            vec![tag("a"), tag("b")],
+            MOST,
+        );
         assert_eq!(names(&merged), ["whole", "start", "a", "b", "inside"]);
     }
 
@@ -571,7 +662,14 @@ mod tests {
         let sets: Vec<(u8, FoundSet)> = (0..4)
             .map(|n| (u8::from(n > 1) + 1, set(&format!("s{n}"))))
             .collect();
-        let merged = merge("x", sets, Vec::new(), vec![tag("a"), tag("b"), tag("c")], 3);
+        let merged = merge(
+            "x",
+            sets,
+            Vec::new(),
+            Vec::new(),
+            vec![tag("a"), tag("b"), tag("c")],
+            3,
+        );
         assert_eq!(names(&merged), ["s0", "s1", "a", "b", "c", "s2"]);
         let json = serde_json::to_value(&merged).unwrap();
         assert_eq!(json[0]["kind"], "set");

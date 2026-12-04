@@ -692,6 +692,7 @@ pub fn add_edit(conn: &mut Connection, recipe: &Recipe, seeds: &[u64], now: i64)
             add.execute(params![order, seed.cast_signed(), now])?;
         }
     }
+    crate::history::record(&tx, recipe, seeds, order, now)?;
     tx.commit()?;
     Ok(order)
 }
@@ -742,6 +743,22 @@ pub fn import(conn: &mut Connection, name: &str, size: (u32, u32), now: i64) -> 
     )?;
     tx.commit()?;
     Ok(id)
+}
+
+/// The names of the characters that hold finished picture `picture`.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn holders(conn: &Connection, picture: i64) -> Result<Vec<String>> {
+    let names = conn
+        .prepare_cached(
+            "SELECT DISTINCT c.name FROM character_pictures p \
+             JOIN characters c ON c.id = p.character_id WHERE p.picture = ?1 ORDER BY c.name",
+        )?
+        .query_map([picture], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(names)
 }
 
 /// The edit still to be made that takes finished picture `picture`, if one does.

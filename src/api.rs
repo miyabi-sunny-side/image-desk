@@ -384,20 +384,25 @@ const HISTORY_MAX: u32 = 200;
 struct Searched {
     #[serde(default)]
     q: String,
+    /// `gacha` or `edit` alone.
+    kind: Option<Made>,
     offset: Option<u32>,
     limit: Option<u32>,
 }
 
-/// `GET /api/history?q=&offset=&limit=`: the prompts gachas were asked for, each once with what
-/// it was used with last, that hold every word of `q`, the last used first.
+/// `GET /api/history?q=&kind=&offset=&limit=`: the prompts gachas and edits were asked for,
+/// each once with what it was used with last, that hold every word of `q`, the last used first.
 async fn history(
     State(desk): State<Desk>,
     Asking(searched): Asking<Searched>,
 ) -> Result<Json<serde_json::Value>, Failure> {
     let limit = searched.limit.unwrap_or(HISTORY).clamp(1, HISTORY_MAX);
-    let entries = desk
-        .jobs
-        .history(&searched.q, searched.offset.unwrap_or(0), limit)?;
+    let entries = desk.jobs.history(
+        &searched.q,
+        searched.kind,
+        searched.offset.unwrap_or(0),
+        limit,
+    )?;
     Ok(Json(json!({ "history": entries })))
 }
 

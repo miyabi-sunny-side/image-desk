@@ -216,6 +216,47 @@ const MIGRATIONS: &[&str] = &[
         height INTEGER NOT NULL
     );
     ",
+    // 7: the edits in the history beside the gachas, each with the pictures it was made from
+    // last; and the characters: a name, the prompts that draw one, and the pictures of the shelf
+    // that show one, in their order, each with its role
+    "
+    ALTER TABLE prompt_history ADD COLUMN kind TEXT NOT NULL DEFAULT 'gacha'
+        CHECK (kind IN ('gacha', 'edit'));
+    -- JSON: the ids of the pictures
+    ALTER TABLE prompt_history ADD COLUMN inputs TEXT;
+    CREATE TABLE characters (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        -- the name as names are told apart, as the labels of the sets are: no two characters
+        -- have the same
+        folded TEXT NOT NULL UNIQUE,
+        reading TEXT,
+        memo TEXT NOT NULL,
+        -- a prompt of tags, written the one way prompts are, and a description in words
+        tags TEXT NOT NULL,
+        description TEXT NOT NULL,
+        voice_id TEXT,
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL
+    );
+    -- a picture of the shelf, which is not deleted while a character holds it
+    CREATE TABLE character_pictures (
+        character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        picture INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        PRIMARY KEY (character_id, position)
+    );
+    CREATE INDEX character_pictures_of ON character_pictures(picture);
+    CREATE TABLE character_terms (
+        term TEXT NOT NULL,
+        character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+        field INTEGER NOT NULL,
+        place INTEGER NOT NULL,
+        PRIMARY KEY (term, character_id, field, place)
+    ) WITHOUT ROWID;
+    CREATE INDEX character_terms_of ON character_terms(character_id);
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the
@@ -376,7 +417,7 @@ mod tests {
             .unwrap();
         }
         let conn = open(&path).unwrap();
-        let entries = crate::history::search(&conn, "", 0, 10).unwrap();
+        let entries = crate::history::search(&conn, "", None, 0, 10).unwrap();
         assert_eq!(
             entries.len(),
             1,
@@ -394,7 +435,7 @@ mod tests {
         drop(conn);
         let conn = open(&path).unwrap();
         assert_eq!(
-            crate::history::search(&conn, "", 0, 10).unwrap()[0].uses,
+            crate::history::search(&conn, "", None, 0, 10).unwrap()[0].uses,
             1,
             "once"
         );
@@ -404,7 +445,8 @@ mod tests {
     fn the_jobs_kept_before_the_shelf_keep_their_ids_their_sources_and_their_numbering() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
-        let before = MIGRATIONS.len() - 1;
+        // the step before the shelf
+        let before = 5;
         migrate(&mut conn, &MIGRATIONS[..before]).unwrap();
         conn.execute_batch(
             "INSERT INTO orders (model, family, positive, negative, width, height, steps, cfg, \

@@ -214,6 +214,12 @@ fn imported_within(bytes: &[u8], most_side: u32, most_pixels: u64) -> Result<Imp
         let length = |pixels: usize| u32::try_from(pixels).unwrap_or(u32::MAX);
         let size = within((length(width), length(height)))?;
         let pixels = decoder.decode().map_err(told)?;
+        // a camera keeps what it took as it took it, and tells how to turn it to be upright
+        let orientation = decoder
+            .exif()
+            .and_then(|exif| exif_orientation(exif))
+            .unwrap_or(1);
+        let (pixels, size) = oriented(&pixels, 3, size, orientation);
         encoded(&pixels, size, ::png::ColorType::Rgb)?
     } else if bytes.get(..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
         let told = |error: image_webp::DecodingError| format!("the WebP is broken: {error}");
@@ -237,6 +243,71 @@ fn imported_within(bytes: &[u8], most_side: u32, most_pixels: u64) -> Result<Imp
     let small = small(&png)?;
     let size = png_size(&png).ok_or("the PNG is broken: it tells no size")?;
     Ok(Imported { png, small, size })
+}
+
+/// The orientation EXIF `exif` (from its TIFF header on) tells of its picture: 1 upright, 2 to
+/// 8 turned or mirrored, if it tells one.
+#[must_use]
+pub fn exif_orientation(exif: &[u8]) -> Option<u16> {
+    let little = match exif.get(..4)? {
+        [b'I', b'I', 42, 0] => true,
+        [b'M', b'M', 0, 42] => false,
+        _ => return None,
+    };
+    let number = |at: usize, length: usize| -> Option<u32> {
+        let bytes = exif.get(at..at + length)?;
+        Some(bytes.iter().enumerate().fold(0, |value, (place, byte)| {
+            let shift = if little { place } else { length - 1 - place };
+            value | (u32::from(*byte) << (8 * shift))
+        }))
+    };
+    let directory = usize::try_from(number(4, 4)?).ok()?;
+    let entries = usize::try_from(number(directory, 2)?).ok()?;
+    (0..entries).find_map(|entry| {
+        let at = directory + 2 + entry * 12;
+        (number(at, 2)? == 0x0112)
+            .then(|| number(at + 8, 2))
+            .flatten()
+            .and_then(|value| u16::try_from(value).ok())
+    })
+}
+
+/// `pixels` of `channels` bytes each, of `size`, turned upright as EXIF `orientation` says
+/// (any other than 2 to 8 leaves them as they are), with their size then.
+#[must_use]
+pub fn oriented(
+    pixels: &[u8],
+    channels: usize,
+    size: (u32, u32),
+    orientation: u16,
+) -> (Vec<u8>, (u32, u32)) {
+    if !(2..=8).contains(&orientation) {
+        return (pixels.to_vec(), size);
+    }
+    let length = |side: u32| usize::try_from(side).unwrap_or(usize::MAX);
+    let (wide, high) = (length(size.0), length(size.1));
+    // 5 to 8 swap the sides
+    let across = orientation >= 5;
+    let (out_wide, out_high) = if across { (high, wide) } else { (wide, high) };
+    let mut out = Vec::with_capacity(pixels.len());
+    for y in 0..out_high {
+        for x in 0..out_wide {
+            // where the pixel at (x, y) of the picture turned comes from
+            let (from_x, from_y) = match orientation {
+                2 => (wide - 1 - x, y),
+                3 => (wide - 1 - x, high - 1 - y),
+                4 => (x, high - 1 - y),
+                5 => (y, x),
+                6 => (y, high - 1 - x),
+                7 => (wide - 1 - y, high - 1 - x),
+                _ => (wide - 1 - y, x),
+            };
+            let start = (from_y * wide + from_x) * channels;
+            out.extend_from_slice(&pixels[start..start + channels]);
+        }
+    }
+    let size = if across { (size.1, size.0) } else { size };
+    (out, size)
 }
 
 /// What a PNG starts with.
@@ -551,5 +622,64 @@ mod tests {
         assert_eq!(png_size(&png(64, 48, 3)), Some((64, 48)));
         assert_eq!(png_size(&png(64, 48, 3)[..24]), Some((64, 48)));
         assert_eq!(png_size(b"not a png at all, not at all"), None);
+    }
+
+    #[test]
+    fn the_orientation_of_a_jpeg_is_read_from_its_exif() {
+        let little = [
+            b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0,
+            0,
+        ];
+        assert_eq!(exif_orientation(&little), Some(6));
+        let big = [
+            b'M', b'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 8, 0, 0, 0, 0, 0,
+            0,
+        ];
+        assert_eq!(exif_orientation(&big), Some(8));
+        assert_eq!(exif_orientation(b"nonsense"), None);
+        assert_eq!(exif_orientation(&little[..12]), None, "cut short");
+    }
+
+    #[test]
+    fn a_picture_is_turned_as_its_orientation_says() {
+        // three by two of one channel: 1 2 3 above 4 5 6
+        let pixels = [1, 2, 3, 4, 5, 6];
+        let turned = |orientation| oriented(&pixels, 1, (3, 2), orientation);
+        assert_eq!(turned(1), (vec![1, 2, 3, 4, 5, 6], (3, 2)));
+        assert_eq!(turned(2), (vec![3, 2, 1, 6, 5, 4], (3, 2)));
+        assert_eq!(turned(3), (vec![6, 5, 4, 3, 2, 1], (3, 2)));
+        assert_eq!(turned(4), (vec![4, 5, 6, 1, 2, 3], (3, 2)));
+        assert_eq!(turned(5), (vec![1, 4, 2, 5, 3, 6], (2, 3)));
+        assert_eq!(
+            turned(6),
+            (vec![4, 1, 5, 2, 6, 3], (2, 3)),
+            "a quarter clockwise"
+        );
+        assert_eq!(turned(7), (vec![6, 3, 5, 2, 4, 1], (2, 3)));
+        assert_eq!(
+            turned(8),
+            (vec![3, 6, 2, 5, 1, 4], (2, 3)),
+            "a quarter the other way"
+        );
+        assert_eq!(turned(0), turned(1), "no orientation known");
+        let rgb = [1, 1, 1, 2, 2, 2];
+        assert_eq!(
+            oriented(&rgb, 3, (2, 1), 6),
+            (vec![1, 1, 1, 2, 2, 2], (1, 2))
+        );
+    }
+
+    #[test]
+    fn a_jpeg_taken_turned_is_kept_upright() {
+        let kept = imported(include_bytes!("testdata/turned.jpg")).unwrap();
+        assert_eq!(kept.size, (48, 64));
+        let ((width, _), rgb) = pixels(&kept.png);
+        let at = |x: u32, y: u32| {
+            let start = usize::try_from((y * width + x) * 3).unwrap();
+            rgb[start..start + 3].to_vec()
+        };
+        // the left of what was taken is above
+        assert!(near(&at(24, 4), [230, 20, 20]), "{:?}", at(24, 4));
+        assert!(near(&at(24, 60), [20, 20, 230]), "{:?}", at(24, 60));
     }
 }

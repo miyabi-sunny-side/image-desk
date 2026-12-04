@@ -348,18 +348,25 @@ impl Jobs {
     ///
     /// # Errors
     ///
-    /// [`Refused`] when it is not there, an edit still to be made takes it, or a picture could
-    /// not be deleted.
+    /// [`Refused`] when it is not there, an edit still to be made takes it, a character holds
+    /// it, or a picture could not be deleted.
     pub fn delete(&self, kind: Kind, id: i64) -> Result<(), Refused> {
         let result = {
             let mut db = self.db();
             let ids = Self::ids(&db, kind, id)?;
-            if kind == Kind::Final
-                && let Some(edit) = store::needed(&db, id)?
-            {
-                return Err(Refused::Conflict(format!(
-                    "picture {id} is an input of edit {edit}, which is still being made"
-                )));
+            if kind == Kind::Final {
+                if let Some(edit) = store::needed(&db, id)? {
+                    return Err(Refused::Conflict(format!(
+                        "picture {id} is an input of edit {edit}, which is still being made"
+                    )));
+                }
+                let holders = store::holders(&db, id)?;
+                if !holders.is_empty() {
+                    return Err(Refused::Conflict(format!(
+                        "picture {id} is held by the characters {}",
+                        holders.join(", ")
+                    )));
+                }
             }
             let deleted = store::delete(&mut db, &ids)?;
             let mut failed = Vec::new();
@@ -577,8 +584,14 @@ impl Jobs {
     /// # Errors
     ///
     /// [`Refused`] when the database failed.
-    pub fn history(&self, query: &str, offset: u32, limit: u32) -> Result<Vec<Entry>, Refused> {
-        Ok(history::search(&self.db(), query, offset, limit)?)
+    pub fn history(
+        &self,
+        query: &str,
+        kind: Option<Made>,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<Entry>, Refused> {
+        Ok(history::search(&self.db(), query, kind, offset, limit)?)
     }
 
     /// Removes entry `id` of the history.

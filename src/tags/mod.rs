@@ -4,6 +4,7 @@
 //! directory, made anew by each fetch; the user's overrides are kept in the database of the
 //! desk, outlast the fetches and win over the dictionary. Having no dictionary is no fault: the
 //! user's own words are looked up alone.
+pub mod characters;
 pub mod dictionary;
 pub mod import;
 pub mod lookup;
@@ -353,8 +354,9 @@ impl Tags {
         }
     }
 
-    /// The candidates of what is typed: the prompt sets and the tags, as [`sets::merge`] puts
-    /// them, at most `limit` tags. See [`lookup::search`] and [`sets::search`].
+    /// The candidates of what is typed: the prompt sets, the characters (with what to write for
+    /// a model of `family`), the `loras` and the tags, as [`sets::merge`] puts them, at most
+    /// `limit` tags. See [`lookup::search`], [`sets::search`] and [`characters::search`].
     ///
     /// # Errors
     ///
@@ -363,12 +365,70 @@ impl Tags {
         &self,
         typed: &str,
         limit: usize,
+        family: Option<image_desk_catalog::Family>,
         loras: Vec<crate::loras::FoundLora>,
     ) -> Result<Vec<Suggestion>, Refused> {
         let conn = self.db();
         let found = sets::search(&conn, typed, sets::MOST)?;
+        let people = characters::search(&conn, typed, characters::MOST, family)?;
         let tags = lookup::search(&conn, typed, limit)?;
-        Ok(sets::merge(typed, found, loras, tags, sets::MOST))
+        Ok(sets::merge(typed, found, people, loras, tags, sets::MOST))
+    }
+
+    /// See [`characters::list`].
+    ///
+    /// # Errors
+    ///
+    /// When the database fails.
+    pub fn characters(&self) -> Result<Vec<characters::Character>, Refused> {
+        characters::list(&self.db())
+    }
+
+    /// See [`characters::get`].
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] when there is no such character.
+    pub fn character(&self, id: i64) -> Result<characters::Character, Refused> {
+        characters::get(&self.db(), id)?
+            .ok_or_else(|| Refused::NotFound(format!("there is no character {id}")))
+    }
+
+    /// See [`characters::create`].
+    ///
+    /// # Errors
+    ///
+    /// As [`characters::create`].
+    pub fn create_character(
+        &self,
+        given: &characters::Given,
+    ) -> Result<characters::Character, Refused> {
+        characters::create(&self.db(), given, now())
+    }
+
+    /// Keeps `changes` of character `id`.
+    ///
+    /// # Errors
+    ///
+    /// As [`characters::update`].
+    pub fn change_character(
+        &self,
+        id: i64,
+        changes: characters::Changes,
+    ) -> Result<characters::Character, Refused> {
+        let conn = self.db();
+        let character = characters::get(&conn, id)?
+            .ok_or_else(|| Refused::NotFound(format!("there is no character {id}")))?;
+        characters::update(&conn, id, &characters::changed(&character, changes), now())
+    }
+
+    /// See [`characters::delete`].
+    ///
+    /// # Errors
+    ///
+    /// As [`characters::delete`].
+    pub fn delete_character(&self, id: i64) -> Result<(), Refused> {
+        characters::delete(&self.db(), id)
     }
 
     /// See [`sets::list`].

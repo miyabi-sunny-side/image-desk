@@ -14,6 +14,9 @@ use std::{
 
 use crate::server::PATIENCE;
 
+/// A script that answers once the page has drawn two frames.
+const FRAMES: &str = "return new Promise((done) => \
+    requestAnimationFrame(() => requestAnimationFrame(() => done(true))));";
 /// How often [`Page::until`] looks again.
 const AGAIN: Duration = Duration::from_millis(10);
 
@@ -253,6 +256,27 @@ impl Page {
                 .unwrap_or(&said.to_string())
         );
         said["value"].clone()
+    }
+
+    /// Runs `script` as [`Page::js`] does until it answers the same twice, two frames of the
+    /// page apart: what the page lays out again in answer to how it was laid out (as a
+    /// `ResizeObserver` tells it, a frame later) has settled. After [`PATIENCE`] the test fails
+    /// with the last two answers.
+    pub async fn settled(&self, script: &str, args: Value) -> Value {
+        let deadline = Instant::now() + PATIENCE;
+        let mut last = self.js(script, args.clone()).await;
+        loop {
+            self.js(FRAMES, Value::Null).await;
+            let now = self.js(script, args.clone()).await;
+            if now == last {
+                return now;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the page did not settle: {last}, then {now}"
+            );
+            last = now;
+        }
     }
 
     /// Runs `script` (as [`Page::js`] does) every 10ms until it returns what JavaScript takes

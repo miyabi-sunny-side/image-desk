@@ -786,7 +786,8 @@ async fn final_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
             Value::Null,
         )
         .await;
-        let at = page.js(FINAL_JS, Value::Null).await;
+        // the viewer lays the picture out again once it is told how high its controls are
+        let at = page.settled(FINAL_JS, Value::Null).await;
         assert_eq!(at["beside"], beside, "{look}: {at}");
         let own = if which == 0 {
             1024.0
@@ -824,7 +825,7 @@ async fn final_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
         assert_eq!(at["pageWidth"], width, "{look}: {at}");
 
         click(&page, "[role=dialog] button", "原寸").await;
-        let at = page.js(FINAL_JS, Value::Null).await;
+        let at = page.settled(FINAL_JS, Value::Null).await;
         let picture = numbers(&at["picture"]);
         assert!(near(picture[0], own), "{look}: not at its own size: {at}");
         let frame = numbers(&at["frame"]);

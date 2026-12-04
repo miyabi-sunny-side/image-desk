@@ -115,36 +115,54 @@ export function editable(element: Element | null): boolean {
   );
 }
 
-/** What a key does in a prompt field: in the list of the candidates, or to the weight. */
+/** What a key does in a prompt field: in the list of the candidates, or to the weight. "pass"
+ * closes the list and leaves the key to the field and the page. */
 export type Completing =
-  "next" | "previous" | "choose" | "close" | "heavier" | "lighter";
+  "next" | "previous" | "choose" | "close" | "pass" | "heavier" | "lighter";
 
-/** What `event` does in a prompt field whose list of candidates is `open`, on macOS when `mac`.
- * An IME that composes keeps every key. */
+/** Where the list of a prompt field stands: closed, open with nothing chosen, or one chosen. */
+export type ListState = "closed" | "open" | "chosen";
+
+/** What `event` does in a prompt field whose list is `state`, on macOS when `mac`. An IME that
+ * composes keeps every key. Nothing is chosen when the list opens: Tab takes the first, Enter
+ * only one chosen, and a bare ↑ is the field's then. */
 export function completing(
   event: KeyLike,
-  open: boolean,
+  state: ListState,
   mac: boolean,
 ): Completing | null {
   if (event.isComposing) {
     return null;
   }
   const { key, ctrlKey, metaKey, altKey, shiftKey } = event;
-  if (open) {
+  if (state !== "closed") {
+    if ((ctrlKey || metaKey) && key === "Enter") {
+      return "pass";
+    }
     if (metaKey || altKey) {
       return null;
     }
+    const chosen = state === "chosen";
     if (key === "ArrowDown" || (ctrlKey && key === "j")) {
       return "next";
+    }
+    if (key === "ArrowUp" && !ctrlKey && !chosen) {
+      return "pass";
     }
     if (key === "ArrowUp" || (ctrlKey && key === "k")) {
       return "previous";
     }
-    if (!ctrlKey && !shiftKey && (key === "Enter" || key === "Tab")) {
+    if (!ctrlKey && !shiftKey && key === "Tab") {
       return "choose";
+    }
+    if (!ctrlKey && !shiftKey && key === "Enter") {
+      return chosen ? "choose" : "pass";
     }
     if (key === "Escape") {
       return "close";
+    }
+    if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) {
+      return "pass";
     }
     return null;
   }
@@ -161,16 +179,33 @@ export function completing(
   return key === "ArrowUp" ? "heavier" : "lighter";
 }
 
+/** The kinds of input that are typing: what opens the list of the candidates. */
+const TYPING = new Set([
+  "insertText",
+  "insertCompositionText",
+  "deleteContentBackward",
+  "deleteContentForward",
+  "deleteWordBackward",
+  "deleteWordForward",
+]);
+
+/** Whether an input of `kind` (an `InputEvent`'s `inputType`) is typing: pasting, undoing and a
+ * line break are not. */
+export function typing(kind: string): boolean {
+  return TYPING.has(kind);
+}
+
 /** A line of the help: the keys, and what they do, on the screen they act on. */
 export interface Shortcut {
   keys: string[];
   description: string;
-  group: "一覧" | "拡大中" | "入力" | "補完" | "語を探す" | "全般";
+  group:
+    "一覧" | "拡大中" | "入力" | "補完の候補" | "重み" | "語を探す" | "全般";
 }
 
 /** The groups of the keys each screen has, in the order the help lists them. */
 export const GROUPS: Record<"gacha" | "settings", Shortcut["group"][]> = {
-  gacha: ["一覧", "拡大中", "入力", "補完", "全般"],
+  gacha: ["一覧", "拡大中", "入力", "補完の候補", "重み", "全般"],
   settings: ["語を探す", "全般"],
 };
 
@@ -180,16 +215,32 @@ export function shortcuts(mac: boolean): Shortcut[] {
   return [
     ...SHORTCUTS,
     {
-      keys: ["↑", "↓", `${control}+J`, `${control}+K`],
-      description: "候補を移る（一覧が出ている間）",
-      group: "補完",
+      keys: ["↓", `${control}+↓`, `${control}+J`],
+      description: "候補へ入る・次の候補へ",
+      group: "補完の候補",
     },
-    { keys: ["Enter", "Tab"], description: "候補で置き換える", group: "補完" },
-    { keys: ["Esc"], description: "一覧を閉じる", group: "補完" },
+    {
+      keys: ["↑", `${control}+↑`, `${control}+K`],
+      description:
+        "前の候補へ（先頭からは何も選ばない状態へ。何も選んでいない時の↑は欄のカーソル移動）",
+      group: "補完の候補",
+    },
+    {
+      keys: ["Tab"],
+      description: "選んだ候補で置き換える（選んでいなければ先頭の候補）",
+      group: "補完の候補",
+    },
+    {
+      keys: ["Enter"],
+      description: "選んだ候補で置き換える（選んでいなければ改行）",
+      group: "補完の候補",
+    },
+    { keys: ["Esc"], description: "一覧を閉じる", group: "補完の候補" },
     {
       keys: mac ? ["⌥⌘↑", "⌥⌘↓"] : ["Ctrl+↑", "Ctrl+↓"],
-      description: "カーソルの項目の重みを 0.1 上げる・下げる",
-      group: "補完",
+      description:
+        "カーソルの項目の重みを0.1上げる・下げる（一覧が出ていない時）",
+      group: "重み",
     },
   ];
 }

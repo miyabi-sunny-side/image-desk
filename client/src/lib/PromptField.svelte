@@ -1,13 +1,14 @@
 <script lang="ts">
   // A prompt of the gacha form: what is written stays the truth. The item being typed is looked
-  // up (`GET /api/tags/suggest`) and its candidates open by the caret; one chosen takes the
-  // place of what was typed. The weight of the item at the caret goes up and down by keys.
-  // Ctrl+Enter (drawing) and Escape with no list open are the page's, and pass through.
+  // up (`GET /api/tags/suggest`) and its candidates open under the caret's line, nothing chosen
+  // at first; one chosen takes the place of what was typed. Only typing opens the list: moving
+  // the caret, pasting and undoing do not. The weight of the item at the caret goes up and down
+  // by keys while no list is open. Ctrl+Enter (drawing) closes the list and passes through.
   import { tick } from "svelte";
 
   import { completions, type Completion } from "./api";
   import { caretPoint } from "./caret";
-  import { completing } from "./keys";
+  import { completing, typing, type ListState } from "./keys";
   import { onMac } from "./platform";
   import {
     confirmed,
@@ -40,27 +41,34 @@
   const listId = $derived(`${id}-candidates`);
 
   let found = $state<Completion[]>([]);
-  let at = $state(0);
+  /** The candidate chosen, -1 for none. */
+  let at = $state(-1);
   let open = $state(false);
-  let place = $state<{ left: number; top: number } | null>(null);
+  let place = $state<{ left: number; top: number; height: number } | null>(
+    null,
+  );
   let list = $state<HTMLElement | undefined>();
+  const listState: ListState = $derived(
+    !open ? "closed" : at < 0 ? "open" : "chosen",
+  );
   /** The item the candidates are of. */
   let typed: Fragment | null = null;
-  /** An item whose list was closed or chosen from: it does not open again as it is. */
-  let letBe: { start: number; query: string } | null = null;
   /** Counts the lookups: an answer to an older one is let go. */
   let asked = 0;
   let asking: AbortController | null = null;
+  /** Whether the field is being written by the page, not typed in. */
+  let making = false;
 
   function close() {
     asking?.abort();
     asked += 1;
     open = false;
     found = [];
+    at = -1;
     place = null;
   }
 
-  /** Looks up the item at the caret, unless nothing is typed of one or it was let be. */
+  /** Looks up the item at the caret, unless nothing is typed of one. */
   function lookup() {
     if (element === null || element.selectionStart !== element.selectionEnd) {
       close();
@@ -68,16 +76,10 @@
     }
     // the field's own: the binding may take the input after this
     const item = fragment(element.value, element.selectionStart);
-    if (
-      item === null ||
-      (letBe !== null &&
-        letBe.start === item.start &&
-        letBe.query === item.query)
-    ) {
+    if (item === null) {
       close();
       return;
     }
-    letBe = null;
     void ask(item);
   }
 
@@ -103,21 +105,30 @@
     }
     typed = item;
     found = answer;
-    at = 0;
+    at = -1;
+    place = null;
     open = true;
     await tick();
     position();
   }
 
-  /** Puts the list by the caret of the item, within the window. */
+  /** Puts the list under the line of the caret (over it when there is more room there), from
+   * the item's left on that line, within the window. */
   function position() {
     if (!open || element === null || typed === null || list === undefined) {
       return;
     }
-    const caret = caretPoint(element, typed.start);
+    const caret = caretPoint(element, element.selectionStart);
+    const item = caretPoint(element, typed.start);
+    const x = Math.abs(item.y - caret.y) < 1 ? item.x : caret.start;
+    const borders = list.offsetHeight - list.clientHeight;
+    const most = Math.min(320, window.innerHeight / 2);
     place = placed(
-      caret,
-      { width: list.offsetWidth, height: list.offsetHeight },
+      { x, y: caret.y, line: caret.line },
+      {
+        width: list.offsetWidth,
+        height: Math.min(list.scrollHeight + borders, most),
+      },
       { width: window.innerWidth, height: window.innerHeight },
     );
   }
@@ -127,6 +138,7 @@
     if (element === null) {
       return;
     }
+    making = true;
     element.focus();
     element.setSelectionRange(edit.from, edit.to);
     const typedIn =
@@ -137,47 +149,66 @@
       element.dispatchEvent(new Event("input", { bubbles: true }));
     }
     element.setSelectionRange(edit.caret, edit.caret);
+    making = false;
   }
 
   function choose(candidate: Completion) {
-    if (typed === null) {
-      return;
-    }
-    if (element === null) {
+    if (typed === null || element === null) {
       return;
     }
     const edit = confirmed(element.value, typed, candidate.insert);
-    // the item written does not open the list again as it is
-    letBe = { start: edit.from, query: candidate.insert.trim() };
     close();
     make(edit);
-    close();
+  }
+
+  function oninput(event: Event) {
+    if (making || element === null) {
+      return;
+    }
+    const kind = (event as InputEvent).inputType ?? "";
+    if (kind.startsWith("history")) {
+      // what an undo brings back is not left chosen, to be typed over
+      const end = element.selectionEnd;
+      element.setSelectionRange(end, end);
+    }
+    if (typing(kind)) {
+      lookup();
+    } else {
+      close();
+    }
   }
 
   function onkeydown(event: KeyboardEvent) {
     if (event.keyCode === 229) {
       return;
     }
-    const act = completing(event, open, mac);
+    const act = completing(event, listState, mac);
     if (act === null) {
+      return;
+    }
+    if (act === "pass") {
+      close();
       return;
     }
     event.preventDefault();
     switch (act) {
       case "next":
       case "previous":
-        at = (at + (act === "next" ? 1 : -1) + found.length) % found.length;
-        document
-          .getElementById(`${id}-option-${at}`)
-          ?.scrollIntoView?.({ block: "nearest" });
+        // no going round: above the first is nothing chosen
+        at =
+          act === "next"
+            ? Math.min(at + 1, found.length - 1)
+            : Math.max(at - 1, -1);
+        if (at >= 0) {
+          document
+            .getElementById(`${id}-option-${at}`)
+            ?.scrollIntoView?.({ block: "nearest" });
+        }
         return;
       case "choose":
-        choose(found[at]);
+        choose(found[Math.max(at, 0)]);
         return;
       case "close":
-        if (typed !== null) {
-          letBe = { start: typed.start, query: typed.query };
-        }
         close();
         return;
       case "heavier":
@@ -191,20 +222,10 @@
           act === "heavier" ? 1 : -1,
         );
         if (edit !== null) {
-          letBe = null;
-          close();
           make(edit);
-          close();
         }
         return;
       }
-    }
-  }
-
-  /** The caret moved without typing: the item it is in is looked up anew. */
-  function onkeyup(event: KeyboardEvent) {
-    if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
-      lookup();
     }
   }
 
@@ -226,14 +247,13 @@
     role="combobox"
     aria-autocomplete="list"
     aria-expanded={open}
-    aria-controls={listId}
-    aria-activedescendant={open ? `${id}-option-${at}` : undefined}
+    aria-controls={open ? listId : undefined}
+    aria-activedescendant={open && at >= 0 ? `${id}-option-${at}` : undefined}
     aria-invalid={error === undefined ? undefined : "true"}
     aria-describedby={error === undefined ? undefined : `${id}-error`}
-    oninput={lookup}
-    onclick={lookup}
+    {oninput}
+    onclick={close}
     {onkeydown}
-    {onkeyup}
     onscroll={position}
     onblur={close}></textarea>
   {#if open}
@@ -245,6 +265,7 @@
       bind:this={list}
       style:left={place === null ? undefined : `${place.left}px`}
       style:top={place === null ? undefined : `${place.top}px`}
+      style:max-height={place === null ? undefined : `${place.height}px`}
       style:visibility={place === null ? "hidden" : undefined}
     >
       {#each found as candidate, index (`${candidate.kind}:${candidate.kind === "set" ? candidate.id : candidate.name}`)}
@@ -257,18 +278,25 @@
           onpointerdown={(event) => event.preventDefault()}
           onclick={() => choose(candidate)}
         >
-          {#if candidate.kind === "set"}
-            <span class="mark">[SET]</span>
-            <span class="name">{candidate.label}</span>
-          {:else}
-            <span class="name">{candidate.insert}</span>
-          {/if}
-          <span class="ja">{describe(candidate)}</span>
-          {#if candidate.kind === "tag"}
-            <span class="about">
-              <span class="slot">{slotName(candidate.slot)}</span>
-              <span class="posts">{postCount(candidate.posts)}</span>
-            </span>
+          <span class="line">
+            {#if candidate.kind === "set"}
+              <span class="mark">[SET]</span>
+              <span class="name">{candidate.label}</span>
+            {:else}
+              <span class="name">{candidate.insert}</span>
+              {#if candidate.matched === "alias"}
+                <span class="alias">別名で一致</span>
+              {/if}
+              <span class="about">
+                <span class="slot">{slotName(candidate.slot)}</span>
+                <span class="posts">{postCount(candidate.posts)}</span>
+              </span>
+            {/if}
+          </span>
+          {#if describe(candidate) !== ""}
+            <span class={candidate.kind === "set" ? "ja body" : "ja"}
+              >{describe(candidate)}</span
+            >
           {/if}
         </li>
       {/each}
@@ -323,10 +351,12 @@
     background: var(--c-surface-raised)
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25)
 
+  // each candidate whole: names wrap rather than be cut (DESIGN.md, プロンプト欄の補完)
   li
     display: flex
-    align-items: baseline
-    gap: var(--sp-2)
+    flex-direction: column
+    justify-content: center
+    gap: 2px
     min-height: 44px
     padding: var(--sp-2) var(--sp-3)
     cursor: pointer
@@ -335,6 +365,15 @@
       background: var(--c-hover-1)
       box-shadow: inset 2px 0 0 var(--c-accent)
 
+      // the muted text over the row chosen falls short of 4.5:1 in the dark
+      .ja, .about, .alias
+        color: var(--c-on-surface)
+
+  .line
+    display: flex
+    align-items: baseline
+    gap: var(--sp-2)
+
   .mark
     flex-shrink: 0
     color: var(--c-accent)
@@ -342,31 +381,41 @@
     font-weight: 600
 
   .name
-    flex-shrink: 0
-    max-width: 55%
-    overflow: hidden
-    text-overflow: ellipsis
-    white-space: nowrap
+    min-width: 0
+    overflow-wrap: anywhere
     font-size: var(--fs-md)
 
-  .ja
-    flex: 1
-    min-width: 0
-    overflow: hidden
-    text-overflow: ellipsis
-    white-space: nowrap
+  .alias
+    flex-shrink: 0
+    padding: 0 var(--sp-1)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
     color: var(--c-muted)
-    font-size: var(--fs-sm)
+    font-size: var(--fs-xs)
 
   .about
     display: flex
     flex-shrink: 0
     gap: var(--sp-2)
+    margin-left: auto
     color: var(--c-muted)
     font-size: var(--fs-xs)
 
   .posts
     font-variant-numeric: tabular-nums
+
+  .ja
+    overflow-wrap: anywhere
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+
+  // the beginning of a set's prompt
+  .body
+    display: -webkit-box
+    overflow: hidden
+    -webkit-box-orient: vertical
+    -webkit-line-clamp: 2
+    line-clamp: 2
 
   .error
     margin: 0

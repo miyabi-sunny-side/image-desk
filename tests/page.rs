@@ -77,8 +77,12 @@ const TESTS: &[Test] = &[
         settings_in_the_windows
     ),
     test!(
-        "the candidates open by the caret within the window, also at its right edge, in a field scrolled and near its bottom, and a candidate chosen is undone",
+        "the candidates open under the caret's line within the window, also at its right edge, for an item that wraps, in a field scrolled, near its bottom and in a low window, and a candidate chosen is undone",
         candidates_by_the_caret
+    ),
+    test!(
+        "the text sent keeps its place, so that the draw button does not move with what is written or the model",
+        sent_text_in_its_place
     ),
     test!(
         "a gacha drawn from a narrow window is brought into view, with the keys on its first cell",
@@ -886,125 +890,286 @@ async fn settings_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
     .await;
 }
 
-/// Where the list of the candidates lies against the prompt field and the window.
+/// Where the list of the candidates lies against the prompt field, the line of its caret and
+/// the window, once it has stayed where it is between two looks. The line of the caret is told
+/// by the browser's own wrapping: a copy of the field as wide, holding the text up to a place,
+/// is as high as the lines up to there.
 const LIST_JS: &str = "
+const [start] = arguments;
 const list = document.querySelector('#positive-candidates');
 if (!list || list.style.visibility === 'hidden') return null;
+const field = document.querySelector('#positive');
+const style = getComputedStyle(field);
+const line = parseFloat(style.lineHeight);
+const pads = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+const copy = field.cloneNode();
+Object.assign(copy.style, {position: 'absolute', visibility: 'hidden', height: '0px',
+  minHeight: '0px', width: field.offsetWidth + 'px'});
+document.body.append(copy);
+const lines = (to) => {
+  copy.value = field.value.slice(0, to);
+  return Math.max(1, Math.round((copy.scrollHeight - pads) / line));
+};
+const caretLine = lines(field.selectionStart);
+const startLine = lines(start + 1);
+copy.remove();
+const box = field.getBoundingClientRect();
+const top = box.top + field.clientTop + parseFloat(style.paddingTop) - field.scrollTop;
 const at = list.getBoundingClientRect();
-const field = document.querySelector('#positive').getBoundingClientRect();
-return {
+const now = {
   list: [at.left, at.top, at.right, at.bottom],
-  field: [field.left, field.top, field.right, field.bottom],
+  field: [box.left, box.top, box.right, box.bottom],
+  caret: [top + (caretLine - 1) * line, top + caretLine * line],
+  lineStart: box.left + field.clientLeft + parseFloat(style.paddingLeft),
+  lines: [startLine, caretLine],
   window: [innerWidth, innerHeight],
   pageWidth: document.documentElement.scrollWidth,
-  options: list.querySelectorAll('[role=option]').length,
-};";
+};
+const told = JSON.stringify(now);
+if (window.listSeen !== told) { window.listSeen = told; return null; }
+return now;";
 
-/// The keys that write `before` in a prompt field, then `sea` as an item of its own.
-fn typed_after(before: &str) -> Vec<String> {
-    let mut keys: Vec<String> = before
-        .chars()
-        .map(|c| {
-            if c == '\n' {
-                "\u{E007}".to_owned()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect();
-    if !before.is_empty() {
-        keys.push(if before.contains('\n') {
+/// The keys that write `before` in a prompt field, then `item` as an item of its own.
+fn typed_after(before: &str, item: &str) -> Vec<String> {
+    let key = |c: char| {
+        if c == '\n' {
             "\u{E007}".to_owned()
         } else {
-            ",".to_owned()
-        });
-        keys.push(" ".to_owned());
+            c.to_string()
+        }
+    };
+    let mut keys: Vec<String> = before.chars().map(key).collect();
+    if !before.is_empty() && !before.ends_with('\n') {
+        keys.extend([",", " "].map(str::to_owned));
     }
-    keys.extend(["s", "e", "a"].map(str::to_owned));
+    keys.extend(item.chars().map(key));
     keys
 }
 
 /// Asserts the list of the candidates, as `LIST_JS` tells it, lies within the window and where
-/// `case` has it against the field.
+/// `case` has it: under the line of the caret, or over it, never on it.
 fn assert_by_the_caret(at: &Value, width: u32, case: &str, look: &str) {
-    let (list, field, window) = (
+    let (list, caret, window) = (
         numbers(&at["list"]),
-        numbers(&at["field"]),
+        numbers(&at["caret"]),
         numbers(&at["window"]),
     );
     assert!(
         list[0] >= 8.0 - 0.5
             && list[2] <= window[0] - 8.0 + 0.5
-            && list[1] >= 0.0
-            && list[3] <= window[1],
+            && list[1] >= 8.0 - 0.5
+            && list[3] <= window[1] - 8.0 + 0.5,
         "{look}: the list leaves the window: {at}"
     );
     assert_eq!(
         at["pageWidth"], width,
         "{look}: the list widens the page: {at}"
     );
+    let below = list[1] >= caret[1] - 0.5 && list[1] <= caret[1] + 8.0;
+    let above = list[3] <= caret[0] + 0.5 && list[3] >= caret[0] - 8.0;
     match case {
-        "the bottom of the window" => assert!(
-            list[3] <= field[3] - 4.0,
-            "{look}: the list is not above the caret: {at}"
+        "over the caret" => {
+            assert!(above, "{look}: the list is not over the caret's line: {at}");
+        }
+        "a low window" => assert!(
+            below || above,
+            "{look}: the list is not by the caret's line: {at}"
         ),
-        "the right edge" => assert!(
-            list[1] > field[1] && list[1] < field[3] + 32.0,
-            "{look}: the list is not by the caret: {at}"
-        ),
-        // a narrow window holds the list within its margin, wider than what is left of it
         _ => assert!(
-            list[1] > field[1]
-                && list[1] <= field[3] + 8.0
-                && (width < 768 || list[0] >= field[0] - 0.5),
-            "{look}: the list is not below the caret in the field: {at}"
+            below,
+            "{look}: the list is not under the caret's line: {at}"
         ),
+    }
+    if case == "an item that wraps" {
+        assert_eq!(
+            at["lines"],
+            json!([1, 2]),
+            "{look}: the item does not wrap onto the caret's line: {at}"
+        );
+        // the item goes on from the line before: on the caret's line it begins at its start,
+        // where the window leaves the list room
+        let room = window[0] - 8.0 - (list[2] - list[0]);
+        let start = at["lineStart"].as_f64().unwrap().max(8.0).min(room);
+        assert!(
+            (list[0] - start).abs() < 1.0,
+            "{look}: the list is not from the start of the caret's line: {at}"
+        );
     }
 }
 
 async fn candidates_by_the_caret(page: Arc<Page>, server: Arc<Server>) {
-    const VALUE_JS: &str = "return document.querySelector('#positive').value;";
-    // (window, what is written before, where the list is to be)
-    for (width, height, before, case) in [
-        (1280, 720, "", "the first line"),
-        (375, 812, "", "the first line"),
-        (375, 812, "a lighthouse on a cliff, waves", "the right edge"),
+    const VALUE_JS: &str = "const field = document.querySelector('#positive'); \
+        return [field.value, field.selectionStart, field.selectionEnd];";
+    // (window, what is written before, the item typed, where the field is, the case)
+    for (width, height, before, item, block, case) in [
+        (1280, 720, "", "sea", "center", "the first line"),
+        (375, 812, "", "sea", "center", "the first line"),
         (
             375,
             812,
-            "one\ntwo\nthree\nfour\nfive\nsix",
+            "a lighthouse on a cliff, waves",
+            "sea",
+            "center",
+            "the right edge",
+        ),
+        (
+            375,
+            812,
+            "a quiet harbour, sunset, cloud",
+            "lighthouse on a cliff by the sea at",
+            "center",
+            "an item that wraps",
+        ),
+        (
+            1280,
+            720,
+            "a quiet harbour, sunset, cloud",
+            "lighthouse on a cliff by the sea at dusk",
+            "center",
+            "an item that wraps",
+        ),
+        (
+            375,
+            812,
+            "one\ntwo\nthree\nfour\nfive\nsix\n",
+            "sea",
+            "center",
             "a field scrolled",
         ),
-        (375, 420, "", "the bottom of the window"),
+        // the caret low in a short window: more room over its line than under it
+        (375, 420, "one\ntwo\n", "sea", "nearest", "over the caret"),
+        // neither side holds the whole list
+        (1280, 420, "one\n", "sea", "center", "a low window"),
     ] {
         let look = format!("{width}x{height}, {case}");
         page.look("dark", width, height).await;
         open(&page, &server).await;
         page.js(
             "const field = document.querySelector('#positive'); field.focus(); \
-             field.scrollIntoView({block: 'center'});",
-            Value::Null,
+             field.scrollIntoView({block: arguments[0]}); window.listSeen = null;",
+            json!([block]),
         )
         .await;
-        let keys = typed_after(before);
+        let keys = typed_after(before, item);
         let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
         page.keys(&keys).await;
+        let start = keys.len() - item.chars().count();
         let at = page
-            .until("the candidates open", LIST_JS, Value::Null)
+            .until("the candidates open and stay", LIST_JS, json!([start]))
             .await;
         assert_by_the_caret(&at, width, case, &look);
         if case == "the first line" {
-            // chosen, then undone as typing is
-            page.keys(&["\u{E007}"]).await;
+            // nothing is chosen: Tab takes the first, and the browser's undo takes it back,
+            // leaving nothing selected to be typed over
+            page.keys(&["\u{E004}"]).await;
             let chosen = page.js(VALUE_JS, Value::Null).await;
-            assert_eq!(chosen, "sunset, ocean, ", "{look}: the set is not put in");
+            assert_eq!(
+                chosen,
+                json!(["sunset, ocean, ", 15, 15]),
+                "{look}: the set is not put in"
+            );
             page.chord(&[CONTROL, "z"]).await;
             let undone = page.js(VALUE_JS, Value::Null).await;
-            assert_eq!(undone, "sea", "{look}: the choice is not undone");
+            assert_eq!(
+                undone,
+                json!(["sea", 3, 3]),
+                "{look}: the choice is not undone"
+            );
+            let open = page
+                .js(
+                    "return document.querySelector('#positive-candidates') !== null;",
+                    Value::Null,
+                )
+                .await;
+            assert_eq!(open, false, "{look}: an undo opens the list");
         }
         page.js(
             "const field = document.querySelector('#positive'); field.select(); \
              document.execCommand('delete');",
+            Value::Null,
+        )
+        .await;
+    }
+}
+
+/// Where the draw button and the box of the text sent are, in the page.
+const PLACES_JS: &str = "
+const top = (element) => element.getBoundingClientRect().top + scrollY;
+const sent = document.querySelector('section[aria-label=送る文]');
+const toggle = sent.querySelector('button');
+return {
+  draw: top(document.querySelector('form button[type=submit]')),
+  sent: sent.getBoundingClientRect().height,
+  line: sent.querySelector('[data-prompt=positive]')?.textContent.trim() ?? '',
+  family: sent.dataset.family ?? null,
+  toggle: toggle !== null && !toggle.disabled && toggle.tabIndex >= 0,
+};";
+
+async fn sent_text_in_its_place(page: Arc<Page>, server: Arc<Server>) {
+    let long = "a lighthouse on a cliff, waves, sunset, cloud, seashell, sea foam, a quiet \
+        harbour at dusk, gulls over the water, (sea breeze:1.2), a small boat, lamps along the \
+        pier, a long shadow on the sand";
+    for (width, height) in [(1280, 720), (375, 812)] {
+        let look = format!("{width}x{height}");
+        page.look("light", width, height).await;
+        open(&page, &server).await;
+        let empty = page.js(PLACES_JS, Value::Null).await;
+        assert_eq!(
+            empty["line"], "",
+            "{look}: something is sent before writing"
+        );
+        assert_eq!(
+            empty["toggle"], true,
+            "{look}: the button of the whole is no stop of Tab: {empty}"
+        );
+        // written as a paste would, which opens no list
+        page.js(
+            "const field = document.querySelector('#positive'); field.focus(); \
+             field.value = arguments[0]; \
+             field.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertFromPaste'}));",
+            json!([long]),
+        )
+        .await;
+        let written = page
+            .until(
+                "the text sent is shown",
+                &format!("const now = (() => {{ {PLACES_JS} }})(); return now.line.startsWith('a lighthouse') ? now : null;"),
+                Value::Null,
+            )
+            .await;
+        for (key, what) in [("draw", "the draw button"), ("sent", "the box")] {
+            let (was, is) = (empty[key].as_f64().unwrap(), written[key].as_f64().unwrap());
+            assert!(
+                (was - is).abs() < 0.5,
+                "{look}: {what} moves with what is written: {empty} {written}"
+            );
+        }
+        // another model
+        page.js(
+            "const select = document.querySelector('select'); \
+             select.value = 'anima-aesthetic-v1.1'; \
+             select.dispatchEvent(new Event('change', {bubbles: true}));",
+            Value::Null,
+        )
+        .await;
+        let other = page
+            .until(
+                "the text sent for the other model is shown",
+                &format!(
+                    "const now = (() => {{ {PLACES_JS} }})(); \
+                     return document.querySelector('select').value === 'anima-aesthetic-v1.1' \
+                        && now.line !== '' ? now : null;"
+                ),
+                Value::Null,
+            )
+            .await;
+        assert!(
+            (empty["draw"].as_f64().unwrap() - other["draw"].as_f64().unwrap()).abs() < 0.5,
+            "{look}: the draw button moves with the model: {empty} {other}"
+        );
+        page.js(
+            "const field = document.querySelector('#positive'); field.value = ''; \
+             field.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'deleteByCut'}));",
             Value::Null,
         )
         .await;
@@ -1066,6 +1231,53 @@ async fn until(server: &Server, path: &str, holds: impl Fn(&Value) -> bool) -> V
 /// Has the server hold a gacha of three landscape pictures, all drawn, with the finished
 /// picture of the first; then one of seven squares: four drawn, one failed, one being drawn
 /// and one waiting, and the finished pictures of the four drawn.
+/// The words of the user's own the page offers without a dictionary: an override for the
+/// settings to list, tags for the completion, more than a low window holds and one long enough
+/// to wrap in a narrow field, and a prompt set.
+async fn words(http: &reqwest::Client, server: &Server) {
+    // a tag of the user's own, for the settings to list (no dictionary is fetched)
+    let answer = http
+        .put(server.url("/api/tags/overrides"))
+        .json(&json!({"name": "morning_sky", "ja": "朝の空", "reading": "あさのそら"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 200, "the override is kept");
+
+    // tags of the user's own, which the completion offers without a dictionary: more than a
+    // low window holds, and one long enough to wrap in a narrow field
+    for (name, ja) in [
+        ("sea_breeze", "潮風"),
+        ("sea_cliff", "海の崖"),
+        ("sea_foam", "波の泡"),
+        ("sea_fog", "海霧"),
+        ("sea_glass", "シーグラス"),
+        ("sea_spray", "しぶき"),
+        ("seashell", "貝殻"),
+        (
+            "lighthouse_on_a_cliff_by_the_sea_at_dusk",
+            "夕暮れの崖の灯台",
+        ),
+    ] {
+        let answer = http
+            .put(server.url("/api/tags/overrides"))
+            .json(&json!({"name": name, "ja": ja}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 200, "{name} is kept");
+    }
+
+    // a prompt set, which the completion offers without a dictionary
+    let answer = http
+        .post(server.url("/api/sets"))
+        .json(&json!({"label": "Seaside", "reading": "うみべ", "body": "sunset, ocean"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 201, "the set is kept");
+}
+
 async fn prepare(painter: &Painter, server: &Server) {
     let http = reqwest::Client::new();
     let ask = |body: Value| {
@@ -1115,23 +1327,7 @@ async fn prepare(painter: &Painter, server: &Server) {
     painter.let_through(1);
     until(server, "/api/finals", finals_done(1)).await;
 
-    // a tag of the user's own, for the settings to list (no dictionary is fetched)
-    let answer = http
-        .put(server.url("/api/tags/overrides"))
-        .json(&json!({"name": "morning_sky", "ja": "朝の空", "reading": "あさのそら"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(answer.status(), 200, "the override is kept");
-
-    // a prompt set, which the completion offers without a dictionary
-    let answer = http
-        .post(server.url("/api/sets"))
-        .json(&json!({"label": "Seaside", "reading": "うみべ", "body": "sunset, ocean"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(answer.status(), 201, "the set is kept");
+    words(&http, server).await;
 
     // the seeds follow the first, 1
     painter.fail(1 + DRAWN as u64);

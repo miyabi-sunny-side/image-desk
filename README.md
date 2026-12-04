@@ -71,12 +71,14 @@ opens fitted to the window or at its own size, and 保存 downloads the PNG.
 Each gacha can be cancelled, deleted (its finished pictures stay), or put back into the form to
 draw again. The page follows the server, so what it shows stays as it is after a reload.
 
-As you write a prompt, the item at the caret (after the last comma or line break) is looked
-up in the tag dictionary and among your prompt sets, by romaji, kana or English, and the
-candidates open by the caret. Choosing one puts it in place of what you typed, with a comma to
-go on from; choosing a set puts in its whole prompt, and the browser's undo takes either back.
-Below the prompts, the page shows the text the chosen model is sent, the items read as tags
-underlined, and tells when the model reads no weights.
+As you type a prompt, the item at the caret (after the last comma or line break) is looked up
+in the tag dictionary and among your prompt sets, by romaji, kana or English, and the
+candidates open under the caret's line, none of them chosen. Tab puts in the one chosen, or the
+first; Enter puts in the one chosen, and is a line break while none is. A candidate put in takes
+the place of what you typed, with a comma to go on from; a set puts in its whole prompt, and the
+browser's undo takes either back. Moving the caret, pasting and undoing open no candidates.
+Below the prompts, a box of a fixed height shows the text the chosen model is sent, the items
+read as tags underlined, and tells when the model reads no weights; its button shows the whole.
 
 The settings (設定, from the menu, at `/settings`) fetch, update or remove the
 [tag dictionary](#tag-dictionary) and show its progress, which the header also tells while a
@@ -91,8 +93,11 @@ to the dictionary. The page works the same without a dictionary.
 | <kbd>f</kbd> | Ask for the finished picture, or open it once it is drawn |
 | <kbd>i</kbd> | Go to the prompt |
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Draw, from the form |
-| <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>Ctrl</kbd>+<kbd>J</kbd> <kbd>K</kbd>, <kbd>Enter</kbd> or <kbd>Tab</kbd>, <kbd>Esc</kbd> | While candidates are open: move among them, choose one, close them |
-| <kbd>Ctrl</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> (<kbd>⌥</kbd><kbd>⌘</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> on macOS) | Raise or lower the weight of the item at the caret by 0.1 |
+| <kbd>↓</kbd>, <kbd>Ctrl</kbd>+<kbd>↓</kbd> or <kbd>Ctrl</kbd>+<kbd>J</kbd> | While candidates are open: go into them, then down (<kbd>Control</kbd> on macOS) |
+| <kbd>↑</kbd>, <kbd>Ctrl</kbd>+<kbd>↑</kbd> or <kbd>Ctrl</kbd>+<kbd>K</kbd> | While one is chosen: up, from the first back to none chosen |
+| <kbd>Tab</kbd> / <kbd>Enter</kbd> | Put in the candidate chosen; Tab takes the first while none is, Enter is a line break |
+| <kbd>Esc</kbd> | Close the candidates |
+| <kbd>Ctrl</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> (<kbd>⌥</kbd><kbd>⌘</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> on macOS) | With no candidates open, raise or lower the weight of the item at the caret by 0.1 |
 | <kbd>Esc</kbd> | Close, or leave the form for the candidates |
 | <kbd>?</kbd> | List the keys |
 

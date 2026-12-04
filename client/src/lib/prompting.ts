@@ -183,15 +183,16 @@ export function reweighed(
     .sort((a, b) => b.open - a.open);
   const group = groups[0];
   if (group !== undefined && group.weight !== null) {
-    const inside = text.slice(group.open + 1, group.weight.colon).trim();
+    const raw = text.slice(group.open + 1, group.weight.colon);
+    const inside = raw.trim();
+    const from = group.open + 1 + (raw.length - raw.trimStart().length);
     const weight = stepped(group.weight.weight, steps);
-    const insert = weight === 1 ? inside : `(${inside}:${written(weight)})`;
-    return {
-      from: group.open,
-      to: group.close + 1,
-      insert,
-      caret: group.open + insert.length,
-    };
+    return rewritten(
+      { from: group.open, to: group.close + 1 },
+      { from, text: inside },
+      weight,
+      caret,
+    );
   }
   let start = caret;
   while (start > 0 && !separates(text, escaped, start - 1)) {
@@ -208,6 +209,7 @@ export function reweighed(
     end -= 1;
   }
   let inside = text.slice(start, end);
+  let from = start;
   if (inside === "") {
     return null;
   }
@@ -225,30 +227,59 @@ export function reweighed(
       break;
     }
     const given = explicit(inside, local, 0, inside.length - 1);
+    const raw = inside.slice(1, given === null ? -1 : given.colon);
+    from += 1 + raw.length - raw.trimStart().length;
+    inside = raw.trim();
     if (given !== null) {
       weight *= given.weight;
-      inside = inside.slice(1, given.colon).trim();
       break;
     }
-    inside = inside.slice(1, -1).trim();
     weight *= 1.1;
   }
   if (inside === "") {
     return null;
   }
-  const changed = stepped(weight, steps);
-  const insert = changed === 1 ? inside : `(${inside}:${written(changed)})`;
-  return { from: start, to: end, insert, caret: start + insert.length };
+  return rewritten(
+    { from: start, to: end },
+    { from, text: inside },
+    stepped(weight, steps),
+    caret,
+  );
 }
 
-/** Where the list of the candidates opens: below the caret at `caret` (its left, its top and the
- * height of its line, in the window), within the window, above it when below would leave the
+/** The edit that writes `inner` (at `inner.from` of the text) with `weight` in place of what
+ * `whole` spans, the caret kept on its letter of `inner`: before or after the whole when it was,
+ * else at the end of `inner` when it was in what weighed it. */
+function rewritten(
+  whole: { from: number; to: number },
+  inner: { from: number; text: string },
+  weight: number,
+  caret: number,
+): Edit {
+  const insert =
+    weight === 1 ? inner.text : `(${inner.text}:${written(weight)})`;
+  const opening = weight === 1 ? 0 : 1;
+  let at: number;
+  if (caret <= whole.from) {
+    at = whole.from;
+  } else if (caret >= whole.to) {
+    at = whole.from + insert.length;
+  } else {
+    const within = Math.min(Math.max(caret - inner.from, 0), inner.text.length);
+    at = whole.from + opening + within;
+  }
+  return { from: whole.from, to: whole.to, insert, caret: at };
+}
+
+/** Where the list of the candidates opens, and how high it may be: below the caret at `caret`
+ * (its left, its top and the height of its line, in the window), within the window, above it
+ * when below would leave the
  * window and above is roomier. */
 export function placed(
   caret: { x: number; y: number; line: number },
   list: { width: number; height: number },
   window: { width: number; height: number },
-): { left: number; top: number; above: boolean } {
+): { left: number; top: number; above: boolean; height: number } {
   const margin = 8;
   const gap = 4;
   const left = Math.max(
@@ -259,9 +290,15 @@ export function placed(
   const roomBelow = window.height - margin - below;
   const roomAbove = caret.y - gap - margin;
   if (list.height > roomBelow && roomAbove > roomBelow) {
-    return { left, top: caret.y - gap - list.height, above: true };
+    const height = Math.min(list.height, roomAbove);
+    return { left, top: caret.y - gap - height, above: true, height };
   }
-  return { left, top: below, above: false };
+  return {
+    left,
+    top: below,
+    above: false,
+    height: Math.max(Math.min(list.height, roomBelow), 0),
+  };
 }
 
 /** The text `sent` cut into the pieces of its items, each followed by `, ` or a line break, as

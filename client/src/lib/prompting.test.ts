@@ -121,40 +121,43 @@ describe("the weight of the item at the caret", () => {
     return applied(text, reweighed(text, caret, -1));
   };
 
-  it("goes up and down by 0.1, written as the server reads it", () => {
-    expect(up("sky, red h|air, smile")).toBe("sky, (red hair:1.1)|, smile");
-    expect(up("(red h|air:1.2)")).toBe("(red hair:1.3)|");
-    expect(down("(red h|air:1.2)")).toBe("(red hair:1.1)|");
-    expect(down("red h|air")).toBe("(red hair:0.9)|");
+  it("goes up and down by 0.1, written as the server reads it, the caret on its letter", () => {
+    expect(up("red |hair")).toBe("(red |hair:1.1)");
+    expect(up("sky, red h|air, smile")).toBe("sky, (red h|air:1.1), smile");
+    expect(up("(red h|air:1.2)")).toBe("(red h|air:1.3)");
+    expect(down("(red h|air:1.2)")).toBe("(red h|air:1.1)");
+    expect(down("red h|air")).toBe("(red h|air:0.9)");
   });
 
   it("takes the brackets off once it is 1 again", () => {
-    expect(down("a, (red h|air:1.1), b")).toBe("a, red hair|, b");
-    expect(up("(sk|y:0.9)")).toBe("sky|");
+    expect(down("a, (red h|air:1.1), b")).toBe("a, red h|air, b");
+    expect(up("(sk|y:0.9)")).toBe("sk|y");
   });
 
   it("reads (x) and its nesting as 1.1 each, and writes them as a number", () => {
-    expect(up("(red h|air)")).toBe("(red hair:1.2)|");
-    expect(down("(red h|air)")).toBe("red hair|");
-    expect(up("((red h|air))")).toBe("(red hair:1.3)|");
-    expect(up("(((sk|y)))")).toBe("(sky:1.4)|");
+    expect(up("(red h|air)")).toBe("(red h|air:1.2)");
+    expect(down("(red h|air)")).toBe("red h|air");
+    expect(up("((red h|air))")).toBe("(red h|air:1.3)");
+    expect(up("(((sk|y)))")).toBe("(sk|y:1.4)");
   });
 
   it("weighs the group the caret is in, and keeps brackets that are part of the text", () => {
-    expect(up("(red hair, blue e|yes:0.8)")).toBe("(red hair, blue eyes:0.9)|");
-    expect(up("akagi (kanc|olle), sky")).toBe("(akagi (kancolle):1.1)|, sky");
+    expect(up("(red hair, blue e|yes:0.8)")).toBe("(red hair, blue e|yes:0.9)");
+    expect(up("akagi (kanc|olle), sky")).toBe("(akagi (kanc|olle):1.1), sky");
   });
 
-  it("goes on from where a step left the caret, just after the brackets", () => {
+  it("goes on from a caret before, after or within the weight of the brackets", () => {
     expect(up("(red hair:1.1)|")).toBe("(red hair:1.2)|");
     expect(down("a, (red hair:1.1)|, b")).toBe("a, red hair|, b");
     expect(up("(red hair, blue eyes:0.8)|")).toBe("(red hair, blue eyes:0.9)|");
     expect(up("((sky:1.2))|")).toBe("(sky:1.4)|");
+    expect(up("a, |(red hair:1.1)")).toBe("a, |(red hair:1.2)");
+    expect(up("(red hair:1.|1)")).toBe("(red hair|:1.2)");
   });
 
   it("stays within 0.1 and 3, and does nothing where there is no item", () => {
-    expect(down("(sk|y:0.1)")).toBe("(sky:0.1)|");
-    expect(up("(sk|y:3)")).toBe("(sky:3)|");
+    expect(down("(sk|y:0.1)")).toBe("(sk|y:0.1)");
+    expect(up("(sk|y:3)")).toBe("(sk|y:3)");
     const [text, caret] = at("a, |, b");
     expect(reweighed(text, caret, 1)).toBeNull();
   });
@@ -166,11 +169,7 @@ describe("the list placed by the caret", () => {
   it("opens below the caret, from its left", () => {
     expect(
       placed({ x: 40, y: 200, line: 24 }, { width: 300, height: 200 }, window),
-    ).toEqual({
-      left: 40,
-      top: 228,
-      above: false,
-    });
+    ).toEqual({ left: 40, top: 228, above: false, height: 200 });
   });
 
   it("stays within the window at the right edge", () => {
@@ -187,11 +186,17 @@ describe("the list placed by the caret", () => {
   it("opens above the caret when below would leave the window and above is roomier", () => {
     expect(
       placed({ x: 40, y: 700, line: 24 }, { width: 300, height: 200 }, window),
-    ).toEqual({
-      left: 40,
-      top: 496,
-      above: true,
-    });
+    ).toEqual({ left: 40, top: 496, above: true, height: 200 });
+  });
+
+  it("is cut to the roomier side when neither holds it whole", () => {
+    const low = { width: 1280, height: 420 };
+    expect(
+      placed({ x: 40, y: 300, line: 24 }, { width: 420, height: 320 }, low),
+    ).toEqual({ left: 40, top: 8, above: true, height: 288 });
+    expect(
+      placed({ x: 40, y: 100, line: 24 }, { width: 420, height: 320 }, low),
+    ).toEqual({ left: 40, top: 128, above: false, height: 284 });
   });
 });
 

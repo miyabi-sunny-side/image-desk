@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { completing, shortcuts, action, editable, type KeyLike } from "./keys";
+import {
+  completing,
+  shortcuts,
+  action,
+  editable,
+  typing,
+  type KeyLike,
+} from "./keys";
 
 function key(name: string, more: Partial<KeyLike> = {}): KeyLike {
   return {
@@ -121,53 +128,99 @@ describe("the keys of the page", () => {
 });
 
 describe("the keys of a prompt field", () => {
-  it("move among the candidates, choose and close while the list is open", () => {
-    const open = (name: string, more: Partial<KeyLike> = {}) =>
-      completing(key(name, more), true, false);
-    expect(open("ArrowDown")).toBe("next");
-    expect(open("ArrowUp")).toBe("previous");
-    expect(open("ArrowDown", { ctrlKey: true })).toBe("next");
-    expect(open("ArrowUp", { ctrlKey: true })).toBe("previous");
-    expect(open("j", { ctrlKey: true })).toBe("next");
-    expect(open("k", { ctrlKey: true })).toBe("previous");
-    expect(open("Enter")).toBe("choose");
-    expect(open("Tab")).toBe("choose");
-    expect(open("Escape")).toBe("close");
-    // Ctrl+Enter draws, a letter is typed, Shift+Tab leaves the field
-    expect(open("Enter", { ctrlKey: true })).toBeNull();
-    expect(open("j")).toBeNull();
-    expect(open("Tab", { shiftKey: true })).toBeNull();
+  const press = (
+    name: string,
+    more: Partial<KeyLike>,
+    state: "closed" | "open" | "chosen",
+    mac = false,
+  ) => completing(key(name, more), state, mac);
+
+  it("go into the list from nothing chosen, Tab takes the first, Enter and ↑ stay the field's", () => {
+    expect(press("ArrowDown", {}, "open")).toBe("next");
+    expect(press("ArrowDown", { ctrlKey: true }, "open")).toBe("next");
+    expect(press("j", { ctrlKey: true }, "open")).toBe("next");
+    expect(press("Tab", {}, "open")).toBe("choose");
+    // a line break, and the caret up a line: the list closes and the key does its own
+    expect(press("Enter", {}, "open")).toBe("pass");
+    expect(press("ArrowUp", {}, "open")).toBe("pass");
+    // nothing above nothing chosen, and no going round
+    expect(press("ArrowUp", { ctrlKey: true }, "open")).toBe("previous");
+    expect(press("k", { ctrlKey: true }, "open")).toBe("previous");
+    expect(press("Escape", {}, "open")).toBe("close");
+  });
+
+  it("move, choose and close while one is chosen", () => {
+    expect(press("ArrowDown", {}, "chosen")).toBe("next");
+    expect(press("ArrowUp", {}, "chosen")).toBe("previous");
+    expect(press("ArrowUp", { ctrlKey: true }, "chosen")).toBe("previous");
+    expect(press("k", { ctrlKey: true }, "chosen")).toBe("previous");
+    expect(press("j", { ctrlKey: true }, "chosen")).toBe("next");
+    expect(press("Enter", {}, "chosen")).toBe("choose");
+    expect(press("Tab", {}, "chosen")).toBe("choose");
+    expect(press("Escape", {}, "chosen")).toBe("close");
     // the Control of macOS moves as Ctrl does
-    expect(completing(key("j", { ctrlKey: true }), true, true)).toBe("next");
+    expect(press("j", { ctrlKey: true }, "chosen", true)).toBe("next");
+  });
+
+  it("let the caret move, a draw and the typing go on, closing the list for what is not typing", () => {
+    for (const state of ["open", "chosen"] as const) {
+      for (const name of ["ArrowLeft", "ArrowRight", "Home", "End"]) {
+        expect(press(name, {}, state), name).toBe("pass");
+      }
+      expect(press("Enter", { ctrlKey: true }, state)).toBe("pass");
+      expect(press("Enter", { metaKey: true }, state)).toBe("pass");
+      expect(press("j", {}, state)).toBeNull();
+      expect(press("Tab", { shiftKey: true }, state)).toBeNull();
+    }
   });
 
   it("leave every key to an IME that composes", () => {
     for (const name of ["Enter", "Tab", "ArrowDown", "Escape"]) {
-      expect(
-        completing(key(name, { isComposing: true }), true, false),
-        name,
-      ).toBeNull();
+      expect(press(name, { isComposing: true }, "chosen"), name).toBeNull();
     }
   });
 
   it("weigh the item at the caret while no list is open, by keys of each system", () => {
-    const shut = (name: string, more: Partial<KeyLike>, mac: boolean) =>
-      completing(key(name, more), false, mac);
-    expect(shut("ArrowUp", { ctrlKey: true }, false)).toBe("heavier");
-    expect(shut("ArrowDown", { ctrlKey: true }, false)).toBe("lighter");
-    expect(shut("ArrowUp", { altKey: true, metaKey: true }, true)).toBe(
-      "heavier",
-    );
-    expect(shut("ArrowDown", { altKey: true, metaKey: true }, true)).toBe(
-      "lighter",
-    );
-    // the Control+arrows of macOS are the system's
-    expect(shut("ArrowUp", { ctrlKey: true }, true)).toBeNull();
-    expect(shut("ArrowUp", {}, false)).toBeNull();
-    expect(shut("Enter", {}, false)).toBeNull();
+    expect(press("ArrowUp", { ctrlKey: true }, "closed")).toBe("heavier");
+    expect(press("ArrowDown", { ctrlKey: true }, "closed")).toBe("lighter");
     expect(
-      shut("ArrowUp", { ctrlKey: true, repeat: true }, false),
+      press("ArrowUp", { altKey: true, metaKey: true }, "closed", true),
+    ).toBe("heavier");
+    expect(
+      press("ArrowDown", { altKey: true, metaKey: true }, "closed", true),
+    ).toBe("lighter");
+    // the Control+arrows of macOS are the system's
+    expect(press("ArrowUp", { ctrlKey: true }, "closed", true)).toBeNull();
+    expect(press("ArrowUp", {}, "closed")).toBeNull();
+    expect(press("Enter", {}, "closed")).toBeNull();
+    expect(
+      press("ArrowUp", { ctrlKey: true, repeat: true }, "closed"),
       "held",
     ).toBe("heavier");
+  });
+});
+
+describe("what opens the list", () => {
+  it("is typing and deleting, an IME's too, not pasting, undoing or a line break", () => {
+    for (const kind of [
+      "insertText",
+      "insertCompositionText",
+      "deleteContentBackward",
+      "deleteContentForward",
+      "deleteWordBackward",
+    ]) {
+      expect(typing(kind), kind).toBe(true);
+    }
+    for (const kind of [
+      "insertFromPaste",
+      "insertFromDrop",
+      "historyUndo",
+      "historyRedo",
+      "insertLineBreak",
+      "deleteByCut",
+      "",
+    ]) {
+      expect(typing(kind), kind).toBe(false);
+    }
   });
 });

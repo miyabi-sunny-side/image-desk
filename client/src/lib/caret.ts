@@ -21,12 +21,12 @@ const COPIED = [
   "paddingLeft",
 ] as const;
 
-/** Where the place `index` of the text of `field` is in the window: its left, its top, and the
- * height of its line. */
+/** Where the place `index` of the text of `field` is in the window: its left, its top, the
+ * height of its line, and where the lines of the field begin. */
 export function caretPoint(
   field: HTMLTextAreaElement,
   index: number,
-): { x: number; y: number; line: number } {
+): { x: number; y: number; line: number; start: number } {
   const style = getComputedStyle(field);
   const mirror = document.createElement("div");
   for (const property of COPIED) {
@@ -57,6 +57,11 @@ export function caretPoint(
     x: box.left + field.clientLeft + marker.offsetLeft - field.scrollLeft,
     y: box.top + field.clientTop + marker.offsetTop - field.scrollTop,
     line,
+    start:
+      box.left +
+      field.clientLeft +
+      parseFloat(style.paddingLeft) -
+      field.scrollLeft,
   };
   mirror.remove();
   return point;

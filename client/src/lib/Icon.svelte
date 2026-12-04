@@ -21,6 +21,8 @@
     "star",
     "star-filled",
     "chevron-right",
+    "chevron-down",
+    "chevron-up",
     "arrow-left-right",
     "undo-2",
     "ban",
@@ -73,6 +75,10 @@
     <line x1="12" y1="17" x2="12" y2="21" />
   {:else if name === "chevron-left"}
     <polyline points="15 18 9 12 15 6" />
+  {:else if name === "chevron-down"}
+    <polyline points="6 9 12 15 18 9" />
+  {:else if name === "chevron-up"}
+    <polyline points="18 15 12 9 6 15" />
   {:else if name === "trash"}
     <polyline points="3 6 5 6 21 6" />
     <path

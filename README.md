@@ -964,8 +964,7 @@ as ComfyUI's group does: 停止中, 起動しています, 稼働中 (it answers
 and otherwise the exit code with the last error the server wrote. A server executable that is not there is told with the path it
 was looked for at. The server listens on this machine alone (`HOST=127.0.0.1`), so that Windows
 asks nothing of its firewall, on port 5020, with the
-[restricted categories](#restricted-categories) on and video-desk off, unless **設定** says
-otherwise. It is given neither `--config` nor `--state`: it reads the settings file the
+[restricted categories](#restricted-categories) on, unless **設定** says otherwise. It is given neither `--config` nor `--state`: it reads the settings file the
 launcher writes into and keeps the pictures in its own state directory, so they stay where they
 are when the install folder changes. **停止** stops it, **ログを開く** opens `logs/server.log`, and
 the window shows the last lines it wrote. The server stops when the launcher is closed.
@@ -1076,10 +1075,6 @@ first group, **サーバーの起動**, says how the server and ComfyUI are star
 
 - **成人向けカテゴリの辞書** turns the [restricted categories](#restricted-categories) on (the
   default) or off.
-- **video-desk へ渡す** turns video-desk on, with its address (`http://` or `https://`). While
-  it is on, the server is given the address as `IMAGE_DESK_VIDEO_DESK` to
-  [hand pictures on to](#handing-pictures-on-to-video-desk); while it is off, the address is kept
-  and the server is given none.
 - **サーバーのポート** (5020) and **ComfyUI のポート** (8188), each from 1 to 65535 and not the same.
   A port another program takes is told as the server or ComfyUI starts.
 - **サーバーの待ち受け先**: **この PC だけ** (`127.0.0.1`, the default) or **家の中の機器からも開く**
@@ -1119,7 +1114,8 @@ dark as chosen.
 
 The launcher writes its settings file whenever a choice changes. A missing file means the
 defaults. A file it cannot read is reported in the window, which opens with the defaults and
-replaces the file on the next change.
+replaces the file on the next change. A setting the launcher does not know (one an earlier
+launcher wrote) is passed over, and left out when the file is written again.
 
 ```yaml
 theme: dark                   # auto when not set
@@ -1130,8 +1126,6 @@ catalogs:                     # the catalogs added in the window, in their order
   - D:\catalogs\more.yaml
 server_port: 5021             # 5020 when not set
 restricted_categories: false  # true when not set
-video_desk: true              # false when not set
-video_desk_url: http://192.168.1.10:5018
 open_to_lan: true             # false (this machine alone) when not set
 llm:                          # none when not set
   url: http://192.168.1.10:8000/v1

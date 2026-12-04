@@ -11,6 +11,7 @@ pub mod history;
 pub mod jobs;
 pub mod loras;
 pub mod models;
+pub mod multipart;
 pub mod orders;
 pub mod picture;
 pub mod prompt;
@@ -18,6 +19,7 @@ pub mod queue;
 pub mod store;
 pub mod switches;
 pub mod tags;
+pub mod video_desk;
 pub mod worker;
 
 use axum::{
@@ -56,6 +58,8 @@ pub struct Desk {
     pub loras: Loras,
     /// The LLM that converts prompts, when the settings name one.
     pub converter: Option<convert::Converter>,
+    /// The video-desk pictures are handed on to, when the environment gives its address.
+    pub video_desk: Option<video_desk::VideoDesk>,
 }
 
 /// What the page is told of the desk that answers.
@@ -75,6 +79,7 @@ pub fn app(desk: Desk) -> Router {
         .merge(api::routes())
         .merge(tags::routes::routes())
         .merge(loras::routes::routes())
+        .merge(video_desk::routes())
         .fallback(api_not_found);
 
     Router::new()
@@ -178,6 +183,7 @@ mod tests {
             .unwrap(),
             loras: Loras::new(crate::db::memory(), None, switches.restricted_categories).unwrap(),
             converter: None,
+            video_desk: None,
         }
     }
 

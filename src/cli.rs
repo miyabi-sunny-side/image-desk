@@ -12,7 +12,8 @@ pub const USAGE: &str = "usage: image-desk [--config FILE] [--state DIR]
 Environment:
   PORT                              HTTP port (default 5020)
   LOG_LEVEL                         off, error, warn, info, debug or trace (default info)
-  IMAGE_DESK_VIDEO_DESK             on or off: hand pictures on to video-desk (default off)
+  IMAGE_DESK_VIDEO_DESK             the address of the video-desk to hand pictures on to,
+                                    such as http://127.0.0.1:5018 (default off)
   IMAGE_DESK_RESTRICTED_CATEGORIES  on or off: offer the restricted category dictionary
                                     (default off)";
 

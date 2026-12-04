@@ -89,7 +89,7 @@ async fn the_places_and_the_switches_given_are_the_ones_used() {
             .arg(&settings)
             .arg("--state")
             .arg(&state)
-            .env("IMAGE_DESK_VIDEO_DESK", "on")
+            .env("IMAGE_DESK_VIDEO_DESK", "http://127.0.0.1:9")
             .env("IMAGE_DESK_RESTRICTED_CATEGORIES", "1");
     });
     let told = info(&server).await;
@@ -160,6 +160,9 @@ fn an_invalid_port_or_switch_ends_the_start_naming_the_variable() {
     .collect();
     cases.extend([
         ("IMAGE_DESK_VIDEO_DESK", "yes"),
+        // the switch of earlier versions gives no address
+        ("IMAGE_DESK_VIDEO_DESK", "on"),
+        ("IMAGE_DESK_VIDEO_DESK", "video.example:5018"),
         ("IMAGE_DESK_RESTRICTED_CATEGORIES", ""),
         ("IMAGE_DESK_RESTRICTED_CATEGORIES", "maybe"),
     ]);

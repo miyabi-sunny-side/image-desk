@@ -87,6 +87,42 @@
 .checker
   background: repeating-conic-gradient(var(--c-wash-base) 0 25%, var(--c-border) 0 50%) 0 0 / 16px 16px
 
+// the cues at the top and the bottom of a box that scrolls within the page: a line at its edge
+// and a faint shade over what goes on past it, only while more lies that way (cues.ts)
+.cue
+  position: sticky
+  z-index: 1
+  height: 0
+  pointer-events: none
+
+  &::after
+    content: ""
+    position: absolute
+    left: 0
+    right: 0
+    height: 12px
+    opacity: 0
+    transition: opacity 150ms
+
+  &.top
+    top: 0
+
+    &::after
+      top: 0
+      border-top: 1px solid var(--c-border)
+      background: linear-gradient(color-mix(in srgb, var(--c-scrim) 40%, transparent), transparent)
+
+  &.bottom
+    bottom: 0
+
+    &::after
+      bottom: 0
+      border-bottom: 1px solid var(--c-border)
+      background: linear-gradient(transparent, color-mix(in srgb, var(--c-scrim) 40%, transparent))
+
+[data-more-above] > .cue.top::after, [data-more-below] > .cue.bottom::after
+  opacity: 1
+
 // what the keys or the page bring into view is not left under the sticky header; a text field
 // is brought in by its caret, its padding above it
 html

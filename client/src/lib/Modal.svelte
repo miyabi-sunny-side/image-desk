@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
 
+  import { scrollCues } from "./cues";
   import Icon from "./Icon.svelte";
 
   let {
@@ -107,7 +108,11 @@
   {#if footer === undefined}
     {@render children()}
   {:else}
-    <div class="modal-body">{@render children()}</div>
+    <div class="modal-body" use:scrollCues>
+      <div class="cue top" aria-hidden="true"></div>
+      {@render children()}
+      <div class="cue bottom" aria-hidden="true"></div>
+    </div>
     <div class="modal-foot">{@render footer()}</div>
   {/if}
 </div>

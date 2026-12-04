@@ -8,6 +8,7 @@
   import { finalSmall } from "./api";
   import CharacterChooser from "./CharacterChooser.svelte";
   import { converting } from "./convert.svelte";
+  import { scrollCues } from "./cues";
   import DeskTabs from "./DeskTabs.svelte";
   import { edit, EDIT_MOST } from "./edit.svelte";
   import { write } from "./editing";
@@ -137,7 +138,8 @@
 <form class="edit-form" {onsubmit} novalidate aria-label="加工">
   <DeskTabs />
   <!-- what is filled in: in a wide window it ends above what sends it, and scrolls within -->
-  <div class="fill" data-fill>
+  <div class="fill" data-fill use:scrollCues>
+    <div class="cue top" aria-hidden="true"></div>
     <div class="field">
       <label class="label hidden" for="edit-model">加工のモデル</label>
       <select
@@ -358,6 +360,7 @@
         onclick={() => (keeping = true)}>型として保存</button
       >
     </div>
+    <div class="cue bottom" aria-hidden="true"></div>
   </div>
 
   <!-- what sends it, below what is filled in and never over it -->
@@ -604,6 +607,13 @@
     display: flex
     flex-direction: column
     gap: var(--sp-3)
+
+  // the cues at the ends of what is filled in take no place among the fields
+  .fill > :global(.cue.top)
+    margin-bottom: calc(var(--sp-3) * -1)
+
+  .fill > :global(.cue.bottom)
+    margin-top: calc(var(--sp-3) * -1)
 
   // a wide window holds the form within it, below the header, however much is filled in (more
   // models asked of, more pictures in): what is filled in scrolls within itself and ends

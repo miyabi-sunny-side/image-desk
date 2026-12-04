@@ -109,6 +109,10 @@ const TESTS: &[Test] = &[
         fields_clear_of_the_send
     ),
     test!(
+        "the fields of the edit and of a template's dialog show a line and a shade at an end only while more of them lies past it",
+        cues_while_more
+    ),
+    test!(
         "the picture drawn again is seen whole with the button that asks, without scrolling, in a narrow, a tall and a low window",
         inpaint_in_the_windows
     ),
@@ -1335,6 +1339,100 @@ async fn fields_clear_of_the_send(page: Arc<Page>, server: Arc<Server>) {
         let at = page.settled(COVERED_JS, Value::Null).await;
         check_clear(&at, width, states.last().unwrap());
     }
+    page.forget(told).await;
+}
+
+/// Of the box that scrolls named by the selector: which of its ends the cues show at (`[top,
+/// bottom]`, each 1 when its cue is seen), and where they lie against its edges.
+const CUES_JS: &str = "
+const box = document.querySelector(arguments[0]);
+if (!box) return null;
+const seen = (cue) => Number(getComputedStyle(box.querySelector(':scope > .cue.' + cue), '::after').opacity);
+const edge = box.getBoundingClientRect();
+const top = box.querySelector(':scope > .cue.top').getBoundingClientRect();
+const bottom = box.querySelector(':scope > .cue.bottom').getBoundingClientRect();
+return { shown: [seen('top'), seen('bottom')],
+  off: [Math.round(top.top - edge.top), Math.round(edge.bottom - bottom.bottom)] };";
+
+/// Waits until the cues of the box named show at its ends as `shown` tells, and asserts that
+/// those shown lie at the box's own edges.
+async fn cues_shown(page: &Page, selector: &str, shown: [u8; 2], what: &str) {
+    let at = page
+        .until(
+            what,
+            &format!(
+                "const at = (() => {{ {CUES_JS} }})(); \
+                 return at && at.shown[0] === {} && at.shown[1] === {} ? at : null;",
+                shown[0], shown[1]
+            ),
+            json!([selector]),
+        )
+        .await;
+    // within the padding that keeps the ring of the keys whole
+    let off = numbers(&at["off"]);
+    assert!(
+        off.iter()
+            .zip(shown)
+            .all(|(one, cue)| cue == 0 || one.abs() <= 5.0),
+        "{what}: the cues shown are not at the edges of what scrolls: {at}"
+    );
+}
+
+async fn cues_while_more(page: Arc<Page>, server: Arc<Server>) {
+    let told = page.before_each_page(EDITING_JS).await;
+    page.look("light", 1280, 720).await;
+    page.open(&server.url("/edit")).await;
+    let fill = "form.edit-form [data-fill]";
+    page.until(
+        "the edit's form",
+        "return !!document.querySelector('form.edit-form details.also');",
+        Value::Null,
+    )
+    .await;
+    cues_shown(&page, fill, [0, 0], "all the fields seen: no cue").await;
+    page.js(
+        "const also = document.querySelector('form.edit-form details.also'); \
+         also.open = true; also.querySelector('input[type=checkbox]').click(); \
+         document.querySelector('[data-region=finals] [data-cell][data-state=done]').focus();",
+        Value::Null,
+    )
+    .await;
+    page.keys(&["a"]).await;
+    page.keys(&["a"]).await;
+    cues_shown(
+        &page,
+        fill,
+        [0, 1],
+        "more fields below: the cue at the bottom",
+    )
+    .await;
+    page.js(
+        "const fill = document.querySelector('form.edit-form [data-fill]'); \
+         fill.scrollTop = (fill.scrollHeight - fill.clientHeight) / 2;",
+        Value::Null,
+    )
+    .await;
+    cues_shown(&page, fill, [1, 1], "fields above and below: both cues").await;
+    page.js(
+        "document.querySelector('form.edit-form [data-fill]').scrollTop = 1e6;",
+        Value::Null,
+    )
+    .await;
+    cues_shown(
+        &page,
+        fill,
+        [1, 0],
+        "scrolled to the end: the cue at the top",
+    )
+    .await;
+
+    // a template's dialog, low and tall
+    let body = "[role=dialog] .modal-body";
+    page.open(&server.url("/templates")).await;
+    click(&page, "button", "新しい型").await;
+    cues_shown(&page, body, [0, 1], "a template's dialog in a low window").await;
+    page.look("light", 1280, 1000).await;
+    cues_shown(&page, body, [0, 0], "a template's dialog in a tall window").await;
     page.forget(told).await;
 }
 

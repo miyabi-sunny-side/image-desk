@@ -12,6 +12,9 @@ from pathlib import Path
 LOADER = importlib.machinery.SourceFileLoader("verify", str(Path(__file__).resolve().parent / "verify"))
 verify = importlib.util.module_from_spec(importlib.util.spec_from_loader("verify", LOADER))
 LOADER.exec_module(verify)
+TESTS_LOADER = importlib.machinery.SourceFileLoader("tests", str(Path(__file__).resolve().parent / "tests"))
+TESTS = importlib.util.module_from_spec(importlib.util.spec_from_loader("tests", TESTS_LOADER))
+TESTS_LOADER.exec_module(TESTS)
 
 CARGO_TOML = """[package]
 name = "image-desk"
@@ -113,10 +116,18 @@ class Command(unittest.TestCase):
         self.assertEqual(verify.command("integration", lambda name: False), verify.STAGES["integration"][0])
 
     def test_every_rust_stage_takes_the_whole_workspace(self):
-        for name in ("fmt", "compile", "clippy", "unit-rust", "integration"):
+        for name in ("fmt", "compile", "clippy", "unit-rust"):
             with self.subTest(name=name):
                 command = verify.STAGES[name][0]
                 self.assertTrue({"--workspace", "--all"} & set(command), command)
+        # the integration tests run the binaries the build of the tests made, with the doc
+        # tests: of the whole workspace, and of the selection of that build
+        self.assertEqual(verify.STAGES["integration"][0][-1], "bin/tests")
+        self.assertEqual(TESTS.BUILD[:-1], verify.STAGES["compile"][0])
+        self.assertIn("--workspace", TESTS.DOC)
+
+    def test_the_page_is_built_by_what_keeps_the_files_that_did_not_change(self):
+        self.assertEqual(verify.STAGES["build"][0][-1], "bin/page-build")
 
 
 class Digest(unittest.TestCase):
@@ -182,6 +193,8 @@ class Read(unittest.TestCase):
         "bin/verify": "",
         "bin/browser": "",
         "bin/test_browser.py": "",
+        "bin/tests": "",
+        "bin/page-build": "",
         "src/db.rs": "",
         "tests/start.rs": "",
         "tests/support/server.rs": "",
@@ -212,7 +225,8 @@ class Read(unittest.TestCase):
         }
 
     def test_each_file_is_read_by_the_stages_that_depend_on_it(self):
-        client = {"format", "check", "unit-client", "build", "integration"}
+        # the unit tests of the server too, as it holds the page
+        client = {"format", "check", "unit-client", "build", "unit-rust", "integration"}
         rust = {"fmt", "clippy", "unit-rust", "integration"}
         expected = {
             "README.md": set(),
@@ -223,6 +237,9 @@ class Read(unittest.TestCase):
             # the version of the browser the page tests (integration) drive
             "bin/browser": {"self", "chrome", "integration"},
             "bin/test_browser.py": {"self"},
+            # what runs the Rust tests, and what builds the page
+            "bin/tests": {"self", "integration"},
+            "bin/page-build": {"self", "build"},
             "client/src/lib/desk.svelte.ts": client,
             "client/src/App.test.ts": client,
             "client/tsconfig.json": client,

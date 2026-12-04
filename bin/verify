@@ -28,6 +28,10 @@ CLIENT = ["client"]
 RUST = ["src", "tests", "examples", "crates", "build.rs", "Cargo.toml", "Cargo.lock", "clippy.toml", "rust-toolchain.toml", "catalog.yaml", "tags.yaml"]
 # What fetches the browser the page tests (tests/page.rs) drive, and pins its version.
 BROWSER = ["bin/browser"]
+# What builds the page, leaving the files that did not change as they are.
+PAGE_BUILD = ["bin/page-build"]
+# What runs the Rust tests, the binaries beside each other.
+TESTS = ["bin/tests"]
 
 NPM = ["npm", "--prefix", "client"]
 CARGO_TEST = ["cargo", "test", "--locked", "--workspace"]
@@ -39,17 +43,21 @@ STAGES = {
     "check": (NPM + ["run", "check"], ["deps"], CLIENT, True),
     "unit-client": (NPM + ["test"], ["deps"], CLIENT, True),
     "design": (NPM + ["run", "lint:design"], ["deps"], LOCK + ["DESIGN.md"], True),
-    "build": (NPM + ["run", "build"], ["deps"], CLIENT, True),
+    # as `npm run build`, but the server is not built again for a page built the same
+    "build": (["python3", "-B", "bin/page-build"], ["deps"], CLIENT + PAGE_BUILD, True),
     "fmt": (["cargo", "fmt", "--all", "--check"], [], RUST, True),
     "self": (["python3", "-B", "-m", "unittest", "discover", "-s", "bin", "-p", "test_*.py"], [], ["bin"], True),
     "compile": (CARGO_TEST + ["--no-run"], ["build"], None, True),
     "clippy": (CLIPPY, ["compile"], RUST, True),
-    "unit-rust": (CARGO_TEST + ["--lib", "--bins"], ["compile"], RUST, True),
+    # the unit tests, of the server too, which holds the page
+    "unit-rust": (CARGO_TEST + ["--lib", "--bins"], ["compile"], CLIENT + RUST, True),
     # the browser of the page tests, fetched into the cache once
     "chrome": (["python3", "-B", "bin/browser"], [], BROWSER, False),
-    # every Rust test (`--test` would leave out a file it does not name, and the doc tests), on
-    # past a failing one; the page tests among them, one after another in one browser
-    "integration": (CARGO_TEST + ["--no-fail-fast"], ["compile", "chrome"], CLIENT + RUST + BROWSER, False),
+    # the other Rust tests, as `cargo test --workspace --no-fail-fast` runs them (`--test` would
+    # leave out a file it does not name): the integration tests and the doc tests, the test
+    # binaries a few at a time beside each other; the page tests among them, one after another
+    # in one browser
+    "integration": (["python3", "-B", "bin/tests"], ["compile", "chrome"], CLIENT + RUST + BROWSER + TESTS, False),
 }
 # What a stage that builds for the stages waiting for it does when none of them will run: the
 # tree passed them but for the versions of the crates of the workspace, and Cargo.lock has to

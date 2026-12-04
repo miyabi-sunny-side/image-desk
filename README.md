@@ -996,6 +996,14 @@ other run side by side, and a stage is not run again on files it passed on. The 
 stages are in `target/verify/`. Run it before every commit: GitHub Actions does not run these
 checks.
 
+Two scripts keep it quick. [`bin/page-build`](bin/page-build) builds the page as `npm run build`
+does, but leaves each file of `client/dist` whose bytes did not change as it is, so that the
+server, which holds the page, is not built again for a page built the same.
+[`bin/tests`](bin/tests) runs the integration tests and the doc tests as
+`cargo test --workspace --no-fail-fast` does (the unit tests run in a stage of their own), but
+the test binaries a few at a time beside each other, the page tests first, and tells each
+binary's output once it ends.
+
 The integration tests start the real executable. [`tests/page.rs`](tests/page.rs) measures the
 page in Chrome for Testing's headless shell, driven through its `chromedriver` over WebDriver,
 one test after another. [`bin/browser`](bin/browser) downloads both programs of a pinned version,
@@ -1025,7 +1033,7 @@ a GitHub Release.
 ```text
 .
 ├── .github/workflows/  # Release builds for Linux and Windows
-├── bin/                # bin/verify, and the download of the browser for the page tests
+├── bin/                # bin/verify, the page build and the test runner it uses, and the download of the browser for the page tests
 ├── client/             # The page: Svelte 5, Vite, jsdom tests and the npm lockfile
 ├── crates/catalog/     # The model catalog: the built-in one, its types, reading and checking
 ├── crates/config/      # The settings file of the server, read by it and written by the launcher

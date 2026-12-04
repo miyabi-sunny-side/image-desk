@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Runs the integration tests and the doc tests of the workspace, as `cargo test --workspace
+--no-fail-fast` does with the unit tests (which bin/verify runs in a stage of their own), but
+the test binaries a few at a time beside each other rather than one after another: the longest
+(the page tests, which drive one browser through their tests in turn) begin first. The binaries
+are those the build of the tests (`cargo test --no-run`, as the stage `compile` of bin/verify
+runs it) made, each run in the folder of its package as cargo runs it; the doc tests are run by
+cargo beside them. What each says is told whole once it ends, and the run fails when any did."""
+import concurrent.futures
+import json
+import os
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+# The same selection as the build of the tests: another would be built apart, with the
+# features of the dependencies unified otherwise.
+BUILD = ["cargo", "test", "--locked", "--workspace", "--no-run", "--message-format=json"]
+DOC = ["cargo", "test", "--locked", "--workspace", "--doc"]
+# The binaries that take longest, begun first.
+LONGEST = ["page"]
+# How many run at once: each runs its tests on threads of its own, and many start the server.
+JOBS = max(2, (os.cpu_count() or 4) // 4)
+
+
+@dataclass(frozen=True)
+class Binary:
+    kind: str
+    name: str
+    # the folder of its package, where cargo runs it
+    package: Path
+    executable: Path
+
+
+def binaries(messages):
+    """The test binaries among what `cargo test --no-run --message-format=json` told it made:
+    not the programs built to be run by the tests, nor the examples."""
+    found = []
+    for message in messages:
+        if message.get("reason") != "compiler-artifact" or not message.get("executable"):
+            continue
+        if not message["profile"]["test"]:
+            continue
+        found.append(
+            Binary(
+                message["target"]["kind"][0],
+                message["target"]["name"],
+                Path(message["manifest_path"]).parent,
+                Path(message["executable"]),
+            )
+        )
+    return found
+
+
+def integration(found):
+    """The integration tests of `found`: the unit tests of the libraries and the programs are
+    left to the stage of bin/verify that runs them."""
+    return [binary for binary in found if binary.kind == "test"]
+
+
+def ordered(found):
+    """`found`, the longest first, the others in their order."""
+    return sorted(found, key=lambda binary: binary.name not in LONGEST)
+
+
+def heading(binary, root=ROOT):
+    """What is told before the output of `binary`, as cargo tells it."""
+    what = "tests" if binary.kind == "test" else "unittests"
+    where = "" if binary.package == root else f" ({binary.package.relative_to(root)})"
+    return f"Running {what} {binary.name}{where}"
+
+
+def summary(results):
+    """The last line: how many ran, and those that failed. `results`: (name, exit code,
+    seconds) of each."""
+    failed = [name for name, code, _ in results if code != 0]
+    if failed:
+        return f"tests FAILED: {len(results)} run, failed: {', '.join(failed)}"
+    return f"tests ok: {len(results)} run"
+
+
+def run(name, command, folder):
+    """Runs `command` in `folder`: its name, exit code, seconds and what it said."""
+    began = time.monotonic()
+    ran = subprocess.run(command, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+    return name, ran.returncode, time.monotonic() - began, ran.stdout.decode(errors="replace")
+
+
+def main():
+    built = subprocess.run(BUILD, cwd=ROOT, stdout=subprocess.PIPE, check=False)
+    if built.returncode != 0:
+        return built.returncode
+    messages = [json.loads(line) for line in built.stdout.decode().splitlines() if line.startswith("{")]
+    found = ordered(integration(binaries(messages)))
+    longest = [binary for binary in found if binary.name in LONGEST]
+    jobs = [(binary.name, heading(binary), [str(binary.executable)], binary.package) for binary in longest]
+    # the doc tests take a while to be built, and begin next
+    jobs.append(("doc", "Doc-tests", DOC, ROOT))
+    jobs += [
+        (binary.name, heading(binary), [str(binary.executable)], binary.package)
+        for binary in found
+        if binary.name not in LONGEST
+    ]
+    told = {name: title for name, title, _, _ in jobs}
+    results, failures = [], []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as pool:
+        running = [pool.submit(run, name, command, folder) for name, _, command, folder in jobs]
+        for future in concurrent.futures.as_completed(running):
+            name, code, seconds, said = future.result()
+            results.append((name, code, seconds))
+            print(f"     {told[name]} ({seconds:.1f}s{'' if code == 0 else f', exit {code}'})")
+            print(said, flush=True)
+            if code != 0:
+                failures.append((name, said))
+    # what failed again at the end, where the end of the log is read
+    for name, said in failures:
+        print(f"---- {told[name]} failed ----\n{said}")
+    print(summary(results))
+    return 0 if all(code == 0 for _, code, _ in results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

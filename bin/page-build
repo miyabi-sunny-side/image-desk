@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Builds the page into client/dist as `npm run build` does, but leaves each file whose bytes
+did not change as it is: the server holds the page (build.rs watches client/dist), and a page
+built again the same would build the server and every test of it again for nothing."""
+import hashlib
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PAGE = ROOT / "client" / "dist"
+# where the page is built before it is brought into client/dist
+BUILT = ROOT / "target" / "page-build"
+
+
+def changes(built, there):
+    """The files to write and those to remove, so that what is `there` comes to be what was
+    `built`: each a mapping of a path to the hash of its bytes."""
+    written = sorted(path for path, digest in built.items() if there.get(path) != digest)
+    removed = sorted(path for path in there if path not in built)
+    return written, removed
+
+
+def files(root):
+    """Each file under `root` by its path from it, with the hash of its bytes."""
+    if not root.is_dir():
+        return {}
+    return {
+        str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+
+def sync(built, there):
+    """Makes `there` hold what `built` holds, touching only the files that differ, and lets the
+    folders emptied go."""
+    written, removed = changes(files(built), files(there))
+    for path in written:
+        (there / path).parent.mkdir(parents=True, exist_ok=True)
+        (there / path).write_bytes((built / path).read_bytes())
+    for path in removed:
+        (there / path).unlink()
+    for folder in sorted((path for path in there.rglob("*") if path.is_dir()), reverse=True):
+        if not any(folder.iterdir()):
+            folder.rmdir()
+
+
+def main():
+    build = ["npm", "--prefix", "client", "run", "build", "--", "--outDir", str(BUILT), "--emptyOutDir"]
+    code = subprocess.run(build, cwd=ROOT, check=False).returncode
+    if code == 0:
+        sync(BUILT, PAGE)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

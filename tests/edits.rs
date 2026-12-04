@@ -535,6 +535,43 @@ fn mask(width: u32, height: u32, paints: impl Fn(u32, u32) -> bool) -> Vec<u8> {
     out
 }
 
+/// A PNG of 68 bytes that tells it is `width` by `height` (RGBA) and holds no picture.
+fn claiming(width: u32, height: u32) -> Vec<u8> {
+    let crc = |bytes: &[u8]| {
+        let mut crc = u32::MAX;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    };
+    let chunk = |kind: &[u8], data: &[u8]| {
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        let mut out = u32::try_from(data.len())
+            .expect("a short chunk")
+            .to_be_bytes()
+            .to_vec();
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&crc(&body).to_be_bytes());
+        out
+    };
+    let mut header = width.to_be_bytes().to_vec();
+    header.extend_from_slice(&height.to_be_bytes());
+    header.extend_from_slice(&[8, 6, 0, 0, 0]);
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    out.extend(chunk(b"IHDR", &header));
+    out.extend(chunk(b"IDAT", &[]));
+    out.extend(chunk(b"IEND", &[]));
+    out
+}
+
 /// `bytes` as a data URL of a PNG.
 fn data_url(bytes: &[u8]) -> String {
     const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -656,6 +693,19 @@ async fn a_picture_is_drawn_again_where_its_mask_paints_and_is_as_it_was_elsewhe
     );
     let (status, _) = refused(json!(987_654), painted, "xl-one").await;
     assert_eq!(status, 404);
+    // a mask that tells it is a million pixels a side is refused before it is read
+    let (status, told) = refused(
+        brought["id"].clone(),
+        claiming(1_000_000, 1_000_000),
+        "xl-one",
+    )
+    .await;
+    assert!(
+        status == 400 && told["error"].as_str().unwrap().contains("1000000x1000000"),
+        "{told}"
+    );
+    let (status, _) = rig.get("/api/finals").await;
+    assert_eq!(status, 200, "the desk goes on");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

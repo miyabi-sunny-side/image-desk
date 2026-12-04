@@ -233,8 +233,8 @@ async fn add_inpaint(
         ));
     }
     let size = desk.jobs.size(asked.picture)?;
-    let mask =
-        crate::picture::data_url(&asked.mask).map_err(|error| bad(format!("mask: {error}")))?;
+    let mask = crate::picture::data_url(&asked.mask, MASK_MOST)
+        .map_err(|error| bad(format!("mask: {error}")))?;
     crate::picture::mask_checked(&mask, size).map_err(bad)?;
     let (recipe, seeds) =
         orders::inpaint(&desk.catalog, asked, random(), &writer(&desk), size).map_err(bad)?;
@@ -249,6 +249,9 @@ async fn edit_view(State(desk): State<Desk>, Id(id): Id) -> Result<Json<EditView
 
 /// The largest picture the user may bring, in bytes.
 const IMPORT_MOST: usize = 64 << 20;
+/// The longest mask of an inpaint, in characters of its data URL: a mask of the largest
+/// picture painted in strokes is a small part of it.
+const MASK_MOST: usize = 16 << 20;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -309,7 +309,7 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `DELETE /api/finals/{id}` | Deletes the finished picture and its PNG. Answers 409, naming them, while an edit still to be made takes it or characters hold it. |
 | `POST /api/edits` | Has a model that [edits pictures](#edits) make finished pictures: `{"model", "inputs"?, "prompt", "width"?, "height"?, "count", "seed"?}`, `inputs` being ids of the shelf in the order the prompt counts them. Answers 201 with the edit (`id`, `created`, `recipe`, `finals`), 404 when an input is not on the shelf, 409 when one is not drawn yet. |
 | `GET /api/edits/{id}` | One edit with its finished pictures. |
-| `POST /api/inpaints` | Has a model of SDXL draw a finished picture again where a mask paints ([Inpaints](#inpaints)): `{"picture", "mask", "model", "positive", "negative"?, "strength"?, "count", "seed"?}`, `mask` being a PNG of the size of the picture, white where it is drawn again, as a data URL (`data:image/png;base64,...`) or base64. Answers 201 with an edit (its `recipe` has the `strength` and the picture as its one input), 400 when the mask or the model will not do, 404 when the picture is not on the shelf, and 409 while ComfyUI lacks the nodes it is drawn with. |
+| `POST /api/inpaints` | Has a model of SDXL draw a finished picture again where a mask paints ([Inpaints](#inpaints)): `{"picture", "mask", "model", "positive", "negative"?, "strength"?, "count", "seed"?}`, `mask` being a PNG of the size of the picture, white where it is drawn again, as a data URL (`data:image/png;base64,...`) or base64, of 16 MiB at most. Its size is read before its pixels. Answers 201 with an edit (its `recipe` has the `strength` and the picture as its one input), 400 when the mask or the model will not do, 404 when the picture is not on the shelf, and 409 while ComfyUI lacks the nodes it is drawn with. |
 | `POST /api/imports?name=` | Keeps the picture of the body (PNG, JPEG or WebP, sent as `Content-Type: image/…`) on the shelf. Answers 201 with it, 415 when it is not told to be a picture, or 400 when it is of another kind, broken or too large. |
 | `GET /api/characters` | The [characters](#characters), the last changed first, each as `GET /api/characters/{id}` tells it. |
 | `POST /api/characters` | Keeps a character: `{"name", "reading"?, "memo"?, "tags"?, "description"?, "voice_id"?, "pictures"?: [{"id", "role"?}]}`. Answers 201, 409 when another character has the name or a picture is not drawn, 404 when a picture is not on the shelf. |
@@ -527,7 +527,9 @@ pictures are chosen from among the finished ones.
 
 The shelf holds every finished picture by one id: those of the gachas, those of the edits, and
 those the user brought (`POST /api/imports`, PNG, JPEG or WebP, up to 8192 pixels a side and 40
-megapixels, kept as PNG; a JPEG is turned upright as its EXIF orientation tells). Any of them can be a picture of an edit, so a picture drawn by one
+megapixels, kept as PNG; a JPEG is turned upright as its EXIF orientation tells, and a PNG is
+written anew with its pixels, their kind and depth, its palette and transparency and what it
+tells of its colours, nothing else of it). Any of them can be a picture of an edit, so a picture drawn by one
 model can be changed by another, and the result by a third. A picture an edit still to be made
 takes cannot be deleted; once the edit is made, it can, and the edit still names it.
 

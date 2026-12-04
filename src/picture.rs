@@ -201,7 +201,8 @@ fn imported_within(bytes: &[u8], most_side: u32, most_pixels: u64) -> Result<Imp
     };
     let png = if bytes.starts_with(PNG_SIGNATURE) {
         within(png_size(bytes).ok_or("the PNG is broken: it tells no size")?)?;
-        bytes.to_vec()
+        // what rides on it (texts, chunks unknown, bytes after its end) is not kept
+        rewritten(bytes)?
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
         let told = |error: zune_jpeg::errors::DecodeErrors| format!("the JPEG is broken: {error}");
         let options = zune_jpeg::zune_core::options::DecoderOptions::default()
@@ -243,6 +244,50 @@ fn imported_within(bytes: &[u8], most_side: u32, most_pixels: u64) -> Result<Imp
     let small = small(&png)?;
     let size = png_size(&png).ok_or("the PNG is broken: it tells no size")?;
     Ok(Imported { png, small, size })
+}
+
+/// The PNG `png` (of a size already checked) written anew with its pixels as they are: of the
+/// same kind, depth, palette and transparency, and with what it tells of its colours (gamma,
+/// chromaticities, sRGB); nothing else of it is kept.
+fn rewritten(png: &[u8]) -> Result<Vec<u8>, String> {
+    let broken = |error: &dyn std::fmt::Display| format!("the PNG is broken: {error}");
+    let mut decoder = ::png::Decoder::new(Cursor::new(png));
+    decoder.set_transformations(::png::Transformations::IDENTITY);
+    let mut reader = decoder.read_info().map_err(|error| broken(&error))?;
+    let length = reader
+        .output_buffer_size()
+        .ok_or_else(|| broken(&"it is too large"))?;
+    let mut data = vec![0; length];
+    let frame = reader
+        .next_frame(&mut data)
+        .map_err(|error| broken(&error))?;
+    data.truncate(frame.buffer_size());
+    let info = reader.info();
+    let told =
+        |error: ::png::EncodingError| format!("the picture could not be made a PNG: {error}");
+    let mut out = Vec::new();
+    let mut encoder = ::png::Encoder::new(&mut out, info.width, info.height);
+    encoder.set_color(info.color_type);
+    encoder.set_depth(info.bit_depth);
+    if let Some(palette) = &info.palette {
+        encoder.set_palette(palette.to_vec());
+    }
+    if let Some(trns) = &info.trns {
+        encoder.set_trns(trns.to_vec());
+    }
+    if let Some(gamma) = info.source_gamma {
+        encoder.set_source_gamma(gamma);
+    }
+    if let Some(chromaticities) = info.source_chromaticities {
+        encoder.set_source_chromaticities(chromaticities);
+    }
+    if let Some(intent) = info.srgb {
+        encoder.set_source_srgb(intent);
+    }
+    let mut writer = encoder.write_header().map_err(told)?;
+    writer.write_image_data(&data).map_err(told)?;
+    writer.finish().map_err(told)?;
+    Ok(out)
 }
 
 /// The orientation EXIF `exif` (from its TIFF header on) tells of its picture: 1 upright, 2 to
@@ -318,12 +363,29 @@ const FAINT: u8 = 26;
 /// alpha.
 type Rgba = (Vec<u8>, (u32, u32), bool);
 
-/// The pixels of the PNG `png`: see [`Rgba`].
-fn rgba(png: &[u8]) -> Result<Rgba, String> {
+/// The pixels of the PNG `png`, which is to be of `size` when one is given: see [`Rgba`]. Its
+/// size is read from its header before its pixels, which are not read when it is another, or
+/// more than [`MOST_PIXELS`].
+fn rgba(png: &[u8], size: Option<(u32, u32)>) -> Result<Rgba, String> {
     let told = |error: &dyn std::fmt::Display| format!("no PNG it can read: {error}");
     let mut decoder = ::png::Decoder::new(Cursor::new(png));
     decoder.set_transformations(::png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|error| told(&error))?;
+    let header = (reader.info().width, reader.info().height);
+    if let Some(size) = size
+        && header != size
+    {
+        return Err(format!(
+            "it is {}x{}, and the picture {}x{}",
+            header.0, header.1, size.0, size.1
+        ));
+    }
+    if u64::from(header.0) * u64::from(header.1) > MOST_PIXELS {
+        return Err(format!(
+            "it is {}x{}: {MOST_PIXELS} pixels at most",
+            header.0, header.1
+        ));
+    }
     let length = reader
         .output_buffer_size()
         .ok_or_else(|| told(&"it is too large"))?;
@@ -366,13 +428,7 @@ fn paints(pixel: &[u8]) -> bool {
 ///
 /// Tells why the mask is refused.
 pub fn mask_checked(png: &[u8], size: (u32, u32)) -> Result<(), String> {
-    let (pixels, given, _) = rgba(png).map_err(|error| format!("mask: {error}"))?;
-    if given != size {
-        return Err(format!(
-            "mask: it is {}x{}, and the picture {}x{}",
-            given.0, given.1, size.0, size.1
-        ));
-    }
+    let (pixels, _, _) = rgba(png, Some(size)).map_err(|error| format!("mask: {error}"))?;
     let painted = pixels.chunks_exact(4).filter(|pixel| paints(pixel)).count();
     if painted == 0 {
         return Err("mask: it paints nothing".into());
@@ -392,16 +448,10 @@ pub fn mask_checked(png: &[u8], size: (u32, u32)) -> Result<(), String> {
 /// When a picture cannot be read, or the three are not of one size.
 pub fn kept_outside(original: &[u8], redrawn: &[u8], mask: &[u8]) -> Result<Vec<u8>, String> {
     let (original, size, alpha) =
-        rgba(original).map_err(|error| format!("the original: {error}"))?;
-    let (redrawn, drawn_size, _) =
-        rgba(redrawn).map_err(|error| format!("the picture drawn: {error}"))?;
-    let (mask, mask_size, _) = rgba(mask).map_err(|error| format!("the mask: {error}"))?;
-    if drawn_size != size || mask_size != size {
-        return Err(format!(
-            "the picture drawn is {}x{} and the mask {}x{}, not {}x{}",
-            drawn_size.0, drawn_size.1, mask_size.0, mask_size.1, size.0, size.1
-        ));
-    }
+        rgba(original, None).map_err(|error| format!("the original: {error}"))?;
+    let (redrawn, _, _) =
+        rgba(redrawn, Some(size)).map_err(|error| format!("the picture drawn: {error}"))?;
+    let (mask, _, _) = rgba(mask, Some(size)).map_err(|error| format!("the mask: {error}"))?;
     let channels = if alpha { 4 } else { 3 };
     let mut out = Vec::with_capacity(original.len() / 4 * channels);
     for ((kept, drawn), painted) in original
@@ -429,8 +479,11 @@ pub fn kept_outside(original: &[u8], redrawn: &[u8], mask: &[u8]) -> Result<Vec<
 ///
 /// # Errors
 ///
-/// When it is not in base64.
-pub fn data_url(text: &str) -> Result<Vec<u8>, String> {
+/// When it is longer than `most` characters, or not in base64.
+pub fn data_url(text: &str, most: usize) -> Result<Vec<u8>, String> {
+    if text.len() > most {
+        return Err(format!("it is longer than {most} characters"));
+    }
     let text = text.trim();
     let text = match text.strip_prefix("data:") {
         Some(url) => url
@@ -929,17 +982,197 @@ mod tests {
     #[test]
     fn a_picture_comes_as_a_data_url_or_as_base64() {
         assert_eq!(
-            data_url("data:image/png;base64,iVBORw0KGgo="),
+            data_url("data:image/png;base64,iVBORw0KGgo=", usize::MAX),
             Ok(b"\x89PNG\r\n\x1a\n".to_vec())
         );
-        assert_eq!(data_url("aGVsbG8gd29ybGQ="), Ok(b"hello world".to_vec()));
-        assert_eq!(data_url("aGk"), Ok(b"hi".to_vec()), "without its padding");
         assert_eq!(
-            data_url(" aG\nVs bG8= "),
+            data_url("aGVsbG8gd29ybGQ=", usize::MAX),
+            Ok(b"hello world".to_vec())
+        );
+        assert_eq!(
+            data_url("aGk", usize::MAX),
+            Ok(b"hi".to_vec()),
+            "without its padding"
+        );
+        assert_eq!(
+            data_url(" aG\nVs bG8= ", usize::MAX),
             Ok(b"hello".to_vec()),
             "with spaces"
         );
-        assert!(data_url("not*base64").is_err());
-        assert!(data_url("data:image/png,raw").is_err(), "not in base64");
+        assert!(data_url("not*base64", usize::MAX).is_err());
+        assert!(
+            data_url("data:image/png,raw", usize::MAX).is_err(),
+            "not in base64"
+        );
+    }
+
+    /// The CRC of a PNG chunk of `bytes` (its kind and data).
+    fn crc(bytes: &[u8]) -> u32 {
+        let mut crc = u32::MAX;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    /// A PNG chunk of `kind` holding `data`.
+    fn chunk(kind: [u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = u32::try_from(data.len()).unwrap().to_be_bytes().to_vec();
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&crc(&body).to_be_bytes());
+        out
+    }
+
+    /// A PNG of 68 bytes that tells it is `width` by `height` (RGBA) and holds no picture.
+    fn claiming(width: u32, height: u32) -> Vec<u8> {
+        let mut header = width.to_be_bytes().to_vec();
+        header.extend_from_slice(&height.to_be_bytes());
+        header.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let mut out = PNG_SIGNATURE.to_vec();
+        out.extend(chunk(*b"IHDR", &header));
+        out.extend(chunk(*b"IDAT", &[]));
+        out.extend(chunk(*b"IEND", &[]));
+        out
+    }
+
+    #[test]
+    fn a_mask_or_a_picture_drawn_that_tells_another_size_is_refused_before_it_is_read() {
+        for (width, height) in [(5000, 5000), (1_000_000, 1_000_000)] {
+            let told = mask_checked(&claiming(width, height), (64, 64)).unwrap_err();
+            assert!(
+                told.contains(&format!("{width}x{height}")) && told.contains("64x64"),
+                "{told}"
+            );
+            let original = png(8, 8, 3);
+            let half = mask(8, 8, |x, _| x < 4);
+            let told = kept_outside(&original, &claiming(width, height), &half).unwrap_err();
+            assert!(told.contains(&format!("{width}x{height}")), "{told}");
+            let told = kept_outside(&original, &original, &claiming(width, height)).unwrap_err();
+            assert!(told.contains(&format!("{width}x{height}")), "{told}");
+        }
+    }
+
+    #[test]
+    fn a_data_url_longer_than_its_bound_is_refused_unread() {
+        let text = "aGVsbG8gd29ybGQ=";
+        assert_eq!(data_url(text, text.len()), Ok(b"hello world".to_vec()));
+        let told = data_url(text, text.len() - 1).unwrap_err();
+        assert!(told.contains("15"), "the bound: {told}");
+    }
+
+    /// The pixels of a PNG as they are kept, with how: its kind, depth, palette and alpha.
+    type Kept = (
+        Vec<u8>,
+        ::png::ColorType,
+        ::png::BitDepth,
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
+    );
+
+    /// The pixels of `png` as they are kept: see [`Kept`].
+    fn kept(png: &[u8]) -> Kept {
+        let mut decoder = ::png::Decoder::new(Cursor::new(png));
+        decoder.set_transformations(::png::Transformations::IDENTITY);
+        let mut reader = decoder.read_info().unwrap();
+        let mut data = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut data).unwrap();
+        data.truncate(frame.buffer_size());
+        let info = reader.info();
+        (
+            data,
+            info.color_type,
+            info.bit_depth,
+            info.palette.as_ref().map(|palette| palette.to_vec()),
+            info.trns.as_ref().map(|trns| trns.to_vec()),
+        )
+    }
+
+    /// A PNG of 4 by 2 pixels of `color` and `depth`, of `data`, with `palette` and `trns`.
+    fn made(
+        color: ::png::ColorType,
+        depth: ::png::BitDepth,
+        data: &[u8],
+        palette: Option<&[u8]>,
+        trns: Option<&[u8]>,
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = ::png::Encoder::new(&mut out, 4, 2);
+        encoder.set_color(color);
+        encoder.set_depth(depth);
+        if let Some(palette) = palette {
+            encoder.set_palette(palette.to_vec());
+        }
+        if let Some(trns) = trns {
+            encoder.set_trns(trns.to_vec());
+        }
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(data).unwrap();
+        writer.finish().unwrap();
+        out
+    }
+
+    #[test]
+    fn a_png_brought_is_written_anew_without_what_rides_on_it() {
+        let plain = png(8, 4, 4);
+        // a text chunk before its end, and more after it
+        let end = plain.len() - 12;
+        let mut riding = plain[..end].to_vec();
+        riding.extend(chunk(
+            *b"tEXt",
+            b"Comment\0a payload that rides on the picture",
+        ));
+        riding.extend_from_slice(&plain[end..]);
+        riding.extend_from_slice(b"more of the payload after the end");
+        let brought = imported(&riding).unwrap();
+        let text = String::from_utf8_lossy(&brought.png);
+        assert!(!text.contains("payload"), "it rides no more");
+        assert_eq!(kept(&brought.png), kept(&plain));
+    }
+
+    #[test]
+    fn a_png_brought_keeps_its_kind_of_pixels_its_depth_its_palette_and_its_alpha() {
+        use ::png::{BitDepth, ColorType};
+        for given in [
+            made(
+                ColorType::Grayscale,
+                BitDepth::One,
+                &[0b1010_0000, 0b0101_0000],
+                None,
+                None,
+            ),
+            made(
+                ColorType::Indexed,
+                BitDepth::Two,
+                &[0b0001_1011, 0b1110_0100],
+                Some(&[0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]),
+                Some(&[255, 128, 0]),
+            ),
+            made(
+                ColorType::Rgba,
+                BitDepth::Sixteen,
+                &(0..64).map(|n| n * 3).collect::<Vec<u8>>(),
+                None,
+                None,
+            ),
+            made(
+                ColorType::GrayscaleAlpha,
+                BitDepth::Eight,
+                &(0..16).map(|n| n * 16).collect::<Vec<u8>>(),
+                None,
+                None,
+            ),
+        ] {
+            let brought = imported(&given).unwrap();
+            assert_eq!(kept(&brought.png), kept(&given));
+        }
     }
 }

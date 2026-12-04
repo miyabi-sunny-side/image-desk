@@ -258,14 +258,14 @@ describe("the settings", () => {
     ).toBeTruthy();
     await fireEvent.input(reading, { target: { value: "" } });
     await fireEvent.change(within(again).getByLabelText("分類"), {
-      target: { value: "expression:face" },
+      target: { value: "pose:expression" },
     });
     await fireEvent.click(within(again).getByRole("button", { name: "保存" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(sent("/api/tags/overrides", desk).at(-1)?.body).toEqual({
       name: "red_hair",
       ja: "あかい髪",
-      slot: "expression:face",
+      slot: "pose:expression",
     });
 
     // let go of, after asking

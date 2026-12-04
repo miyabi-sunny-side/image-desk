@@ -461,3 +461,45 @@ export async function previewPrompts(
     signal,
   })) as Preview;
 }
+
+/** A tag of a list, with what a prompt is written with for it. */
+export interface ListedTag extends Tag {
+  insert: string;
+}
+
+/** The tags of a slot or a category (`of`), those `typed` narrows them to, the most used first,
+ * from `offset` on, and how many there are in all. */
+export async function listTags(
+  of: { slot: string } | { category: string },
+  typed: string,
+  offset: number,
+  signal?: AbortSignal,
+): Promise<{ tags: ListedTag[]; total: number }> {
+  const query = new URLSearchParams({
+    ...of,
+    offset: String(offset),
+    limit: String(LISTED),
+  });
+  if (typed.trim() !== "") {
+    query.set("q", typed);
+  }
+  return requestJson(`/api/tags?${query}`, signal);
+}
+
+/** How many tags a list reads at a time. */
+export const LISTED = 50;
+
+/** The tags of the whole dictionary `typed` finds, the best first. */
+export async function findTags(
+  typed: string,
+  signal?: AbortSignal,
+): Promise<TagCompletion[]> {
+  const query = new URLSearchParams({ q: typed, limit: String(LISTED) });
+  const answer = await requestJson<{ suggestions: Completion[] }>(
+    `/api/tags/suggest?${query}`,
+    signal,
+  );
+  return answer.suggestions.filter(
+    (one): one is TagCompletion => one.kind === "tag",
+  );
+}

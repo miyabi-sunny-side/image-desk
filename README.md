@@ -80,6 +80,13 @@ browser's undo takes either back. Moving the caret, pasting and undoing open no 
 Below the prompts, a box of a fixed height shows the text the chosen model is sent, the items
 read as tags underlined, and tells when the model reads no weights; its button shows the whole.
 
+For the words you do not remember, the book button beside a prompt's label (or
+<kbd>Ctrl</kbd>+<kbd>/</kbd>, or <kbd>t</kbd> from the gachas) opens the tags by their categories
+and slots, beside the form: over the pictures in a wide window, at the bottom of a narrow one.
+A word chosen goes into the prompt used last at its caret, a word already there is checked, and
+choosing it again takes it out. The words can be narrowed within the slot or looked for in the
+whole dictionary, each opens its override, and a word of your own can be made there.
+
 The settings (設定, from the menu, at `/settings`) fetch, update or remove the
 [tag dictionary](#tag-dictionary) and show its progress, which the header also tells while a
 fetch runs, wherever the page is. Below, you find a tag as you type and keep your own Japanese
@@ -98,6 +105,9 @@ to the dictionary. The page works the same without a dictionary.
 | <kbd>Tab</kbd> / <kbd>Enter</kbd> | Put in the candidate chosen; Tab takes the first while none is, Enter is a line break |
 | <kbd>Esc</kbd> | Close the candidates |
 | <kbd>Ctrl</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> (<kbd>⌥</kbd><kbd>⌘</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> on macOS) | With no candidates open, raise or lower the weight of the item at the caret by 0.1 |
+| <kbd>Ctrl</kbd>+<kbd>/</kbd>, or <kbd>t</kbd> from the gachas | Open or close the tags by their categories |
+| <kbd>j</kbd> <kbd>k</kbd> (<kbd>↓</kbd> <kbd>↑</kbd>), <kbd>l</kbd> <kbd>h</kbd> (<kbd>→</kbd> <kbd>←</kbd>) | In them: move among the slots or the words, into the words and back |
+| <kbd>Enter</kbd> or <kbd>Space</kbd>, <kbd>e</kbd>, <kbd>/</kbd>, <kbd>Esc</kbd> | In them: put a word in or take it out, open its override, go to the filter, close them |
 | <kbd>Esc</kbd> | Close, or leave the form for the candidates |
 | <kbd>?</kbd> | List the keys |
 
@@ -204,7 +214,7 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `PUT /api/civitai/key` | Keeps the key of Civitai: `{"key"}`. Answers 204. |
 | `DELETE /api/civitai/key` | Lets the key of Civitai go. |
 | `GET /api/tags/categories` | The categories of the tags and their slots, with how many tags each holds. |
-| `GET /api/tags?slot=&offset=&limit=` | The tags of a slot (or of a category, with `category=` instead), the most used first (default 50, at most 500), and how many there are (`total`). |
+| `GET /api/tags?slot=&q=&offset=&limit=` | The tags of a slot (or of a category, with `category=` instead), those whose name, Japanese name or reading holds what `q` reads as (romaji as kana too), the most used first (default 50, at most 500), each with what to write in a prompt (`insert`), and how many there are (`total`). |
 | `GET /api/tags/entry?name=` | One tag, with its aliases, its other Japanese names (`ja_more`), what the dictionary says of it (`dictionary`) and the user's override (`override`). |
 | `GET /api/tags/overrides` | The tags the user has overrides of, the last changed first. |
 | `PUT /api/tags/overrides` | Keeps the user's own Japanese name, reading and slot of a tag: `{"name", "ja"?, "reading"?, "slot"?}`. |

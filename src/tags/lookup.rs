@@ -400,11 +400,17 @@ pub fn search(conn: &Connection, typed: &str, limit: usize) -> Result<Vec<Found>
     Ok(tags
         .into_iter()
         .map(|(_, rank, tag)| Found {
-            insert: crate::prompt::quote(&tag.name.replace('_', " ")),
+            insert: written(&tag.name),
             tag,
             matched: matched(rank % 8),
         })
         .collect())
+}
+
+/// What a prompt is written with for the tag `name`: its words, with the escapes they need.
+#[must_use]
+pub fn written(name: &str) -> String {
+    crate::prompt::quote(&name.replace('_', " "))
 }
 
 /// What a post of a tag found whole, from its beginning or a word, or from inside counts for.
@@ -573,20 +579,40 @@ pub fn categories(conn: &Connection, order: &[String]) -> Result<Vec<Category>> 
 }
 
 /// The tags of `of`, the most used first, from the `offset`th on, at most `limit`, and how many
-/// it holds in all.
+/// it holds in all. What is `typed` narrows them to those whose name, Japanese name or reading
+/// holds a form it reads as (romaji as kana too), as a search folds it.
 ///
 /// # Errors
 ///
 /// When the database fails.
-pub fn list(conn: &Connection, of: &Of, offset: u32, limit: u32) -> Result<(Vec<Tag>, i64)> {
-    let (condition, values) = match of {
-        Of::Slot(slot) => ("slot = ?1", vec![slot.clone()]),
+pub fn list(
+    conn: &Connection,
+    of: &Of,
+    typed: &str,
+    offset: u32,
+    limit: u32,
+) -> Result<(Vec<Tag>, i64)> {
+    let (mut condition, mut values) = match of {
+        Of::Slot(slot) => ("slot = ?".to_owned(), vec![slot.clone()]),
         // the slots after `category:` and before `category;`
         Of::Category(category) => (
-            "slot >= ?1 AND slot < ?2",
+            "slot >= ? AND slot < ?".to_owned(),
             vec![format!("{category}:"), format!("{category};")],
         ),
     };
+    let folded = fold(typed);
+    if !folded.is_empty() {
+        let held: Vec<String> = forms(&folded)
+            .into_iter()
+            .map(|(form, _)| {
+                values.extend([form.clone(), form.clone(), form]);
+                "instr(name, ?) > 0 OR instr(coalesce(ja, ''), ?) > 0 \
+                 OR instr(coalesce(reading, ''), ?) > 0"
+                    .to_owned()
+            })
+            .collect();
+        condition = format!("{condition} AND ({})", held.join(" OR "));
+    }
     let mut listed = conn.prepare(&format!(
         "SELECT {TAG} FROM entries WHERE {condition} ORDER BY posts DESC, name \
          LIMIT {limit} OFFSET {offset}"
@@ -1114,18 +1140,46 @@ mod tests {
     #[test]
     fn a_list_holds_the_tags_of_a_slot_or_a_category_the_most_used_first_a_page_at_a_time() {
         let (_dir, conn) = desk(false);
-        let (tags, total) = list(&conn, &Of::Slot("appearance:hair".into()), 0, 10).unwrap();
+        let (tags, total) = list(&conn, &Of::Slot("appearance:hair".into()), "", 0, 10).unwrap();
         let names: Vec<&str> = tags.iter().map(|tag| tag.name.as_str()).collect();
         assert_eq!((names, total), (vec!["long_hair", "red_hair"], 2));
         assert_eq!(tags[0].category, "appearance");
-        let (tags, total) = list(&conn, &Of::Category("appearance".into()), 1, 2).unwrap();
+        let (tags, total) = list(&conn, &Of::Category("appearance".into()), "", 1, 2).unwrap();
         let names: Vec<&str> = tags.iter().map(|tag| tag.name.as_str()).collect();
         assert_eq!((names, total), (vec!["red_hair", "red_eyes"], 4));
-        let (tags, total) = list(&conn, &Of::Slot("pose:posture".into()), 0, 10).unwrap();
+        let (tags, total) = list(&conn, &Of::Slot("pose:posture".into()), "", 0, 10).unwrap();
         assert_eq!((tags.len(), total), (0, 0), "the hidden tag is not listed");
         let (_dir, conn) = desk(true);
-        let (_, total) = list(&conn, &Of::Category("pose".into()), 0, 10).unwrap();
+        let (_, total) = list(&conn, &Of::Category("pose".into()), "", 0, 10).unwrap();
         assert_eq!(total, 1);
+    }
+
+    #[test]
+    fn a_list_is_narrowed_by_what_is_typed_in_romaji_kana_english_or_japanese() {
+        let (_dir, conn) = desk(false);
+        let names = |typed: &str| -> Vec<String> {
+            list(&conn, &Of::Category("appearance".into()), typed, 0, 10)
+                .unwrap()
+                .0
+                .into_iter()
+                .map(|tag| tag.name)
+                .collect()
+        };
+        assert_eq!(
+            names("akame"),
+            ["red_eyes"],
+            "romaji as the kana it reads as"
+        );
+        assert_eq!(names("あかめ"), ["red_eyes"]);
+        assert_eq!(
+            names("Long H"),
+            ["long_hair"],
+            "folded as a search folds it"
+        );
+        assert_eq!(names("赤髪"), ["red_hair"]);
+        assert_eq!(names("  "), names(""), "nothing typed narrows nothing");
+        let (_, total) = list(&conn, &Of::Slot("appearance:hair".into()), "eyes", 0, 10).unwrap();
+        assert_eq!(total, 0, "within the slot");
     }
 
     #[test]
@@ -1219,12 +1273,12 @@ mod tests {
             5,
         )
         .unwrap();
-        let (tags, _) = list(&conn, &Of::Slot("scenery:props".into()), 0, 10).unwrap();
+        let (tags, _) = list(&conn, &Of::Slot("scenery:props".into()), "", 0, 10).unwrap();
         assert_eq!(
             tags.iter().map(|tag| tag.name.as_str()).collect::<Vec<_>>(),
             ["lighthouse"]
         );
-        let (_, total) = list(&conn, &Of::Slot("scenery:setting".into()), 0, 10).unwrap();
+        let (_, total) = list(&conn, &Of::Slot("scenery:setting".into()), "", 0, 10).unwrap();
         assert_eq!(total, 0);
         let tree = categories(&conn, &[]).unwrap();
         let scenery = tree

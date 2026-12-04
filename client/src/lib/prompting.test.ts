@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  added,
   confirmed,
+  items,
+  names,
+  removed,
+  tagOf,
   fragment,
   placed,
   pieces,
@@ -214,5 +219,83 @@ describe("the text sent, piece by piece", () => {
   it("is not cut when it cannot be told apart item by item", () => {
     expect(pieces("a, b, c", [{ break: false }, { break: false }])).toBeNull();
     expect(pieces("", [])).toEqual([]);
+  });
+});
+
+describe("the items of a prompt and the tags they name", () => {
+  it("are what lies between the separators, trimmed, blank ones left out", () => {
+    expect(items("red hair, (smile:1.2),\\, ,\nsky\\, blue")).toEqual([
+      { start: 0, end: 8, text: "red hair" },
+      { start: 10, end: 21, text: "(smile:1.2)" },
+      { start: 22, end: 24, text: "\\," },
+      { start: 27, end: 37, text: "sky\\, blue" },
+    ]);
+    expect(items("")).toEqual([]);
+  });
+
+  it("name a tag without their weights, escapes or case", () => {
+    expect(tagOf("Red Hair")).toBe("red_hair");
+    expect(tagOf("(red hair:1.2)")).toBe("red_hair");
+    expect(tagOf("((smile))")).toBe("smile");
+    expect(tagOf("akagi \\(kancolle\\)")).toBe("akagi_(kancolle)");
+    expect(tagOf("akagi (kancolle)")).toBe("akagi_(kancolle)");
+    expect(names("red hair, (smile:1.1)\nsky")).toEqual(
+      new Set(["red_hair", "smile", "sky"]),
+    );
+  });
+});
+
+describe("a tag added at the caret", () => {
+  const add = (written: string, insert: string) => {
+    const [text, caret] = at(written);
+    return applied(text, added(text, caret, insert));
+  };
+
+  it("goes where an item begins, with a comma to go on from", () => {
+    expect(add("|", "red hair")).toBe("red hair, |");
+    expect(add("sky, |", "red hair")).toBe("sky, red hair, |");
+    expect(add("sky,|", "red hair")).toBe("sky, red hair, |");
+    expect(add("sky\n|", "red hair")).toBe("sky\nred hair, |");
+    expect(add("sky, |smile", "red hair")).toBe("sky, red hair, |smile");
+  });
+
+  it("fills an empty item before a separator without a second one", () => {
+    expect(add("sky, |, smile", "red hair")).toBe("sky, red hair|, smile");
+    expect(add("sky, |\nsmile", "red hair")).toBe("sky, red hair|\nsmile");
+  });
+
+  it("goes after the item the caret is in, not into it", () => {
+    expect(add("sky, red h|air, smile", "long hair")).toBe(
+      "sky, red hair, long hair|, smile",
+    );
+    expect(add("sky|", "red hair")).toBe("sky, red hair, |");
+    expect(add("sky  |\nsmile", "red hair")).toBe("sky, red hair|  \nsmile");
+  });
+
+  it("goes on in order, one after another", () => {
+    const [text, caret] = at("sky, |, smile");
+    const first = added(text, caret, "red hair");
+    const once = applied(text, first).replace("|", "");
+    const second = added(once, first.caret, "long hair");
+    expect(applied(once, second)).toBe("sky, red hair, long hair|, smile");
+  });
+});
+
+describe("a tag taken out", () => {
+  const take = (text: string, name: string) => {
+    const edit = removed(text, name);
+    return edit === null ? null : applied(text, edit);
+  };
+
+  it("goes with the comma after it, else the one before it", () => {
+    expect(take("red hair, smile", "red_hair")).toBe("|smile");
+    expect(take("red hair, smile", "smile")).toBe("red hair|");
+    expect(take("red hair, smile, ", "smile")).toBe("red hair, |");
+    expect(take("a, (red hair:1.2), b", "red_hair")).toBe("a, |b");
+    expect(take("a\nred hair", "red_hair")).toBe("a\n|");
+  });
+
+  it("is nothing where the tag is not", () => {
+    expect(take("red hair, smile", "sky")).toBeNull();
   });
 });

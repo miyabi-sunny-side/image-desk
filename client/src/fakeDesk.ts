@@ -89,8 +89,8 @@ const ROMAJI: Record<string, string> = {
 const TAGS: [string, string, string, string][] = [
   ["red_hair", "赤髪", "あかがみ", "appearance:hair"],
   ["long_hair", "長髪", "ちょうはつ", "appearance:hair"],
-  ["smile", "笑顔", "えがお", "expression:face"],
-  ["sunset", "夕焼け", "ゆうやけ", "background:sky"],
+  ["smile", "笑顔", "えがお", "pose:expression"],
+  ["sunset", "夕焼け", "ゆうやけ", "scenery:setting"],
 ];
 
 function progress(more: Partial<TagProgress> = {}): TagProgress {
@@ -141,6 +141,9 @@ export class FakeDesk {
   };
   /** The user's overrides, the last changed first. */
   own: { name: string; values: TagValues }[] = [];
+  /** Tags of the dictionary besides the stand-in's own: a name, its Japanese name, reading and
+   * slot. */
+  more: [string, string, string, string][] = [];
   /** The user's prompt sets. */
   sets: { id: number; label: string; reading: string | null; body: string }[] =
     [];
@@ -174,8 +177,13 @@ export class FakeDesk {
     this.tagStatus.fetch = progress(more);
   }
 
+  /** The tags of the dictionary, while there is one. */
+  #dictionary(): [string, string, string, string][] {
+    return this.tagStatus.installed === null ? [] : [...TAGS, ...this.more];
+  }
+
   #detail(name: string): TagDetail | null {
-    const known = TAGS.find(([tag]) => tag === name);
+    const known = [...TAGS, ...this.more].find(([tag]) => tag === name);
     const own = this.own.find((one) => one.name === name)?.values ?? null;
     if (known === undefined && own === null) {
       return null;
@@ -283,18 +291,19 @@ export class FakeDesk {
       case "GET /api/tags/suggest": {
         const typed = (searchParams.get("q") ?? "").toLowerCase();
         const words = typed.replace(/[ _]+/g, "_");
-        const found = TAGS.filter(
-          ([tag, ja, reading]) =>
-            this.tagStatus.installed !== null &&
-            (tag.includes(words) ||
+        const found = this.#dictionary()
+          .filter(
+            ([tag, ja, reading]) =>
+              tag.includes(words) ||
               ja.includes(typed) ||
               reading.includes(typed) ||
-              ROMAJI[reading]?.startsWith(typed)),
-        ).map(([tag]) => ({
-          ...this.#detail(tag)!,
-          matched: "name",
-          insert: tag.replace(/_/g, " "),
-        }));
+              ROMAJI[reading]?.startsWith(typed),
+          )
+          .map(([tag]) => ({
+            ...this.#detail(tag)!,
+            matched: "name",
+            insert: tag.replace(/_/g, " "),
+          }));
         const sets = this.sets
           .filter(
             (set) =>
@@ -317,21 +326,49 @@ export class FakeDesk {
           ? json({ error: `there is no tag ${name}` }, 404)
           : json(detail);
       }
-      case "GET /api/tags/categories":
+      case "GET /api/tags/categories": {
+        const slots = new Map<string, number>();
+        for (const [, , , slot] of this.#dictionary()) {
+          slots.set(slot, (slots.get(slot) ?? 0) + 1);
+        }
+        const categories = new Map<string, { id: string; count: number }[]>();
+        for (const [slot, count] of slots) {
+          const category = slot.split(":")[0];
+          categories.set(category, [
+            ...(categories.get(category) ?? []),
+            { id: slot, count },
+          ]);
+        }
         return json({
-          categories: [
-            {
-              id: "appearance",
-              count: 2,
-              slots: [{ id: "appearance:hair", count: 2 }],
-            },
-            {
-              id: "expression",
-              count: 1,
-              slots: [{ id: "expression:face", count: 1 }],
-            },
-          ],
+          categories: [...categories].map(([id, held]) => ({
+            id,
+            count: held.reduce((sum, one) => sum + one.count, 0),
+            slots: held,
+          })),
         });
+      }
+      case "GET /api/tags": {
+        const slot = searchParams.get("slot");
+        const category = searchParams.get("category");
+        const typed = (searchParams.get("q") ?? "").toLowerCase();
+        const offset = Number(searchParams.get("offset") ?? "0");
+        const limit = Number(searchParams.get("limit") ?? "50");
+        const held = this.#dictionary().filter(
+          ([tag, ja, reading, of]) =>
+            (slot === null ? of.startsWith(`${category}:`) : of === slot) &&
+            (typed === "" ||
+              tag.includes(typed.replace(/ /g, "_")) ||
+              ja.includes(typed) ||
+              reading.includes(typed)),
+        );
+        return json({
+          tags: held.slice(offset, offset + limit).map(([tag]) => ({
+            ...this.#detail(tag)!,
+            insert: tag.replace(/_/g, " "),
+          })),
+          total: held.length,
+        });
+      }
       case "GET /api/tags/overrides":
         return json({
           overrides: this.own.map((one) => this.#detail(one.name)),

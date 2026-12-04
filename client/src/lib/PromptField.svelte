@@ -4,10 +4,12 @@
   // at first; one chosen takes the place of what was typed. Only typing opens the list: moving
   // the caret, pasting and undoing do not. The weight of the item at the caret goes up and down
   // by keys while no list is open. Ctrl+Enter (drawing) closes the list and passes through.
-  import { tick } from "svelte";
+  import { tick, type Snippet } from "svelte";
 
   import { completions, type Completion } from "./api";
   import { caretPoint } from "./caret";
+  import { pageWriting, write } from "./editing";
+  import { fields, type FieldId } from "./fields.svelte";
   import { completing, typing, type ListState } from "./keys";
   import { onMac } from "./platform";
   import {
@@ -15,7 +17,6 @@
     fragment,
     placed,
     reweighed,
-    type Edit,
     type Fragment,
   } from "./prompting";
   import { slotName } from "./slots";
@@ -28,9 +29,12 @@
     rows = 3,
     error,
     element = $bindable(null),
+    aside,
   }: {
-    id: string;
+    id: FieldId;
     label: string;
+    /** What stands beside the label, given the field's id. */
+    aside?: Snippet<[FieldId]>;
     value?: string;
     rows?: number;
     error?: string;
@@ -56,8 +60,12 @@
   /** Counts the lookups: an answer to an older one is let go. */
   let asked = 0;
   let asking: AbortController | null = null;
-  /** Whether the field is being written by the page, not typed in. */
-  let making = false;
+
+  // known as a prompt field of the page while it is there
+  $effect(() => {
+    fields.register(id, element);
+    return () => fields.register(id, null);
+  });
 
   function close() {
     asking?.abort();
@@ -133,36 +141,17 @@
     );
   }
 
-  /** Makes `edit` as typing would, so that the browser's undo takes it back. */
-  function make(edit: Edit) {
-    if (element === null) {
-      return;
-    }
-    making = true;
-    element.focus();
-    element.setSelectionRange(edit.from, edit.to);
-    const typedIn =
-      typeof document.execCommand === "function" &&
-      document.execCommand("insertText", false, edit.insert);
-    if (!typedIn) {
-      element.setRangeText(edit.insert, edit.from, edit.to, "end");
-      element.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-    element.setSelectionRange(edit.caret, edit.caret);
-    making = false;
-  }
-
   function choose(candidate: Completion) {
     if (typed === null || element === null) {
       return;
     }
     const edit = confirmed(element.value, typed, candidate.insert);
     close();
-    make(edit);
+    write(element, edit);
   }
 
   function oninput(event: Event) {
-    if (making || element === null) {
+    if (pageWriting() || element === null) {
       return;
     }
     const kind = (event as InputEvent).inputType ?? "";
@@ -222,7 +211,7 @@
           act === "heavier" ? 1 : -1,
         );
         if (edit !== null) {
-          make(edit);
+          write(element, edit);
         }
         return;
       }
@@ -237,7 +226,10 @@
 <svelte:window onscroll={position} onresize={position} />
 
 <div class="field">
-  <label class="label" for={id}>{label}</label>
+  <div class="label-row">
+    <label class="label" for={id}>{label}</label>
+    {@render aside?.(id)}
+  </div>
   <textarea
     {id}
     {rows}
@@ -252,6 +244,7 @@
     aria-invalid={error === undefined ? undefined : "true"}
     aria-describedby={error === undefined ? undefined : `${id}-error`}
     {oninput}
+    onfocus={() => (fields.last = id)}
     onclick={close}
     {onkeydown}
     onscroll={position}
@@ -312,6 +305,13 @@
     display: flex
     flex-direction: column
     gap: var(--sp-1)
+
+  // a button beside the label does not make the row taller
+  .label-row
+    display: flex
+    align-items: center
+    justify-content: space-between
+    height: 18px
 
   .label
     font-size: var(--fs-md)

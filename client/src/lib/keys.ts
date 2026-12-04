@@ -12,7 +12,8 @@ export type Action =
   | "previous"
   | "next"
   | "submit"
-  | "leave";
+  | "leave"
+  | "tags";
 
 /** Where a key is pressed: among the cells, in the viewer of a candidate, or in a field. */
 export type Where = "list" | "viewer" | "field";
@@ -39,6 +40,7 @@ const LIST: Record<string, Action> = {
   j: "down",
   f: "final",
   i: "prompt",
+  t: "tags",
   "?": "help",
 };
 
@@ -62,6 +64,16 @@ const ONCE: ReadonlySet<Action> = new Set(["final", "help", "submit"]);
 export function action(event: KeyLike, where: Where): Action | null {
   if (event.isComposing || event.altKey) {
     return null;
+  }
+  // the words by their categories open and close from a field too
+  if (
+    where !== "viewer" &&
+    event.key === "/" &&
+    event.ctrlKey &&
+    !event.metaKey &&
+    !event.shiftKey
+  ) {
+    return event.repeat ? null : "tags";
   }
   let found: Action | null = null;
   if (where === "field") {
@@ -200,12 +212,19 @@ export interface Shortcut {
   keys: string[];
   description: string;
   group:
-    "一覧" | "拡大中" | "入力" | "補完の候補" | "重み" | "語を探す" | "全般";
+    | "一覧"
+    | "拡大中"
+    | "入力"
+    | "補完の候補"
+    | "重み"
+    | "語を選ぶ"
+    | "語を探す"
+    | "全般";
 }
 
 /** The groups of the keys each screen has, in the order the help lists them. */
 export const GROUPS: Record<"gacha" | "settings", Shortcut["group"][]> = {
-  gacha: ["一覧", "拡大中", "入力", "補完の候補", "重み", "全般"],
+  gacha: ["一覧", "拡大中", "入力", "補完の候補", "重み", "語を選ぶ", "全般"],
   settings: ["語を探す", "全般"],
 };
 
@@ -236,6 +255,29 @@ export function shortcuts(mac: boolean): Shortcut[] {
       group: "補完の候補",
     },
     { keys: ["Esc"], description: "一覧を閉じる", group: "補完の候補" },
+    {
+      keys: [`${control}+/`, "t"],
+      description: "分類から語を選ぶ面を開く・閉じる（tは一覧から）",
+      group: "語を選ぶ",
+    },
+    {
+      keys: ["j", "k", "↑", "↓"],
+      description: "区分・語を移る",
+      group: "語を選ぶ",
+    },
+    {
+      keys: ["l", "→", "h", "←"],
+      description: "語へ入る・区分へ戻る",
+      group: "語を選ぶ",
+    },
+    {
+      keys: ["Enter", "Space"],
+      description: "語を入れる・入っている語を外す",
+      group: "語を選ぶ",
+    },
+    { keys: ["e"], description: "語の上書きを開く", group: "語を選ぶ" },
+    { keys: ["/"], description: "絞り込みへ", group: "語を選ぶ" },
+    { keys: ["Esc"], description: "面を閉じる", group: "語を選ぶ" },
     {
       keys: mac ? ["⌥⌘↑", "⌥⌘↓"] : ["Ctrl+↑", "Ctrl+↓"],
       description:

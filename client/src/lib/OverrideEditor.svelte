@@ -1,21 +1,25 @@
 <script lang="ts">
   // The user's Japanese name, reading and slot of a tag, beside what the dictionary says; a
-  // field left empty is the dictionary's.
+  // field left empty is the dictionary's. Without a tag, a word of the user's own is made.
   import { tick } from "svelte";
 
   import { Refused, fetchTagEntry, type TagDetail } from "./api";
   import Modal from "./Modal.svelte";
   import { overrides } from "./overrides.svelte";
+  import { categoryName, slotName } from "./slots";
 
   let {
     name,
     onclose,
   }: {
-    /** The tag edited. */
-    name: string;
+    /** The tag edited, null for a word of the user's own to make. */
+    name: string | null;
     /** Closes it; `saved` when what was kept changed. */
     onclose: (saved: boolean) => void;
   } = $props();
+
+  /** The name of the word made. */
+  let made = $state("");
 
   let detail = $state<TagDetail | null>(null);
   let failed = $state<string | null>(null);
@@ -26,6 +30,10 @@
 
   $effect(() => {
     void overrides.loadCategories();
+    if (name === null) {
+      void tick().then(() => document.getElementById("override-name")?.focus());
+      return;
+    }
     fetchTagEntry(name)
       .then(async (read) => {
         detail = read;
@@ -54,7 +62,11 @@
     saving = true;
     failed = null;
     try {
-      await overrides.save(name, { ja, reading, slot });
+      if (name === null) {
+        await overrides.make(made, { ja, reading, slot });
+      } else {
+        await overrides.save(name, { ja, reading, slot });
+      }
       onclose(true);
     } catch (error) {
       failed = error instanceof Error ? error.message : String(error);
@@ -75,14 +87,31 @@
   }
 </script>
 
-<Modal title={name} size="wide" onclose={() => onclose(false)}>
-  {#if detail === null && failed === null}
+<Modal
+  title={name ?? "自分の語を作る"}
+  size="wide"
+  onclose={() => onclose(false)}
+>
+  {#if name !== null && detail === null && failed === null}
     <p class="state-line">
       <span class="spinner" aria-hidden="true"></span>読み込み中…
     </p>
   {:else}
     <form class="editor" {onsubmit} data-editor>
-      <p class="hint">空にした欄は辞典の値になります。</p>
+      {#if name === null}
+        <div class="field">
+          <label class="label" for="override-name">名前（英語のタグ名）</label>
+          <input
+            id="override-name"
+            type="text"
+            autocomplete="off"
+            required
+            bind:value={made}
+          />
+        </div>
+      {:else}
+        <p class="hint">空にした欄は辞典の値になります。</p>
+      {/if}
       <div class="field">
         <label class="label" for="override-ja">日本語の名前</label>
         <input
@@ -93,7 +122,7 @@
           bind:value={ja}
           placeholder={detail?.dictionary?.ja ?? ""}
         />
-        <p class="said">辞典: {said("ja")}</p>
+        {#if name !== null}<p class="said">辞典: {said("ja")}</p>{/if}
       </div>
       <div class="field">
         <label class="label" for="override-reading">読み（かな）</label>
@@ -104,16 +133,16 @@
           bind:value={reading}
           placeholder={detail?.dictionary?.reading ?? ""}
         />
-        <p class="said">辞典: {said("reading")}</p>
+        {#if name !== null}<p class="said">辞典: {said("reading")}</p>{/if}
       </div>
       <div class="field">
         <label class="label" for="override-slot">分類</label>
         <select id="override-slot" bind:value={slot}>
-          <option value="">辞典のまま</option>
+          <option value="">{name === null ? "選ばない" : "辞典のまま"}</option>
           {#each overrides.categories as category (category.id)}
-            <optgroup label={category.id}>
+            <optgroup label={categoryName(category.id)}>
               {#each category.slots as one (one.id)}
-                <option value={one.id}>{one.id}</option>
+                <option value={one.id}>{slotName(one.id)}</option>
               {/each}
             </optgroup>
           {/each}
@@ -121,7 +150,7 @@
             <option value={slot}>{slot}</option>
           {/if}
         </select>
-        <p class="said">辞典: {said("slot")}</p>
+        {#if name !== null}<p class="said">辞典: {said("slot")}</p>{/if}
       </div>
       {#if failed !== null}
         <p class="error" role="alert">保存できませんでした: {failed}</p>

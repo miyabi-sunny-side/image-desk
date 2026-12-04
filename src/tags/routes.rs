@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Status;
-use super::lookup::{Detail, Of, Refused, Values};
+use super::lookup::{self, Detail, Of, Refused, Values};
 use super::sets::{Given, Set};
 use crate::Desk;
 use crate::api::{Asking, Failure, Id, bad, unreadable};
@@ -115,12 +115,14 @@ async fn categories(State(desk): State<Desk>) -> Result<Json<Value>, Failure> {
 struct Listing {
     slot: Option<String>,
     category: Option<String>,
+    q: Option<String>,
     offset: Option<u32>,
     limit: Option<u32>,
 }
 
-/// `GET /api/tags?slot=|category=&offset=&limit=`: the tags of a slot or a category, the most
-/// used first, and how many it holds.
+/// `GET /api/tags?slot=|category=&q=&offset=&limit=`: the tags of a slot or a category, those
+/// whose name, Japanese name or reading holds what `q` reads as when it is given, the most used
+/// first, and how many it holds.
 async fn list(
     State(desk): State<Desk>,
     Asking(listing): Asking<Listing>,
@@ -131,7 +133,22 @@ async fn list(
         _ => return Err(bad("give a slot or a category")),
     };
     let limit = listing.limit.unwrap_or(LISTED).clamp(1, LISTED_MAX);
-    let (tags, total) = desk.tags.list(&of, listing.offset.unwrap_or(0), limit)?;
+    let (tags, total) = desk.tags.list(
+        &of,
+        listing.q.as_deref().unwrap_or(""),
+        listing.offset.unwrap_or(0),
+        limit,
+    )?;
+    // each with what a prompt is written with, as a search gives it
+    let tags: Vec<Value> = tags
+        .into_iter()
+        .map(|tag| {
+            let insert = lookup::written(&tag.name);
+            let mut listed = json!(tag);
+            listed["insert"] = json!(insert);
+            listed
+        })
+        .collect();
     Ok(Json(json!({ "tags": tags, "total": total })))
 }
 

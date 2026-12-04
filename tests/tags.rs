@@ -217,6 +217,36 @@ async fn the_dictionary_is_fetched_as_pinned_looked_up_and_kept_from_the_restric
 }
 
 #[tokio::test]
+async fn a_list_of_a_slot_or_a_category_is_narrowed_by_what_is_typed() {
+    let home = tempfile::tempdir().unwrap();
+    let (_publisher, pins) = sources::publish(&home.path().join("work"));
+    let server = start(home.path(), &pins, false);
+    fetched(&server).await;
+    // as a search folds it, within the slot or the category
+    let names = |listed: &Value| -> Vec<String> {
+        listed["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tag| tag["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (_, listed) = get(&server, "/api/tags?category=appearance&q=Red%20H").await;
+    assert_eq!(
+        (names(&listed), &listed["total"]),
+        (vec!["red_hair".to_owned()], &json!(1))
+    );
+    assert_eq!(
+        listed["tags"][0]["insert"], "red hair",
+        "written as a search writes it"
+    );
+    let (_, listed) = get(&server, "/api/tags?slot=scenery:setting&q=%E7%81%AF").await;
+    assert_eq!(names(&listed), ["lighthouse"], "by its Japanese name");
+    let (_, listed) = get(&server, "/api/tags?category=appearance&q=light").await;
+    assert_eq!(listed["total"], 0, "the lighthouse is of another category");
+}
+
+#[tokio::test]
 async fn a_prompt_is_read_by_the_dictionary_and_written_for_the_family_of_the_model() {
     let home = tempfile::tempdir().unwrap();
     let (_publisher, pins) = sources::publish(&home.path().join("work"));

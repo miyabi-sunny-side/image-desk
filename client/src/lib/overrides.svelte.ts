@@ -47,6 +47,19 @@ export class Overrides {
     await this.load();
   }
 
+  /** Makes a word of the user's own, `name` as a tag is named, with `values`. Throws what the
+   * desk refused. */
+  async make(
+    name: string,
+    values: { ja: string; reading: string; slot: string },
+  ): Promise<void> {
+    await putOverride(
+      name.trim().toLowerCase().replace(/\s+/g, "_"),
+      sent(values) ?? {},
+    );
+    await this.load();
+  }
+
   /** Lets go of the override of tag `name`. Throws what the desk refused. */
   async remove(name: string): Promise<void> {
     await deleteOverride(name);

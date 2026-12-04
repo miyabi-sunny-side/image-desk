@@ -6,6 +6,8 @@
   import ModelPicker from "./ModelPicker.svelte";
   import { models } from "./models.svelte";
   import { dictionary } from "./dictionary.svelte";
+  import { fields, type FieldId } from "./fields.svelte";
+  import { panels } from "./panels.svelte";
   import PromptField from "./PromptField.svelte";
   import { go } from "./router.svelte";
   import SentPreview from "./SentPreview.svelte";
@@ -35,6 +37,21 @@
   {#if form.errors.model !== undefined}
     <p class="error">{form.errors.model}</p>
   {/if}
+  {#snippet browse(id: FieldId)}
+    <button
+      class="icon-btn browse"
+      type="button"
+      aria-label="分類から語を選ぶ"
+      title="分類から語を選ぶ"
+      aria-expanded={panels.tags}
+      onclick={() => {
+        fields.last = id;
+        panels.tags = !panels.tags;
+      }}
+    >
+      <Icon name="book" />
+    </button>
+  {/snippet}
   <PromptField
     id="positive"
     label="プロンプト"
@@ -42,12 +59,14 @@
     bind:value={form.draft.positive}
     bind:element={form.prompt}
     error={form.errors.positive}
+    aside={browse}
   />
   <PromptField
     id="negative"
     label="ネガティブ"
     rows={2}
     bind:value={form.draft.negative}
+    aside={browse}
   />
   {#if dictionary.state === "ready" && dictionary.status?.installed === null}
     <p class="hint">
@@ -231,6 +250,11 @@
     margin: 0
     color: var(--c-danger)
     font-size: var(--fs-sm)
+
+  // the way to the words by their categories, beside the label of a prompt
+  .browse
+    margin: -9px -8px -9px 0
+    color: var(--c-muted)
 
   // told only while there is no dictionary, out of the way
   .hint

@@ -19,6 +19,9 @@
   import { action, editable } from "./lib/keys";
   import KeysModal from "./lib/KeysModal.svelte";
   import { models } from "./lib/models.svelte";
+  import { fields } from "./lib/fields.svelte";
+  import { panels } from "./lib/panels.svelte";
+  import TagBrowser from "./lib/TagBrowser.svelte";
 
   type Region = "candidates" | "finals";
 
@@ -205,6 +208,11 @@
     ) {
       return;
     }
+    if (action(event, editable(target) ? "field" : "list") === "tags") {
+      event.preventDefault();
+      toggleTags(event.key === "t", target);
+      return;
+    }
     if (editable(target)) {
       if (target?.closest("form.gacha-form") == null) {
         return;
@@ -258,6 +266,30 @@
         return;
     }
   }
+
+  /** Opens the words by their categories, or closes them; `into` only opens them, or puts the
+   * keys in them when they are open. The keys go back to the field when they leave the panel. */
+  function toggleTags(into: boolean, target: Element | null) {
+    if (!panels.tags) {
+      panels.tags = true;
+    } else if (into) {
+      document
+        .querySelector<HTMLElement>('.tag-browser [data-place][tabindex="0"]')
+        ?.focus();
+    } else {
+      panels.tags = false;
+      if (target?.closest(".tag-browser") != null) {
+        fields.element()?.focus();
+      }
+    }
+  }
+
+  // the panel is of the gachas
+  $effect(() => {
+    if (router.screen !== "gacha") {
+      panels.tags = false;
+    }
+  });
 
   /** Opens the list of the keys; once it closes, the keys go back to `back`, else to what
    * held them. */
@@ -324,6 +356,9 @@
       <FinalList onopen={(id) => openFinal(id)} />
       <GachaFeed {now} onopen={openCandidate} onreuse={reuse} />
     </div>
+    {#if panels.tags}
+      <TagBrowser />
+    {/if}
   {/if}
 </main>
 

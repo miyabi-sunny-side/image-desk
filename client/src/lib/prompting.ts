@@ -328,3 +328,129 @@ export function pieces(
   cut.push(last);
   return cut;
 }
+
+/** An item of a prompt: where it lies, trimmed, and what is written. */
+export interface Item {
+  start: number;
+  end: number;
+  text: string;
+}
+
+/** The items of `text` between its separators (unescaped commas and line breaks), trimmed; the
+ * blank ones are left out. */
+export function items(text: string): Item[] {
+  const escaped = escapes(text);
+  const found: Item[] = [];
+  let from = 0;
+  for (let at = 0; at <= text.length; at += 1) {
+    if (at < text.length && !separates(text, escaped, at)) {
+      continue;
+    }
+    let start = from;
+    let end = at;
+    while (start < end && /\s/.test(text[start])) {
+      start += 1;
+    }
+    while (end > start && /\s/.test(text[end - 1])) {
+      end -= 1;
+    }
+    if (end > start) {
+      found.push({ start, end, text: text.slice(start, end) });
+    }
+    from = at + 1;
+  }
+  return found;
+}
+
+/** The tag an item written as `text` names: without the brackets that weigh it, its escapes or
+ * its case, its words joined by `_` as the dictionary names them. */
+export function tagOf(text: string): string {
+  let inner = text.trim();
+  while (inner.startsWith("(") && inner.endsWith(")")) {
+    const local = escapes(inner);
+    const whole = brackets(inner, local).some(
+      ([open, close]) => open === 0 && close === inner.length - 1,
+    );
+    if (!whole) {
+      break;
+    }
+    const given = explicit(inner, local, 0, inner.length - 1);
+    inner = inner.slice(1, given === null ? -1 : given.colon).trim();
+  }
+  return inner.replace(/\\(.)/g, "$1").toLowerCase().replace(/\s+/g, "_");
+}
+
+/** The tags the items of `text` name. */
+export function names(text: string): Set<string> {
+  return new Set(items(text).map((item) => tagOf(item.text)));
+}
+
+/** The edit that adds `insert` as an item of its own at `caret` of `text`: where an item begins,
+ * with a comma to go on from, or after the item the caret is in, never into it. The caret goes
+ * after what is added, so that the next goes after it. */
+export function added(text: string, caret: number, insert: string): Edit {
+  const escaped = escapes(text);
+  let start = caret;
+  while (start > 0 && !separates(text, escaped, start - 1)) {
+    start -= 1;
+  }
+  let end = caret;
+  while (end < text.length && !separates(text, escaped, end)) {
+    end += 1;
+  }
+  // a separator follows the item the caret is in
+  const followed = end < text.length;
+  if (text.slice(start, caret).trim() === "") {
+    const lead = caret > 0 && text[caret - 1] === "," ? " " : "";
+    const rest = text.slice(caret, end).trim();
+    const tail = rest !== "" || !followed ? ", " : "";
+    const written = `${lead}${insert}${tail}`;
+    return {
+      from: caret,
+      to: caret,
+      insert: written,
+      caret: caret + written.length,
+    };
+  }
+  let last = end;
+  while (last > start && /\s/.test(text[last - 1])) {
+    last -= 1;
+  }
+  const written = `, ${insert}${followed ? "" : ", "}`;
+  return {
+    from: last,
+    to: last,
+    insert: written,
+    caret: last + written.length,
+  };
+}
+
+/** The edit that takes the first item naming tag `name` out of `text`, with the comma after
+ * it, else the one before it; null where no item names it. */
+export function removed(text: string, name: string): Edit | null {
+  const item = items(text).find((one) => tagOf(one.text) === name);
+  if (item === undefined) {
+    return null;
+  }
+  let from = item.start;
+  let to = item.end;
+  let after = to;
+  while (after < text.length && text[after] === " ") {
+    after += 1;
+  }
+  if (text[after] === ",") {
+    to = after + 1;
+    while (to < text.length && text[to] === " ") {
+      to += 1;
+    }
+  } else {
+    let before = from;
+    while (before > 0 && text[before - 1] === " ") {
+      before -= 1;
+    }
+    if (before > 0 && text[before - 1] === ",") {
+      from = before - 1;
+    }
+  }
+  return { from, to, insert: "", caret: from };
+}

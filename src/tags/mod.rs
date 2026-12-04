@@ -438,8 +438,14 @@ impl Tags {
     /// # Errors
     ///
     /// When the database fails.
-    pub fn list(&self, of: &Of, offset: u32, limit: u32) -> Result<(Vec<Tag>, i64), Refused> {
-        lookup::list(&self.db(), of, offset, limit)
+    pub fn list(
+        &self,
+        of: &Of,
+        typed: &str,
+        offset: u32,
+        limit: u32,
+    ) -> Result<(Vec<Tag>, i64), Refused> {
+        lookup::list(&self.db(), of, typed, offset, limit)
     }
 
     /// See [`lookup::entry`].

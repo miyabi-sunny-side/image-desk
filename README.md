@@ -896,7 +896,9 @@ one version, the old or the new. An update cannot be begun while ComfyUI is inst
 or a model is fetched. The archive of the releases for Linux holds the server alone: the Linux
 launcher, which is built for trying the desk out, says it found no launcher in it. To try an
 update made on this machine, `IMAGE_DESK_UPDATE_FROM` names another place to look for releases,
-laid out as the repository's pages are.
+laid out as the repository's pages are, to a launcher built with debug assertions (`cargo build`
+without `--release`); a release build looks in the repository whatever it names, and logs that
+it did.
 
 **設定** in the top opens the settings in place of the page, and pressed again goes back. Its
 first group, **サーバーの起動**, says how the server and ComfyUI are started:

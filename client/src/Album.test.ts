@@ -275,8 +275,11 @@ describe("the album", () => {
     const viewer = await screen.findByRole("dialog", { name: /^本番/ });
     const labels = within(viewer).getByRole("list", { name: "この絵のラベル" });
     expect(
-      within(labels).getByRole("button", { name: "ラベルを貼る" }),
-    ).toBeTruthy();
+      within(labels)
+        .getByRole("button", { name: "ラベルを貼る" })
+        .textContent?.trim(),
+      "named in words, not by its sign alone",
+    ).toBe("ラベル");
   });
 
   it("marks the pictures of the shelf as they tell themselves, without reading the album at the start", async () => {
@@ -311,7 +314,9 @@ describe("the album", () => {
     await fireEvent.click(shelfCell(a.id));
     const viewer = await screen.findByRole("dialog", { name: /^本番/ });
     const labels = within(viewer).getByRole("list", { name: "この絵のラベル" });
-    expect(labels.textContent?.replace(/\s+/g, " ").trim()).toBe("Sea Sky");
+    expect(labels.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      "Sea Sky ラベル",
+    );
     await fireEvent.click(
       within(labels).getByRole("button", { name: "「Sea」をはがす" }),
     );
@@ -321,7 +326,7 @@ describe("the album", () => {
           .getByRole("list", { name: "この絵のラベル" })
           .textContent?.replace(/\s+/g, " ")
           .trim(),
-      ).toBe("Sky"),
+      ).toBe("Sky ラベル"),
     );
     expect(desk.album[0].labels).toEqual([1]);
     await fireEvent.click(
@@ -336,7 +341,7 @@ describe("the album", () => {
           .getByRole("list", { name: "この絵のラベル" })
           .textContent?.replace(/\s+/g, " ")
           .trim(),
-      ).toBe("Robot Sky"),
+      ).toBe("Robot Sky ラベル"),
     );
   });
 

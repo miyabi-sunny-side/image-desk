@@ -7,11 +7,14 @@
     title,
     onclose,
     children,
+    footer,
     size = "narrow",
   }: {
     title: string;
     onclose: () => void;
     children: Snippet;
+    /** What keeps or calls off what the dialog holds: below what scrolls, never over it. */
+    footer?: Snippet;
     /** How wide it is: a dialog of a few controls, one that shows a picture beside them, as
      * wide as a picture beside them (`fit`), or the width of the window (`full`). */
     size?: "narrow" | "wide" | "fit" | "full";
@@ -83,6 +86,7 @@
 ></button>
 <div
   class="modal {size}"
+  class:footed={footer !== undefined}
   role="dialog"
   aria-modal="true"
   aria-label={title}
@@ -100,7 +104,12 @@
       <Icon name="x" />
     </button>
   </div>
-  {@render children()}
+  {#if footer === undefined}
+    {@render children()}
+  {:else}
+    <div class="modal-body">{@render children()}</div>
+    <div class="modal-foot">{@render footer()}</div>
+  {/if}
 </div>
 
 <style lang="sass">
@@ -151,7 +160,32 @@
         width: fit-content
         max-width: min(1240px, calc(100vw - 32px))
 
+  // a dialog with a foot: what it holds scrolls within, ending above the foot
+  .modal.footed
+    display: flex
+    flex-direction: column
+    overflow: hidden
+
+  .modal-body
+    flex: 0 1 auto
+    min-height: 0
+    overflow-y: auto
+    // the ring of the keys is not cut at its sides
+    margin: 0 calc(var(--sp-1) * -1)
+    padding: 0 var(--sp-1) var(--sp-1)
+
+  .modal-foot
+    flex: none
+    display: flex
+    flex-wrap: wrap
+    justify-content: flex-end
+    gap: var(--sp-2)
+    margin-top: var(--sp-3)
+    padding-top: var(--sp-3)
+    border-top: 1px solid var(--c-border)
+
   .modal-head
+    flex: none
     display: flex
     align-items: center
     justify-content: space-between

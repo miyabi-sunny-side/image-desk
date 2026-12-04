@@ -151,7 +151,7 @@
   size="wide"
   onclose={() => onclose(null)}
 >
-  <form class="flow-editor" {onsubmit} novalidate>
+  <form class="flow-editor" id="flow-editor" {onsubmit} novalidate>
     <div class="names">
       <div class="field">
         <label class="label" for="flow-name">名前</label>
@@ -270,18 +270,20 @@
         </div>
       {/if}
     </fieldset>
-    {#if failed !== null}
-      <p class="error" role="alert">保存できませんでした: {failed}</p>
-    {/if}
-    <div class="buttons">
-      <button class="btn" type="button" onclick={() => onclose(null)}>
-        キャンセル
-      </button>
-      <button class="btn" type="submit" aria-busy={saving}>
-        {#if saving}<span class="spinner" aria-hidden="true"></span>{/if}保存
-      </button>
-    </div>
   </form>
+
+  <!-- what keeps it or calls it off: below what scrolls, seen in a low window as well -->
+  {#snippet footer()}
+    {#if failed !== null}
+      <p class="error failed" role="alert">保存できませんでした: {failed}</p>
+    {/if}
+    <button class="btn" type="button" onclick={() => onclose(null)}>
+      キャンセル
+    </button>
+    <button class="btn" type="submit" form="flow-editor" aria-busy={saving}>
+      {#if saving}<span class="spinner" aria-hidden="true"></span>{/if}保存
+    </button>
+  {/snippet}
 </Modal>
 
 <style lang="sass">
@@ -416,17 +418,8 @@
     color: var(--c-danger)
     font-size: var(--fs-sm)
 
-  // what keeps it or calls it off stays at the foot of the dialog while it scrolls, so that
-  // it is seen in a low window as well
-  .buttons
-    position: sticky
-    bottom: calc(var(--sp-4) * -1)
-    z-index: 1
-    display: flex
-    justify-content: flex-end
-    gap: var(--sp-2)
-    margin-bottom: calc(var(--sp-4) * -1)
-    padding: var(--sp-2) 0 var(--sp-4)
-    border-top: 1px solid var(--c-border)
-    background: var(--c-surface-raised)
+  // why it was not kept, over the whole of the foot of the dialog
+  .failed
+    flex-basis: 100%
+    margin: 0
 </style>

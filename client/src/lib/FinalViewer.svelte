@@ -22,7 +22,7 @@
   import { action, editable } from "./keys";
   import Modal from "./Modal.svelte";
   import Recipe from "./RecipeList.svelte";
-  import { nameOf, sizeOf } from "./shelf";
+  import { markOf, sizeOf } from "./shelf";
   import { finalLayout } from "./viewer";
   import { stateName } from "./words";
 
@@ -323,8 +323,8 @@
 {#if final !== null && layout !== null}
   <Modal
     title={index >= 0
-      ? `${nameOf(final)} ${index + 1}/${total ?? sequence.length}`
-      : nameOf(final)}
+      ? `${markOf(final, models.list)} ${index + 1}/${total ?? sequence.length}`
+      : markOf(final, models.list)}
     size={layout.beside ? "fit" : "full"}
     {onclose}
   >
@@ -466,13 +466,13 @@
             {/each}
             <li class="more-labels">
               <button
-                class="icon-btn"
+                class="add-label"
                 type="button"
                 aria-label="ラベルを貼る"
                 title="ラベルを貼る（Shift+L）"
                 onclick={() => labeling.open([final.id])}
               >
-                <Icon name="plus" />
+                <Icon name="plus" />ラベル
               </button>
             </li>
           </ul>
@@ -523,7 +523,7 @@
             src={finalPicture(original && source !== null ? source : final.id)}
             alt={original && source !== null
               ? "描き直す前の絵"
-              : `${nameOf(final)} seed ${final.seed}`}
+              : `${markOf(final, models.list)} seed ${final.seed}`}
             width={sizeOf(final).width}
             height={sizeOf(final).height}
           />
@@ -533,7 +533,7 @@
           {#if final.state === "running"}
             <span class="spinner" aria-hidden="true"></span>
           {/if}
-          {nameOf(final)}
+          {markOf(final, models.list)}
           {stateName(final.state)}{#if final.error !== null}: {final.error}{/if}
         </p>
       {/if}
@@ -658,6 +658,27 @@
     .icon-btn
       width: 28px
       height: 28px
+
+    // what puts a label on, named so in words beside its sign
+    .add-label
+      display: inline-flex
+      align-items: center
+      gap: 2px
+      height: 28px
+      padding: 0 var(--sp-2) 0 var(--sp-1)
+      border: none
+      border-radius: var(--radius-sm)
+      background: transparent
+      color: var(--c-on-surface)
+      font: inherit
+      cursor: pointer
+
+      &:hover
+        background: var(--c-hover-1)
+
+      :global(.icon)
+        width: 16px
+        height: 16px
 
   .btn:disabled, .icon-btn:disabled
     opacity: 0.5

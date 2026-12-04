@@ -92,7 +92,8 @@ describe("the templates and the flows", () => {
       (within(dialog).getByLabelText("枚数") as HTMLInputElement).value,
     ).toBe("3");
     await fill("名前", "Evening");
-    await fireEvent.submit(dialog.querySelector("form")!);
+    // kept by the button at the dialog's foot, outside what scrolls
+    await fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(desk.sent.at(-1)).toMatchObject({
       method: "POST",

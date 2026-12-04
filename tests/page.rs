@@ -101,8 +101,12 @@ const TESTS: &[Test] = &[
         mask_painted
     ),
     test!(
-        "the edit asked of more models, the buttons of a template's dialog in a low window, and the choices of the shelf's bar in a narrow one, are seen without scrolling the page",
+        "the buttons of a template's dialog in a low window, and the choices of the shelf's bar in a narrow one, are seen without scrolling the page",
         seen_in_low_and_narrow_windows
+    ),
+    test!(
+        "no field of the edit lies under what sends it, with more models asked of, why a picture is not taken told and none in, and what sends it is in a low window",
+        fields_clear_of_the_send
     ),
     test!(
         "the picture drawn again is seen whole with the button that asks, without scrolling, in a narrow, a tall and a low window",
@@ -1243,42 +1247,126 @@ fn assert_seen(at: &Value, what: &str) {
     }
 }
 
-async fn seen_in_low_and_narrow_windows(page: Arc<Page>, server: Arc<Server>) {
-    // the desk of the tests has no model that edits: the page is told each can be edited with
-    let told = page
-        .before_each_page(
-            "const sent = window.fetch; \
-             window.fetch = async (input, init) => { \
-               const answer = await sent(input, init); \
-               if (!String(input).includes('/api/models')) return answer; \
-               const told = await answer.json(); \
-               told.models = told.models.map((model) => (model.pictures ?? 0) > 0 \
-                 ? {...model, available: true, missing: []} : model); \
-               return new Response(JSON.stringify(told), \
-                 {status: 200, headers: {'content-type': 'application/json'}}); \
-             };",
+/// The desk of the tests has no model that edits: the page is told each can be edited with.
+const EDITING_JS: &str = "
+const sent = window.fetch;
+window.fetch = async (input, init) => {
+  const answer = await sent(input, init);
+  if (!String(input).includes('/api/models')) return answer;
+  const told = await answer.json();
+  told.models = told.models.map((model) => (model.pictures ?? 0) > 0
+    ? {...model, available: true, missing: []} : model);
+  return new Response(JSON.stringify(told),
+    {status: 200, headers: {'content-type': 'application/json'}});
+};";
+
+/// The fields of the edit's form whose part seen is not what is found at its points (its
+/// middle, and just within its top and its bottom), each with what is found there instead;
+/// the part seen is what the window and every box that cuts it off leave of it.
+const COVERED_JS: &str = "
+const fields = { count: '#edit-count', seed: '#edit-seed', keep: '[data-keep-template]',
+  sent: 'form.edit-form section.sent' };
+const header = document.querySelector('header').getBoundingClientRect().bottom;
+const wrong = [];
+for (const [name, selector] of Object.entries(fields)) {
+  const field = document.querySelector(selector);
+  if (!field) return null;
+  const box = field.getBoundingClientRect();
+  let [top, bottom, left, right] = [Math.max(box.top, header), Math.min(box.bottom, innerHeight),
+    Math.max(box.left, 0), Math.min(box.right, innerWidth)];
+  for (let up = field.parentElement; up; up = up.parentElement) {
+    if (getComputedStyle(up).overflowY === 'visible') continue;
+    const cut = up.getBoundingClientRect();
+    [top, bottom] = [Math.max(top, cut.top), Math.min(bottom, cut.bottom)];
+    [left, right] = [Math.max(left, cut.left), Math.min(right, cut.right)];
+  }
+  if (bottom - top < 1 || right - left < 1) continue;
+  const x = (left + right) / 2;
+  for (const y of [(top + bottom) / 2, top + 1, bottom - 1]) {
+    const found = document.elementFromPoint(x, y);
+    if (!field.contains(found)) {
+      wrong.push([name, Math.round(y), found?.tagName + ' ' + (found?.textContent ?? '').trim().slice(0, 12)]);
+    }
+  }
+}
+const send = document.querySelector('form.edit-form button[type=submit]').getBoundingClientRect();
+return { wrong, send: [send.top, send.bottom, innerHeight] };";
+
+async fn fields_clear_of_the_send(page: Arc<Page>, server: Arc<Server>) {
+    let told = page.before_each_page(EDITING_JS).await;
+    for (width, height) in [(1280, 720), (375, 812)] {
+        page.look("light", width, height).await;
+        page.open(&server.url("/edit")).await;
+        page.until(
+            "the edit's form",
+            "return !!document.querySelector('form.edit-form details.also');",
+            Value::Null,
         )
         .await;
+        let mut states = vec!["none in, folded"];
+        for state in ["none in, more models", "one in, told why not another"] {
+            let at = page.settled(COVERED_JS, Value::Null).await;
+            check_clear(&at, width, states.last().unwrap());
+            if state == "none in, more models" {
+                page.js(
+                    "const also = document.querySelector('form.edit-form details.also'); \
+                     also.open = true; also.querySelector('input[type=checkbox]').click();",
+                    Value::Null,
+                )
+                .await;
+            } else {
+                // handed on twice: the second is refused, and why is told above the fields
+                page.js(
+                    "document.querySelector('[data-region=finals] [data-cell][data-state=done]').focus();",
+                    Value::Null,
+                )
+                .await;
+                page.keys(&["a"]).await;
+                page.keys(&["a"]).await;
+                page.until(
+                    "why the picture is not taken is told",
+                    "return !!document.querySelector('form.edit-form p.note');",
+                    Value::Null,
+                )
+                .await;
+            }
+            states.push(state);
+        }
+        let at = page.settled(COVERED_JS, Value::Null).await;
+        check_clear(&at, width, states.last().unwrap());
+    }
+    page.forget(told).await;
+}
+
+/// Asserts that no field told of by `COVERED_JS` lies under anything, and that what sends the
+/// edit is in a window of 1280 by 720.
+fn check_clear(at: &Value, width: u32, state: &str) {
+    assert!(
+        at["wrong"].as_array().is_some_and(Vec::is_empty),
+        "at {width}, {state}: a field of the edit lies under something: {at}"
+    );
+    let send = numbers(&at["send"]);
+    assert!(
+        width < 1024 || (send[0] >= 0.0 && send[1] <= send[2]),
+        "at {width}, {state}: what sends the edit is out of the window: {at}"
+    );
+}
+
+async fn seen_in_low_and_narrow_windows(page: Arc<Page>, server: Arc<Server>) {
+    let told = page.before_each_page(EDITING_JS).await;
     page.look("light", 1280, 720).await;
     page.open(&server.url("/edit")).await;
+    // a template kept from the edit, once a model to edit with is there, and one made on its
+    // own screen
     page.until(
-        "another model is offered",
-        "const also = document.querySelector('form.edit-form details.also'); \
-         if (!also) return false; \
-         also.open = true; \
-         also.querySelector('input[type=checkbox]').click(); \
+        "the edit can be kept as a template",
+        "const keep = document.querySelector('form.edit-form [data-keep-template]'); \
+         if (!keep || keep.disabled) return false; \
+         keep.click(); \
          return true;",
         Value::Null,
     )
     .await;
-    let asking = json!(["form.edit-form button", ["加工する（2モデル）"]]);
-    page.until("the edit asks two models", SEEN_JS, asking.clone())
-        .await;
-    let at = page.settled(SEEN_JS, asking).await;
-    assert_seen(&at, "what asks the edit of two models");
-
-    // a template kept from the edit, and one made on its own screen
-    click(&page, "form.edit-form button", "型として保存").await;
     let at = page
         .until(
             "the template's dialog",

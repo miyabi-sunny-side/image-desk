@@ -161,6 +161,10 @@ describe("the tools and the holds of the queue", () => {
     await toShelf();
     await fireEvent.click(shelfCell(waiting.id));
     const viewer = await screen.findByRole("dialog", { name: /^加工/ });
+    expect(
+      viewer.getAttribute("aria-label"),
+      "named as its cell is, with the model it is made with",
+    ).toMatch(/^加工・Many Edit \d+\/\d+$/);
     const cancel = within(viewer).getByRole("button", { name: "取り消す" });
     cancel.focus();
     await fireEvent.click(cancel);

@@ -159,10 +159,16 @@ impl Rig {
         (status, answer.bytes().await.expect("a body").to_vec())
     }
 
-    /// Brings `bytes` as `name`.
+    /// Brings `bytes` as `name`, a picture.
     async fn import(&self, name: &str, bytes: Vec<u8>) -> (u16, Value) {
+        self.import_as(name, bytes, "image/png").await
+    }
+
+    /// Brings `bytes` as `name`, told to be of `kind` (its `Content-Type`).
+    async fn import_as(&self, name: &str, bytes: Vec<u8>, kind: &str) -> (u16, Value) {
         let url = self.server.url(&format!("/api/imports?name={name}"));
-        self.answer(self.http.post(url).body(bytes)).await
+        self.answer(self.http.post(url).header("content-type", kind).body(bytes))
+            .await
     }
 
     /// What `path` answers once `holds` of it, waiting [`server::PATIENCE`] at most.
@@ -280,6 +286,19 @@ async fn a_picture_brought_is_kept_on_the_shelf_and_one_that_is_no_picture_is_re
     );
     let (status, _) = rig.import("broken.png", png(48, 32)[..60].to_vec()).await;
     assert_eq!(status, 400);
+    // what a form of another page could send, which is told to be no picture
+    for kind in [
+        "text/plain",
+        "application/x-www-form-urlencoded",
+        "multipart/form-data",
+    ] {
+        let (status, refused) = rig.import_as("sea.png", png(8, 8), kind).await;
+        assert_eq!(status, 415, "{kind}: {refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains("image/"),
+            "{refused}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

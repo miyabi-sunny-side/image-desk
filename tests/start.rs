@@ -229,3 +229,88 @@ fn an_argument_it_does_not_know_is_told_with_the_usage() {
     assert!(said.contains("--port"), "{said}");
     assert!(said.contains("usage: image-desk"), "{said}");
 }
+
+/// What the server answers to `method` at `path`, sent with `headers`: its status and body.
+async fn ask(
+    server: &Server,
+    method: reqwest::Method,
+    path: &str,
+    headers: &[(&str, String)],
+) -> (u16, String) {
+    let mut request = reqwest::Client::new().request(method, server.url(path));
+    for (name, value) in headers {
+        request = request.header(*name, value);
+    }
+    let answer = request.send().await.expect("the server answers");
+    let status = answer.status().as_u16();
+    (status, answer.text().await.expect("the answer has a body"))
+}
+
+#[tokio::test]
+async fn it_answers_the_names_it_is_opened_by_and_changes_nothing_for_another_site() {
+    let home = tempfile::tempdir().unwrap();
+    let server = Server::start(home.path(), |_| {});
+    let port = server.port;
+    let get = reqwest::Method::GET;
+    let mut names = vec![format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+    if let Ok(machine) = std::fs::read_to_string("/proc/sys/kernel/hostname") {
+        names.push(format!("{}:{port}", machine.trim()));
+    }
+    for host in names {
+        let (status, body) =
+            ask(&server, get.clone(), "/api/info", &[("host", host.clone())]).await;
+        assert_eq!(status, 200, "{host}: {body}");
+    }
+
+    // a name that points at the desk for a while
+    let rebound = format!("rebind.attacker.example:{port}");
+    for (method, path) in [
+        (get.clone(), "/api/info"),
+        (reqwest::Method::PUT, "/api/civitai/key"),
+    ] {
+        let (status, body) = ask(&server, method, path, &[("host", rebound.clone())]).await;
+        assert_eq!(status, 403, "{path}: {body}");
+        assert!(body.contains("hosts"), "{body}");
+    }
+
+    // a change sent by a page of another site
+    let own = format!("127.0.0.1:{port}");
+    let (status, body) = ask(
+        &server,
+        reqwest::Method::POST,
+        "/api/imports?name=x",
+        &[
+            ("host", own.clone()),
+            ("origin", "http://evil.example".to_owned()),
+            ("content-type", "text/plain".to_owned()),
+        ],
+    )
+    .await;
+    assert_eq!(status, 403, "{body}");
+    // and by the desk's own page, or by a program
+    for headers in [
+        vec![
+            ("origin", format!("http://{own}")),
+            ("sec-fetch-site", "same-origin".to_owned()),
+        ],
+        vec![],
+    ] {
+        let (status, body) = ask(
+            &server,
+            reqwest::Method::POST,
+            "/api/tags/dictionary/cancel",
+            &headers,
+        )
+        .await;
+        assert_eq!(status, 200, "{headers:?}: {body}");
+    }
+    let (status, _) = ask(&server, get, "/healthz", &[("host", rebound.clone())]).await;
+    assert_eq!(status, 200, "whoever asks is told it runs");
+    drop(server);
+    let log = std::fs::read_to_string(home.path().join("server.log")).unwrap();
+    assert_eq!(
+        log.matches("rebind.attacker.example").count(),
+        1,
+        "told once: {log}"
+    );
+}

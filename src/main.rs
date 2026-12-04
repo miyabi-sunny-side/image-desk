@@ -127,6 +127,7 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
             .map(image_desk::convert::Converter::new)
             .transpose()?,
         video_desk,
+        names: image_desk::guard::Names::here(&config.hosts),
     };
     let fetches = tokio::spawn(desk.loras.clone().work());
     let worker = tokio::spawn(

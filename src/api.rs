@@ -261,11 +261,25 @@ struct Brought {
 const NAME_MOST: usize = 200;
 
 /// `POST /api/imports?name=`: keeps the picture of the body (PNG, JPEG or WebP) on the shelf.
+/// The body is told to be a picture (`Content-Type: image/…`), which no form of another page
+/// can send.
 async fn import(
     State(desk): State<Desk>,
     Asking(brought): Asking<Brought>,
+    headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<FinalView>), Failure> {
+    let picture = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|kind| kind.to_str().ok())
+        .is_some_and(|kind| kind.trim_start().to_ascii_lowercase().starts_with("image/"));
+    if !picture {
+        return Err(Failure(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "the body is to be told a picture: Content-Type image/png, image/jpeg or image/webp"
+                .to_owned(),
+        ));
+    }
     let kept = crate::picture::imported(&body).map_err(bad)?;
     let name: String = brought
         .name

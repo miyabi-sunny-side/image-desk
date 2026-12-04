@@ -49,6 +49,10 @@ pub struct Config {
     /// nothing is converted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm: Option<Llm>,
+    /// More names the desk is opened by (`desk.example.ts.net`), beside this machine's name,
+    /// its IP addresses and `localhost`: a request to any other name is refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
 }
 
 /// An LLM of an API like `OpenAI`'s.
@@ -89,6 +93,7 @@ impl Default for Config {
             tag_sources: None,
             comfyui_models: None,
             llm: None,
+            hosts: Vec::new(),
         }
     }
 }
@@ -138,6 +143,14 @@ pub fn parse(text: &str) -> Result<Config, String> {
         .is_some_and(|folder| folder.trim().is_empty() || is_web(folder))
     {
         return Err("comfyui_models: give the path of a folder".to_owned());
+    }
+    if let Some(host) = config.hosts.iter().find(|host| {
+        host.is_empty()
+            || !host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+    }) {
+        return Err(format!("hosts: {host:?} is no name of a host"));
     }
     if let Some(llm) = &config.llm {
         if !is_web(&llm.url) {
@@ -313,6 +326,22 @@ mod tests {
     }
 
     #[test]
+    fn the_names_the_desk_is_opened_by_are_added_as_names_of_hosts() {
+        assert!(parse("").unwrap().hosts.is_empty());
+        let config = parse("hosts: [desk.example.ts.net, my-pc]\n").unwrap();
+        assert_eq!(config.hosts, ["desk.example.ts.net", "my-pc"]);
+        for wrong in [
+            "hosts: ['']",
+            "hosts: [http://desk.example]",
+            "hosts: ['desk:5020']",
+            "hosts: ['a b']",
+        ] {
+            let error = parse(wrong).expect_err(wrong);
+            assert!(error.contains("hosts"), "{wrong}: {error}");
+        }
+    }
+
+    #[test]
     fn an_unknown_setting_is_refused_by_its_name() {
         let error = parse("comfyui_url: http://127.0.0.1:8188\n").unwrap_err();
         assert!(error.contains("comfyui_url"), "{error}");
@@ -365,6 +394,7 @@ mod tests {
                 api_key: Some("secret".to_owned()),
                 timeout: None,
             }),
+            hosts: vec!["desk.example.ts.net".to_owned()],
         };
         assert_eq!(parse(&text(&config)), Ok(config));
         assert!(

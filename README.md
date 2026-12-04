@@ -227,6 +227,7 @@ places of the user's system, unless the command line names others.
   | `comfyui_models` | none | The `models` folder of the ComfyUI the server draws with (a path relative to the folder of the settings file, or an absolute one), into whose `loras/image-desk/` [LoRAs](#loras) are installed. Without it no LoRA is installed; everything else works. |
   | `llm` | none | An LLM of an API like OpenAI's that [converts prompts](#converting-prompts) when asked: `url` (the base of its API, which `/chat/completions` follows, such as `http://127.0.0.1:8000/v1`), and as needed `model`, `api_key` (sent as a bearer token, and told nowhere else) and `timeout` (seconds, 120 when not told). Without it, nothing is converted; everything else works. |
   | `tag_sources` | none | A file of the form of [`tags.yaml`](tags.yaml) (a path relative to the folder of the settings file) that pins the sources of the [tag dictionary](#tag-dictionary) instead of the built-in one, for example to fetch them from a mirror. |
+  | `hosts` | none | More names the server is opened by, such as `desk.example.ts.net` (letters, digits, `.`, `-` and `_`), beside those it always answers: see [Names it answers](#names-it-answers). |
 
   ```yaml
   comfyui: http://127.0.0.1:8188
@@ -257,6 +258,26 @@ places of the user's system, unless the command line names others.
 
 `IMAGE_DESK_RESTRICTED_CATEGORIES` takes `on`, `true` or `1`, and `off`, `false` or `0`. Any
 other value, an empty one included, stops the start with the variable named.
+
+### Names it answers
+
+The server has no login, so it checks where each request comes from instead:
+
+- It answers a request to an IP address (`127.0.0.1`, `192.168.1.10`, `[::1]`), to `localhost`,
+  to the name of the machine it runs on and that name with `.local` (`agent-hub`,
+  `agent-hub.local`), and to the names the setting `hosts` adds; the port is not looked at. A
+  request to any other name, such as one that points at the machine only for a while (DNS
+  rebinding), is refused with 403 and a reason that names the setting to add it to, and the
+  log tells each name refused once. A request without a `Host` is refused with 400.
+  `GET /healthz` answers whatever the name.
+- A request that changes something (any but `GET`, `HEAD` and `OPTIONS`) is refused with 403
+  when it comes from a page of another site: its `Origin` names another host or port than the
+  one it is sent to, or the browser tells it is cross-site (`Sec-Fetch-Site`). A request
+  without an `Origin`, as programs and other servers send them, goes through.
+- A picture brought (`POST /api/imports`) is to be told to be one (`Content-Type: image/…`),
+  which no form of another page can send; else 415.
+- No answer is shown in a frame of another page (`X-Frame-Options: DENY` and
+  `Content-Security-Policy: frame-ancestors 'none'`).
 
 ## HTTP API
 
@@ -289,7 +310,7 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `POST /api/edits` | Has a model that [edits pictures](#edits) make finished pictures: `{"model", "inputs"?, "prompt", "width"?, "height"?, "count", "seed"?}`, `inputs` being ids of the shelf in the order the prompt counts them. Answers 201 with the edit (`id`, `created`, `recipe`, `finals`), 404 when an input is not on the shelf, 409 when one is not drawn yet. |
 | `GET /api/edits/{id}` | One edit with its finished pictures. |
 | `POST /api/inpaints` | Has a model of SDXL draw a finished picture again where a mask paints ([Inpaints](#inpaints)): `{"picture", "mask", "model", "positive", "negative"?, "strength"?, "count", "seed"?}`, `mask` being a PNG of the size of the picture, white where it is drawn again, as a data URL (`data:image/png;base64,...`) or base64. Answers 201 with an edit (its `recipe` has the `strength` and the picture as its one input), 400 when the mask or the model will not do, 404 when the picture is not on the shelf, and 409 while ComfyUI lacks the nodes it is drawn with. |
-| `POST /api/imports?name=` | Keeps the picture of the body (PNG, JPEG or WebP) on the shelf. Answers 201 with it, or 400 when it is of another kind, broken or too large. |
+| `POST /api/imports?name=` | Keeps the picture of the body (PNG, JPEG or WebP, sent as `Content-Type: image/…`) on the shelf. Answers 201 with it, 415 when it is not told to be a picture, or 400 when it is of another kind, broken or too large. |
 | `GET /api/characters` | The [characters](#characters), the last changed first, each as `GET /api/characters/{id}` tells it. |
 | `POST /api/characters` | Keeps a character: `{"name", "reading"?, "memo"?, "tags"?, "description"?, "voice_id"?, "pictures"?: [{"id", "role"?}]}`. Answers 201, 409 when another character has the name or a picture is not drawn, 404 when a picture is not on the shelf. |
 | `GET /api/characters/{id}` | A character: its `id`, `name`, `reading`, `memo`, `tags`, `description`, `voice_id`, `created`, `updated`, and its `pictures` in their order, each with its `id`, `role`, `width`, `height` and where it is fetched whole (`picture`) and small (`small`). |

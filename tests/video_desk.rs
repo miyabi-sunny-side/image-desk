@@ -288,7 +288,8 @@ impl Asker {
     /// Brings a PNG onto the shelf, and answers with its id.
     async fn import(&self, bytes: Vec<u8>) -> i64 {
         let url = self.server.url("/api/imports?name=sample.png");
-        let (status, imported) = self.answer(self.http.post(url).body(bytes)).await;
+        let request = self.http.post(url).header("content-type", "image/png");
+        let (status, imported) = self.answer(request.body(bytes)).await;
         assert_eq!(status, 201, "{imported}");
         imported["id"].as_i64().expect("an id")
     }

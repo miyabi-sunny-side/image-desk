@@ -7,6 +7,7 @@ pub mod convert;
 pub mod db;
 pub mod fetch;
 pub mod graph;
+pub mod guard;
 pub mod history;
 pub mod jobs;
 pub mod loras;
@@ -60,6 +61,8 @@ pub struct Desk {
     pub converter: Option<convert::Converter>,
     /// The video-desk pictures are handed on to, when the environment gives its address.
     pub video_desk: Option<video_desk::VideoDesk>,
+    /// The names the desk is opened by, but the IP addresses: see [`guard`].
+    pub names: guard::Names,
 }
 
 /// What the page is told of the desk that answers.
@@ -73,6 +76,7 @@ struct Info {
 }
 
 pub fn app(desk: Desk) -> Router {
+    let guard = guard::Guard::new(desk.names.clone());
     let api = Router::new()
         .route("/info", get(info))
         .route("/models", get(models))
@@ -88,6 +92,7 @@ pub fn app(desk: Desk) -> Router {
         .route("/api/", axum::routing::any(api_not_found))
         .nest("/api", api)
         .fallback_service(get(ui))
+        .layer(axum::middleware::from_fn_with_state(guard, guard::guard))
         .layer(TraceLayer::new_for_http())
         .with_state(desk)
 }
@@ -184,14 +189,129 @@ mod tests {
             loras: Loras::new(crate::db::memory(), None, switches.restricted_categories).unwrap(),
             converter: None,
             video_desk: None,
+            names: crate::guard::Names::new(Some("agent-hub"), &[]),
         }
     }
 
-    async fn get(uri: &str) -> axum::response::Response {
+    /// What the desk answers to `method` at `uri` with the `headers` given.
+    async fn ask(method: &str, uri: &str, headers: &[(&str, &str)]) -> axum::response::Response {
+        let mut request = Request::builder().method(method).uri(uri);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
         app(desk(Switches::default()))
-            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .oneshot(request.body(Body::empty()).unwrap())
             .await
             .unwrap()
+    }
+
+    async fn get(uri: &str) -> axum::response::Response {
+        ask("GET", uri, &[("host", "127.0.0.1:5020")]).await
+    }
+
+    async fn said(response: axum::response::Response) -> String {
+        String::from_utf8(
+            to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_desk_answers_the_names_it_is_opened_by_alone() {
+        for host in [
+            "127.0.0.1:5020",
+            "192.168.1.20:5020",
+            "[::1]:5020",
+            "localhost:5020",
+            "agent-hub:5020",
+            "Agent-Hub.local",
+        ] {
+            let response = ask("GET", "/api/info", &[("host", host)]).await;
+            assert_eq!(response.status(), StatusCode::OK, "{host}");
+        }
+        let refused = ask(
+            "GET",
+            "/api/info",
+            &[("host", "rebind.attacker.example:5020")],
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        let why = said(refused).await;
+        assert!(
+            why.contains("rebind.attacker.example") && why.contains("hosts"),
+            "{why}"
+        );
+        let page = ask("GET", "/", &[("host", "rebind.attacker.example:5020")]).await;
+        assert_eq!(page.status(), StatusCode::FORBIDDEN);
+        assert!(
+            !said(page).await.contains("<!doctype html>"),
+            "not the page"
+        );
+        assert_eq!(
+            ask("GET", "/api/info", &[]).await.status(),
+            StatusCode::BAD_REQUEST,
+            "no host"
+        );
+        assert_eq!(
+            ask("GET", "/api/info", &[("host", "a b")]).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        // whoever asks is told whether it runs
+        assert_eq!(
+            ask("GET", "/healthz", &[("host", "anything.example")])
+                .await
+                .status(),
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn a_change_from_a_page_of_another_site_is_refused_and_one_of_the_desk_goes_through() {
+        let host = ("host", "agent-hub:5020");
+        let refused = ask(
+            "POST",
+            "/api/tags/dictionary/cancel",
+            &[host, ("origin", "http://evil.example")],
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert!(said(refused).await.contains("evil.example"));
+        let refused = ask(
+            "DELETE",
+            "/api/civitai/key",
+            &[host, ("sec-fetch-site", "cross-site")],
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        for headers in [
+            vec![
+                host,
+                ("origin", "http://agent-hub:5020"),
+                ("sec-fetch-site", "same-origin"),
+            ],
+            vec![host],
+        ] {
+            let response = ask("POST", "/api/tags/dictionary/cancel", &headers).await;
+            assert_eq!(response.status(), StatusCode::OK, "{headers:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_the_desk_answers_is_shown_in_a_frame_of_another_page() {
+        for response in [
+            get("/").await,
+            get("/api/info").await,
+            ask("GET", "/api/info", &[("host", "evil.example")]).await,
+        ] {
+            assert_eq!(response.headers()["x-frame-options"], "DENY");
+            assert_eq!(
+                response.headers()["content-security-policy"],
+                "frame-ancestors 'none'"
+            );
+        }
     }
 
     #[tokio::test]
@@ -234,6 +354,7 @@ mod tests {
                 Request::builder()
                     .method("POST")
                     .uri("/gacha")
+                    .header("host", "127.0.0.1:5020")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -318,6 +439,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .uri("/api/info")
+                        .header("host", "127.0.0.1:5020")
                         .body(Body::empty())
                         .unwrap(),
                 )

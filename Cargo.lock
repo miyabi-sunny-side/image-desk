@@ -3171,7 +3171,7 @@ dependencies = [
 
 [[package]]
 name = "image-desk"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "csv",
@@ -3221,7 +3221,7 @@ dependencies = [
 
 [[package]]
 name = "image-desk-launcher"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-channel",
  "flate2",

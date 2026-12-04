@@ -952,7 +952,15 @@ mod tests {
     fn desk(on: bool) -> (tempfile::TempDir, Connection) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(dictionary::FILE);
-        dictionary::write(&path, &entries(), "v1", &AtomicBool::new(false), |_, _| {}).unwrap();
+        dictionary::write(
+            &path,
+            &entries(),
+            "v1",
+            1,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
         let conn = crate::db::memory();
         let installed = attach(&conn, &path, on)
             .unwrap()
@@ -1036,7 +1044,7 @@ mod tests {
         ));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(dictionary::FILE);
-        dictionary::write(&path, &entries, "v1", &AtomicBool::new(false), |_, _| {}).unwrap();
+        dictionary::write(&path, &entries, "v1", 1, &AtomicBool::new(false), |_, _| {}).unwrap();
         let conn = crate::db::memory();
         attach(&conn, &path, false).unwrap();
         // 80 from the beginning against 700 from inside
@@ -1401,7 +1409,15 @@ mod tests {
         assert_eq!(searched(&conn, "kougan"), ["red_eyes"]);
         assert_eq!(searched(&conn, "akage"), Vec::<String>::new());
         let path = dir.path().join("next.sqlite3");
-        dictionary::write(&path, &entries(), "v2", &AtomicBool::new(false), |_, _| {}).unwrap();
+        dictionary::write(
+            &path,
+            &entries(),
+            "v2",
+            2,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
         assert_eq!(
             attach(&conn, &path, false)
                 .unwrap()
@@ -1476,7 +1492,15 @@ mod tests {
     fn a_dictionary_of_another_form_is_not_attached() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(dictionary::FILE);
-        dictionary::write(&path, &entries(), "v1", &AtomicBool::new(false), |_, _| {}).unwrap();
+        dictionary::write(
+            &path,
+            &entries(),
+            "v1",
+            1,
+            &AtomicBool::new(false),
+            |_, _| {},
+        )
+        .unwrap();
         Connection::open(&path)
             .unwrap()
             .execute("UPDATE meta SET value = '999' WHERE key = 'format'", [])

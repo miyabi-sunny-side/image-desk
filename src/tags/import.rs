@@ -111,6 +111,7 @@ pub fn build(
     work: &Path,
     part: &Path,
     pins: &Pins,
+    built: i64,
     stop: &AtomicBool,
     tell: &impl Fn(Stage, Option<&'static str>, u64, u64),
 ) -> Result<Written, String> {
@@ -134,9 +135,16 @@ pub fn build(
     });
     drop((translated, grouped, reader));
     tell(Stage::Writing, None, 0, 0);
-    dictionary::write(part, &entries, &pins.version(), stop, |done, total| {
-        tell(Stage::Writing, None, done, total);
-    })
+    dictionary::write(
+        part,
+        &entries,
+        &pins.version(),
+        built,
+        stop,
+        |done, total| {
+            tell(Stage::Writing, None, done, total);
+        },
+    )
 }
 
 /// Unpacks the zip archive at `file` into the folder `into`, made anew, and answers with the

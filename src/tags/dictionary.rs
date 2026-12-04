@@ -138,8 +138,17 @@ pub struct Written {
     pub terms: usize,
 }
 
-/// Writes a dictionary of `entries`, made from the pins of `version`, at `path`, telling each
-/// step to `told` (rows done, rows in all). It stops when `stop` is set.
+/// When a dictionary made `now` is told to have been made: then, but after the one in use (made
+/// `in_use`), so that a dictionary made anew is told apart from it, which the page reads the
+/// lists again by, even in the same millisecond or with the clock put back.
+#[must_use]
+pub fn made_at(now: i64, in_use: Option<i64>) -> i64 {
+    in_use.map_or(now, |was| now.max(was + 1))
+}
+
+/// Writes a dictionary of `entries`, made from the pins of `version` and told to have been made
+/// at `built`, at `path`, telling each step to `told` (rows done, rows in all). It stops when
+/// `stop` is set.
 ///
 /// # Errors
 ///
@@ -149,6 +158,7 @@ pub fn write(
     path: &Path,
     entries: &[Entry],
     version: &str,
+    built: i64,
     stop: &AtomicBool,
     mut told: impl FnMut(u64, u64),
 ) -> Result<Written, String> {
@@ -229,7 +239,7 @@ pub fn write(
         for (key, value) in [
             ("version", version.to_owned()),
             ("format", super::pins::FORMAT.to_string()),
-            ("built", crate::jobs::now().to_string()),
+            ("built", built.to_string()),
             ("tags", written.tags.to_string()),
             ("hidden", written.hidden.to_string()),
         ] {
@@ -292,6 +302,22 @@ const STEP: u64 = 10_000;
 mod tests {
     use super::*;
     use crate::tags::restricted::Kind;
+
+    #[test]
+    fn a_dictionary_made_anew_is_told_apart_from_the_one_in_use_by_when_it_was_made() {
+        assert_eq!(made_at(5_000, None), 5_000);
+        assert_eq!(made_at(5_000, Some(3_000)), 5_000);
+        assert_eq!(
+            made_at(5_000, Some(5_000)),
+            5_001,
+            "in the same millisecond"
+        );
+        assert_eq!(
+            made_at(5_000, Some(9_000)),
+            9_001,
+            "with the clock put back"
+        );
+    }
 
     fn texts(terms: &[Term], field: Field, place: Place) -> Vec<&str> {
         let mut texts: Vec<&str> = terms
@@ -394,6 +420,7 @@ mod tests {
             &path,
             &entries,
             "v1",
+            1_000,
             &AtomicBool::new(false),
             |done, all| {
                 steps.push((done, all));
@@ -446,6 +473,7 @@ mod tests {
             &path,
             &[entry("lighthouse", 1, false)],
             "v2",
+            2_000,
             &AtomicBool::new(false),
             |_, _| {},
         )
@@ -461,6 +489,7 @@ mod tests {
             &path,
             &[entry("lighthouse", 1, false)],
             "v3",
+            3_000,
             &AtomicBool::new(true),
             |_, _| {},
         )

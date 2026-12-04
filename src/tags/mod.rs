@@ -307,6 +307,14 @@ impl Tags {
             &step,
         )
         .await?;
+        let in_use = self
+            .shared
+            .installed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|installed| installed.built);
+        let built = dictionary::made_at(now(), in_use);
         let tags = self.clone();
         let written = tokio::task::spawn_blocking(move || {
             let step = |stage, source, done, total| tags.step(stage, source, done, total);
@@ -314,6 +322,7 @@ impl Tags {
                 &tags.shared.state.join(import::WORK),
                 &part(&tags.shared.state),
                 &tags.shared.pins,
+                built,
                 &tags.shared.stop,
                 &step,
             )

@@ -1084,7 +1084,8 @@ bin/verify --force  # also the stages that passed on the same files before
 (`client/src/**/*.test.ts`), and the Rust integration tests. Stages that do not wait for each
 other run side by side, and a stage is not run again on files it passed on. The logs of the
 stages are in `target/verify/`; a stage that failed tells on its line the tests that failed (or
-the last line of its log), with the end of its log below. Run it before every commit: GitHub
+the last line of its log), under it where each panicked and what it saw, and then the end of its
+log. Run it before every commit: GitHub
 Actions does not run these checks.
 
 Two scripts keep it quick. [`bin/page-build`](bin/page-build) builds the page as `npm run build`

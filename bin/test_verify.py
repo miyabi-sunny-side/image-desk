@@ -142,6 +142,41 @@ class Why(unittest.TestCase):
         ])
         self.assertEqual(verify.why(log), "failed: queue_waits; the menu hangs from its button")
 
+    def test_a_failed_test_tells_where_it_panicked_and_what_it_saw_each_once(self):
+        failed = "\n".join([
+            "---- fetch_stays stdout ----",
+            "",
+            "thread 'fetch_stays' (1302144) panicked at tests/tags.rs:583:5:",
+            "assertion `left != right` failed",
+            "  left: Number(17)",
+            " right: Number(17)",
+            "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+            "",
+        ])
+        log = "\n".join([
+            "test fetch_stays ... FAILED",
+            "test the menu hangs ... FAILED: 375x640: the picture goes below the viewer",
+            failed,
+            "---- Running tests tags failed ----",
+            failed,
+        ])
+        self.assertEqual(
+            verify.panics(log),
+            [
+                ("the menu hangs", ["375x640: the picture goes below the viewer"]),
+                (
+                    "fetch_stays",
+                    [
+                        "panicked at tests/tags.rs:583:5:",
+                        "assertion `left != right` failed",
+                        "  left: Number(17)",
+                        " right: Number(17)",
+                    ],
+                ),
+            ],
+        )
+        self.assertEqual(verify.panics("test a ... ok\n"), [])
+
     def test_another_tells_its_last_line(self):
         self.assertEqual(verify.why("Checking image-desk\nerror: could not compile `image-desk`\n\n"), "error: could not compile `image-desk`")
         self.assertEqual(verify.why(""), "")

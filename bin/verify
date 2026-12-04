@@ -225,6 +225,34 @@ def why(log):
     return lines[-1] if lines else ""
 
 
+def panics(log):
+    """What each test that failed told, each once: for libtest where it panicked and the lines
+    after (as far as four), for the page tests the reason on the line that tells it failed."""
+    told = {}
+    lines = log.splitlines()
+    for at, line in enumerate(lines):
+        page = re.match(r"test (.+?) \.\.\. FAILED: (.*)$", line)
+        if page and page.group(1) not in told:
+            told[page.group(1)] = [page.group(2)]
+            continue
+        section = re.match(r"---- (.+?) stdout ----$", line)
+        if not section or section.group(1) in told:
+            continue
+        said = []
+        for after in lines[at + 1:]:
+            if after.startswith("----") or (said and (not after.strip() or after.startswith("note:"))):
+                break
+            if not said and "panicked at" in after:
+                said.append(after[after.index("panicked at"):])
+            elif said:
+                said.append(after)
+            if len(said) == 4:
+                break
+        if said:
+            told[section.group(1)] = said
+    return list(told.items())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", nargs="?", choices=["quick", "full"], default="full")
@@ -255,6 +283,10 @@ def main():
             continue
         log = (MEMO / f"{name}.log").read_text(errors="replace")
         print(f"{name:12} {result:8} {seconds:6.1f}s  {why(log)}")
+        for test, said in panics(log):
+            print(f"  {test}:")
+            for line in said:
+                print(f"    {line[:300]}")
         sys.stdout.write(log[-8000:])
     print(f"{args.stage:12} {'FAILED' if failed else 'ok':8} {time.monotonic() - began:6.1f}s")
     return 1 if failed else 0

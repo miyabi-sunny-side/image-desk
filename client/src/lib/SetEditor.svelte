@@ -1,0 +1,183 @@
+<script lang="ts">
+  // A prompt set kept or changed: its label, its reading, and its prompt, written with the
+  // candidates as a prompt is. A label another set has is refused, and told so.
+  import { tick, untrack } from "svelte";
+
+  import { Refused, createSet, updateSet, type PromptSet } from "./api";
+  import Modal from "./Modal.svelte";
+  import PromptField from "./PromptField.svelte";
+
+  let {
+    set = null,
+    body: given = "",
+    onclose,
+  }: {
+    /** The set changed, null for a new one. */
+    set?: PromptSet | null;
+    /** The prompt a new set begins with. */
+    body?: string;
+    /** Closes it; `saved` the set kept, if one was. */
+    onclose: (saved: PromptSet | null) => void;
+  } = $props();
+
+  // what the dialog begins with, not followed afterwards
+  const start = untrack(() => ({ set, given }));
+  let label = $state(start.set?.label ?? "");
+  let reading = $state(start.set?.reading ?? "");
+  let body = $state(start.set?.body ?? start.given);
+  let errors = $state<{ label?: string; reading?: string; body?: string }>({});
+  let failed = $state<string | null>(null);
+  let saving = $state(false);
+
+  $effect(() => {
+    void tick().then(() => document.getElementById("set-label")?.focus());
+  });
+
+  async function onsubmit(event: SubmitEvent) {
+    event.preventDefault();
+    if (saving) {
+      return;
+    }
+    errors = {};
+    failed = null;
+    if (label.trim() === "") {
+      errors = { label: "ラベルを書いてください" };
+    } else if (body.trim() === "") {
+      errors = { body: "中身を書いてください" };
+    }
+    if (Object.keys(errors).length > 0) {
+      return;
+    }
+    saving = true;
+    const asked = {
+      label: label.trim(),
+      body,
+      ...(reading.trim() === "" ? {} : { reading: reading.trim() }),
+    };
+    try {
+      const kept =
+        start.set === null
+          ? await createSet(asked)
+          : await updateSet(start.set.id, asked);
+      onclose(kept);
+    } catch (error) {
+      if (error instanceof Refused && error.status === 409) {
+        errors = {
+          label: "同じラベルのセットがあります。別のラベルにしてください",
+        };
+      } else if (
+        error instanceof Refused &&
+        error.status === 400 &&
+        error.message.startsWith("reading")
+      ) {
+        errors = { reading: "読みはかなで書いてください" };
+      } else {
+        failed = error instanceof Error ? error.message : String(error);
+      }
+    } finally {
+      saving = false;
+    }
+  }
+</script>
+
+<Modal
+  title={start.set === null ? "セットとして保存" : "セットを変える"}
+  size="wide"
+  onclose={() => onclose(null)}
+>
+  <form class="set-editor" {onsubmit} novalidate>
+    <div class="field">
+      <label class="label" for="set-label">ラベル</label>
+      <input
+        id="set-label"
+        type="text"
+        autocomplete="off"
+        data-autofocus
+        bind:value={label}
+        aria-invalid={errors.label === undefined ? undefined : "true"}
+        aria-describedby={errors.label === undefined
+          ? undefined
+          : "set-label-error"}
+      />
+      {#if errors.label !== undefined}
+        <p class="error" id="set-label-error">{errors.label}</p>
+      {/if}
+    </div>
+    <div class="field">
+      <label class="label" for="set-reading">読み（かな・任意）</label>
+      <input
+        id="set-reading"
+        type="text"
+        autocomplete="off"
+        bind:value={reading}
+        aria-invalid={errors.reading === undefined ? undefined : "true"}
+        aria-describedby={errors.reading === undefined
+          ? undefined
+          : "set-reading-error"}
+      />
+      {#if errors.reading !== undefined}
+        <p class="error" id="set-reading-error">{errors.reading}</p>
+      {/if}
+    </div>
+    <PromptField
+      id="set-body"
+      label="中身"
+      rows={4}
+      bind:value={body}
+      error={errors.body}
+    />
+    {#if failed !== null}
+      <p class="error" role="alert">保存できませんでした: {failed}</p>
+    {/if}
+    <div class="actions">
+      <button class="btn" type="button" onclick={() => onclose(null)}>
+        キャンセル
+      </button>
+      <button class="btn" type="submit" aria-busy={saving}>
+        {#if saving}<span class="spinner" aria-hidden="true"></span>{/if}保存
+      </button>
+    </div>
+  </form>
+</Modal>
+
+<style lang="sass">
+  .set-editor
+    display: flex
+    flex-direction: column
+    gap: var(--sp-4)
+
+  .field
+    display: flex
+    flex-direction: column
+    gap: var(--sp-1)
+
+  .label
+    font-size: var(--fs-md)
+    font-weight: 500
+    line-height: 1.2
+
+  input
+    min-height: 44px
+    padding: var(--sp-2) var(--sp-3)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface)
+    color: var(--c-on-surface)
+    font: inherit
+
+    &:focus-visible
+      border-color: var(--c-accent)
+
+    &[aria-invalid="true"]
+      border-color: var(--c-danger)
+
+  .error
+    margin: 0
+    color: var(--c-danger)
+    font-size: var(--fs-sm)
+
+  .actions
+    display: flex
+    justify-content: flex-end
+    gap: var(--sp-2)
+</style>

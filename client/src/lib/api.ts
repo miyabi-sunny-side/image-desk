@@ -503,3 +503,83 @@ export async function findTags(
     (one): one is TagCompletion => one.kind === "tag",
   );
 }
+
+/** A prompt set: a prompt kept under a label, to put in by it. */
+export interface PromptSet {
+  id: number;
+  label: string;
+  reading: string | null;
+  body: string;
+  created: number;
+  updated: number;
+}
+
+/** What a prompt set is kept with. */
+export interface SetGiven {
+  label: string;
+  reading?: string;
+  body: string;
+}
+
+export async function fetchSets(): Promise<PromptSet[]> {
+  const answer = await requestJson<{ sets: PromptSet[] }>("/api/sets");
+  return answer.sets;
+}
+
+/** Keeps a new prompt set; a label another set has is refused (409). */
+export function createSet(given: SetGiven): Promise<PromptSet> {
+  return send("POST", "/api/sets", given);
+}
+
+export function updateSet(id: number, given: SetGiven): Promise<PromptSet> {
+  return send("PUT", `/api/sets/${id}`, given);
+}
+
+export async function deleteSet(id: number): Promise<void> {
+  await send("DELETE", `/api/sets/${id}`);
+}
+
+/** A prompt asked for before, with what it was drawn with last. */
+export interface HistoryEntry {
+  id: number;
+  positive: string;
+  negative: string;
+  model: string;
+  width: number;
+  height: number;
+  count: number;
+  seed: number;
+  uses: number;
+  first_used: number;
+  last_used: number;
+  gacha: number | null;
+  picture: { kind: string; id: number; url: string } | null;
+}
+
+/** How many entries of the history a search reads at a time. */
+export const HISTORY_READ = 30;
+
+/** The entries of the history holding every word of `typed`, the last used first, from
+ * `offset` on. */
+export async function fetchHistory(
+  typed: string,
+  offset: number,
+  signal?: AbortSignal,
+): Promise<HistoryEntry[]> {
+  const query = new URLSearchParams({
+    offset: String(offset),
+    limit: String(HISTORY_READ),
+  });
+  if (typed.trim() !== "") {
+    query.set("q", typed);
+  }
+  const answer = await requestJson<{ history: HistoryEntry[] }>(
+    `/api/history?${query}`,
+    signal,
+  );
+  return answer.history;
+}
+
+export async function deleteHistory(id: number): Promise<void> {
+  await send("DELETE", `/api/history/${id}`);
+}

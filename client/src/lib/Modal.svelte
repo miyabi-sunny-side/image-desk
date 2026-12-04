@@ -43,7 +43,8 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
-    if (!topmost()) {
+    // a key a field in it has used (a list of candidates closed or chosen from) is its
+    if (!topmost() || event.defaultPrevented) {
       return;
     }
     if (event.key === "Escape") {

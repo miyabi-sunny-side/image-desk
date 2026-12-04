@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
 
-  import type { Gacha } from "./lib/api";
+  import type { Gacha, HistoryEntry } from "./lib/api";
   import CandidateViewer from "./lib/CandidateViewer.svelte";
   import { desk, loadDesk } from "./lib/desk.svelte";
   import { form } from "./lib/draft.svelte";
@@ -22,6 +22,9 @@
   import { fields } from "./lib/fields.svelte";
   import { panels } from "./lib/panels.svelte";
   import TagBrowser from "./lib/TagBrowser.svelte";
+  import HistoryModal from "./lib/HistoryModal.svelte";
+  import SetEditor from "./lib/SetEditor.svelte";
+  import SetsScreen from "./lib/SetsScreen.svelte";
 
   type Region = "candidates" | "finals";
 
@@ -190,6 +193,12 @@
       return;
     }
     const target = event.target instanceof Element ? event.target : null;
+    // the history opens wherever the keys are, and the page is not loaded again
+    if (action(event, editable(target) ? "field" : "list") === "history") {
+      event.preventDefault();
+      openHistory();
+      return;
+    }
     // the list of the keys opens over a viewer as well
     if (
       !keysOpen &&
@@ -218,7 +227,12 @@
         return;
       }
       const act = action(event, "field");
-      if (act === "submit") {
+      if (act === "save") {
+        event.preventDefault();
+        if (target?.id === "positive" || target?.id === "negative") {
+          panels.save(target.id);
+        }
+      } else if (act === "submit") {
         event.preventDefault();
         void form.submit(models.chosen);
       } else if (act === "leave") {
@@ -284,6 +298,46 @@
     }
   }
 
+  /** What held the keys before the history opened. */
+  let beforeHistory: HTMLElement | null = null;
+
+  /** Opens the history over the gachas, or puts the keys in it when it is open. */
+  function openHistory() {
+    if (panels.history) {
+      document.getElementById("history-search")?.focus();
+      return;
+    }
+    if (router.screen !== "gacha") {
+      go("gacha");
+    }
+    beforeHistory =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    panels.history = true;
+  }
+
+  function closeHistory() {
+    panels.history = false;
+    const to = beforeHistory;
+    beforeHistory = null;
+    void tick().then(() => (to?.isConnected ? to : form.prompt)?.focus());
+  }
+
+  async function recall(entry: HistoryEntry, whole: boolean) {
+    panels.history = false;
+    beforeHistory = null;
+    await tick();
+    form.recall(entry, whole);
+  }
+
+  /** The set kept, or not: the keys go back to the prompt it came from. */
+  function saved() {
+    const from = panels.saving?.from ?? "positive";
+    panels.saving = null;
+    void tick().then(() => fields.element(from)?.focus());
+  }
+
   // the panel is of the gachas
   $effect(() => {
     if (router.screen !== "gacha") {
@@ -322,6 +376,16 @@
   {activity}
   screens={[
     {
+      label: "プロンプト履歴",
+      current: false,
+      onopen: openHistory,
+    },
+    {
+      label: "プロンプトセット",
+      current: router.screen === "sets",
+      onopen: () => go("sets"),
+    },
+    {
       label: "設定",
       current: router.screen === "settings",
       onopen: () => go("settings"),
@@ -348,6 +412,8 @@
     </div>
   {:else if router.screen === "settings"}
     <Settings />
+  {:else if router.screen === "sets"}
+    <SetsScreen />
   {:else}
     <aside class="side">
       <GachaForm />
@@ -375,6 +441,14 @@
     onmove={(id) => openFinal(id)}
     onclose={closeViewer}
   />
+{/if}
+
+{#if panels.history && desk.state === "ready"}
+  <HistoryModal {now} onrestore={recall} onclose={closeHistory} />
+{/if}
+
+{#if panels.saving !== null}
+  <SetEditor body={panels.saving.body} onclose={saved} />
 {/if}
 
 {#if keysOpen}

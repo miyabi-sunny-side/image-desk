@@ -8,6 +8,7 @@
 
   import { completions, type Completion } from "./api";
   import { caretPoint } from "./caret";
+  import { portal } from "./portal";
   import { pageWriting, write } from "./editing";
   import { fields, type FieldId } from "./fields.svelte";
   import { completing, typing, type ListState } from "./keys";
@@ -31,9 +32,9 @@
     element = $bindable(null),
     aside,
   }: {
-    id: FieldId;
+    id: string;
     label: string;
-    /** What stands beside the label, given the field's id. */
+    /** What stands beside the label of a prompt of the form, given which it is. */
     aside?: Snippet<[FieldId]>;
     value?: string;
     rows?: number;
@@ -61,10 +62,19 @@
   let asked = 0;
   let asking: AbortController | null = null;
 
+  /** Which prompt of the form this is, if it is one. */
+  const prompt: FieldId | null = $derived(
+    id === "positive" || id === "negative" ? id : null,
+  );
+
   // known as a prompt field of the page while it is there
   $effect(() => {
-    fields.register(id, element);
-    return () => fields.register(id, null);
+    const which = prompt;
+    if (which === null) {
+      return;
+    }
+    fields.register(which, element);
+    return () => fields.register(which, null);
   });
 
   function close() {
@@ -228,7 +238,7 @@
 <div class="field">
   <div class="label-row">
     <label class="label" for={id}>{label}</label>
-    {@render aside?.(id)}
+    {#if aside !== undefined && prompt !== null}{@render aside(prompt)}{/if}
   </div>
   <textarea
     {id}
@@ -244,7 +254,11 @@
     aria-invalid={error === undefined ? undefined : "true"}
     aria-describedby={error === undefined ? undefined : `${id}-error`}
     {oninput}
-    onfocus={() => (fields.last = id)}
+    onfocus={() => {
+      if (prompt !== null) {
+        fields.last = prompt;
+      }
+    }}
     onclick={close}
     {onkeydown}
     onscroll={position}
@@ -255,6 +269,7 @@
       id={listId}
       role="listbox"
       aria-label="{label}の候補"
+      use:portal
       bind:this={list}
       style:left={place === null ? undefined : `${place.left}px`}
       style:top={place === null ? undefined : `${place.top}px`}
@@ -339,7 +354,8 @@
   // the candidates by the caret, within the window (DESIGN.md, 語を探す欄)
   .candidates
     position: fixed
-    z-index: 15
+    // over a dialog, for the prompt of a set
+    z-index: 25
     width: min(420px, calc(100vw - 16px))
     max-height: min(320px, 50dvh)
     margin: 0

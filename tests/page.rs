@@ -85,6 +85,14 @@ const TESTS: &[Test] = &[
         sent_text_in_its_place
     ),
     test!(
+        "Ctrl+R opens the history from the page and from a field without loading the page again, and a prompt brought back is undone by Ctrl+Z",
+        history_by_ctrl_r
+    ),
+    test!(
+        "the candidates of the prompt of a set open under the caret's line over its dialog, within the window",
+        candidates_in_a_dialog
+    ),
+    test!(
         "a gacha drawn from a narrow window is brought into view, with the keys on its first cell",
         drawn_in_a_narrow_window
     ),
@@ -895,10 +903,10 @@ async fn settings_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
 /// by the browser's own wrapping: a copy of the field as wide, holding the text up to a place,
 /// is as high as the lines up to there.
 const LIST_JS: &str = "
-const [start] = arguments;
-const list = document.querySelector('#positive-candidates');
+const [start, id] = arguments;
+const list = document.getElementById(`${id}-candidates`);
 if (!list || list.style.visibility === 'hidden') return null;
-const field = document.querySelector('#positive');
+const field = document.getElementById(id);
 const style = getComputedStyle(field);
 const line = parseFloat(style.lineHeight);
 const pads = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
@@ -971,7 +979,7 @@ fn assert_by_the_caret(at: &Value, width: u32, case: &str, look: &str) {
         "over the caret" => {
             assert!(above, "{look}: the list is not over the caret's line: {at}");
         }
-        "a low window" => assert!(
+        "a low window" | "in a dialog" => assert!(
             below || above,
             "{look}: the list is not by the caret's line: {at}"
         ),
@@ -1055,7 +1063,11 @@ async fn candidates_by_the_caret(page: Arc<Page>, server: Arc<Server>) {
         page.keys(&keys).await;
         let start = keys.len() - item.chars().count();
         let at = page
-            .until("the candidates open and stay", LIST_JS, json!([start]))
+            .until(
+                "the candidates open and stay",
+                LIST_JS,
+                json!([start, "positive"]),
+            )
             .await;
         assert_by_the_caret(&at, width, case, &look);
         if case == "the first line" {
@@ -1090,6 +1102,116 @@ async fn candidates_by_the_caret(page: Arc<Page>, server: Arc<Server>) {
         )
         .await;
     }
+}
+
+async fn candidates_in_a_dialog(page: Arc<Page>, server: Arc<Server>) {
+    for (width, height) in [(1280, 720), (375, 812)] {
+        let look = format!("{width}x{height}");
+        page.look("light", width, height).await;
+        open(&page, &server).await;
+        page.js("document.querySelector('#positive').focus();", Value::Null)
+            .await;
+        page.chord(&[CONTROL, "s"]).await;
+        page.until(
+            "the dialog of a set opens",
+            "return document.activeElement?.id === 'set-label';",
+            Value::Null,
+        )
+        .await;
+        page.js("document.querySelector('#set-body').focus();", Value::Null)
+            .await;
+        page.keys(&["s", "e", "a"]).await;
+        let at = page
+            .until(
+                "the candidates open and stay",
+                LIST_JS,
+                json!([0, "set-body"]),
+            )
+            .await;
+        assert_by_the_caret(&at, width, "in a dialog", &look);
+        let over = page
+            .js(
+                "const list = document.getElementById('set-body-candidates').getBoundingClientRect(); \
+                 const top = document.elementFromPoint(list.left + 20, list.top + 20); \
+                 return top?.closest('#set-body-candidates') !== null;",
+                Value::Null,
+            )
+            .await;
+        assert_eq!(over, true, "{look}: the list is under the dialog");
+        page.keys(&["\u{E00C}", "\u{E00C}"]).await;
+    }
+}
+
+/// The prompts of the entries the history lists, once it shows them.
+const HISTORY_JS: &str = "
+const dialog = document.querySelector('[role=dialog][aria-label=プロンプト履歴]');
+const prompts = [...(dialog?.querySelectorAll('[role=option] .prompt') ?? [])]
+  .map((prompt) => prompt.textContent);
+return prompts.length > 0 && document.activeElement?.id === 'history-search' ? prompts : null;";
+
+async fn history_by_ctrl_r(page: Arc<Page>, server: Arc<Server>) {
+    open(&page, &server).await;
+    // a mark of this load of the page, which a reload takes away; and whether the browser's
+    // own Ctrl+R (the reload, which the headless shell does not act on) was called off
+    page.js(
+        "window.stayed = true; window.reloads = []; document.activeElement?.blur(); \
+         window.addEventListener('keydown', (event) => { \
+           if (event.ctrlKey && event.key === 'r') { \
+             setTimeout(() => window.reloads.push(!event.defaultPrevented)); \
+           } \
+         }, true);",
+        Value::Null,
+    )
+    .await;
+    page.chord(&[CONTROL, "r"]).await;
+    let listed = page
+        .until("the history opens from the page", HISTORY_JS, Value::Null)
+        .await;
+    let first = listed[0].as_str().unwrap().to_owned();
+    page.keys(&["\u{E00C}"]).await;
+    page.until(
+        "the history closes",
+        "return document.querySelector('[aria-label=プロンプト履歴]') === null;",
+        Value::Null,
+    )
+    .await;
+
+    // from the prompt, with something written in it
+    page.js("document.querySelector('#positive').focus();", Value::Null)
+        .await;
+    page.keys(&["w", "a", "v", "e", "s"]).await;
+    page.chord(&[CONTROL, "r"]).await;
+    page.until("the history opens from a field", HISTORY_JS, Value::Null)
+        .await;
+    let stayed = page
+        .js(
+            "return [window.stayed === true, window.reloads];",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        stayed,
+        json!([true, [false, false]]),
+        "Ctrl+R loads the page again"
+    );
+    page.keys(&["\u{E007}"]).await;
+    let back = page
+        .until(
+            "the prompt comes back",
+            "const field = document.querySelector('#positive'); \
+             return document.activeElement === field && field.value !== 'waves' ? field.value : null;",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(back, first.as_str(), "the first entry is not brought back");
+    page.chord(&[CONTROL, "z"]).await;
+    let undone = page
+        .js(
+            "return document.querySelector('#positive').value;",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(undone, "waves", "Ctrl+Z does not take the prompt back");
 }
 
 /// Where the draw button and the box of the text sent are, in the page.

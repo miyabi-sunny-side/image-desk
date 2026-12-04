@@ -2,8 +2,10 @@
 // seed, sized for the model chosen, filled in again from a gacha drawn before, and sent.
 import { tick } from "svelte";
 
-import { Refused, type Model, type Recipe } from "./api";
+import { Refused, type HistoryEntry, type Model, type Recipe } from "./api";
+import { write } from "./editing";
 import { feed } from "./feed.svelte";
+import { fields } from "./fields.svelte";
 import { chooseModel, models } from "./models.svelte";
 import {
   check,
@@ -68,6 +70,44 @@ class Form {
         ? {}
         : { model: `${recipe.model} は使えません` };
     this.refused = null;
+    this.focus();
+  }
+
+  /** Brings `entry` of the history back: its prompts written into their fields as typing
+   * would, so that the undo takes each back to what it held, and with `whole` the model, size
+   * and count it was drawn with last. */
+  recall(entry: HistoryEntry, whole: boolean): void {
+    for (const [id, text] of [
+      ["negative", entry.negative],
+      ["positive", entry.positive],
+    ] as const) {
+      const field = fields.element(id);
+      if (field === null) {
+        this.draft[id] = text;
+      } else if (field.value !== text) {
+        write(field, {
+          from: 0,
+          to: field.value.length,
+          insert: text,
+          caret: text.length,
+        });
+      }
+    }
+    if (whole) {
+      // taken for its model, so that choosing it keeps the size
+      this.draft = {
+        ...this.draft,
+        model: entry.model,
+        width: entry.width,
+        height: entry.height,
+        count: entry.count,
+      };
+      chooseModel(entry.model);
+      this.errors =
+        models.chosen === entry.model
+          ? {}
+          : { model: `${entry.model} は使えません` };
+    }
     this.focus();
   }
 

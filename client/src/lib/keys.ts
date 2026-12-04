@@ -13,7 +13,9 @@ export type Action =
   | "next"
   | "submit"
   | "leave"
-  | "tags";
+  | "tags"
+  | "history"
+  | "save";
 
 /** Where a key is pressed: among the cells, in the viewer of a candidate, or in a field. */
 export type Where = "list" | "viewer" | "field";
@@ -64,6 +66,20 @@ const ONCE: ReadonlySet<Action> = new Set(["final", "help", "submit"]);
 export function action(event: KeyLike, where: Where): Action | null {
   if (event.isComposing || event.altKey) {
     return null;
+  }
+  // the history opens wherever the keys are, in place of the browser's reload
+  if (event.key === "r" && event.ctrlKey && !event.metaKey && !event.shiftKey) {
+    return event.repeat ? null : "history";
+  }
+  // what is chosen in a prompt is kept as a set, in place of the browser's save
+  if (
+    where === "field" &&
+    event.key === "s" &&
+    event.ctrlKey &&
+    !event.metaKey &&
+    !event.shiftKey
+  ) {
+    return event.repeat ? null : "save";
   }
   // the words by their categories open and close from a field too
   if (
@@ -207,6 +223,41 @@ export function typing(kind: string): boolean {
   return TYPING.has(kind);
 }
 
+/** What a key does in the history: move among its entries, bring one back (with what it was
+ * drawn with), or let it go. */
+export type Recalling = "next" | "previous" | "restore" | "whole" | "remove";
+
+/** What `event` does in the search of the history, on macOS when `mac`. An IME that composes
+ * keeps every key. */
+export function recalling(event: KeyLike, mac: boolean): Recalling | null {
+  if (event.isComposing) {
+    return null;
+  }
+  const { key, ctrlKey, metaKey, altKey, shiftKey } = event;
+  // the Control of macOS deletes forward in a field: Command lets an entry go there
+  if (
+    key === "d" &&
+    !altKey &&
+    !shiftKey &&
+    (mac ? metaKey && !ctrlKey : ctrlKey && !metaKey)
+  ) {
+    return "remove";
+  }
+  if (metaKey || altKey) {
+    return null;
+  }
+  if (key === "ArrowDown" || (ctrlKey && key === "j")) {
+    return "next";
+  }
+  if (key === "ArrowUp" || (ctrlKey && key === "k")) {
+    return "previous";
+  }
+  if (key === "Enter" && !ctrlKey) {
+    return shiftKey ? "whole" : "restore";
+  }
+  return null;
+}
+
 /** A line of the help: the keys, and what they do, on the screen they act on. */
 export interface Shortcut {
   keys: string[];
@@ -218,14 +269,28 @@ export interface Shortcut {
     | "補完の候補"
     | "重み"
     | "語を選ぶ"
+    | "履歴"
     | "語を探す"
     | "全般";
 }
 
 /** The groups of the keys each screen has, in the order the help lists them. */
-export const GROUPS: Record<"gacha" | "settings", Shortcut["group"][]> = {
-  gacha: ["一覧", "拡大中", "入力", "補完の候補", "重み", "語を選ぶ", "全般"],
-  settings: ["語を探す", "全般"],
+export const GROUPS: Record<
+  "gacha" | "settings" | "sets",
+  Shortcut["group"][]
+> = {
+  gacha: [
+    "一覧",
+    "拡大中",
+    "入力",
+    "補完の候補",
+    "重み",
+    "語を選ぶ",
+    "履歴",
+    "全般",
+  ],
+  settings: ["語を探す", "履歴", "全般"],
+  sets: ["履歴", "全般"],
 };
 
 /** The lines of the help, with the keys of macOS when `mac`. */
@@ -255,6 +320,37 @@ export function shortcuts(mac: boolean): Shortcut[] {
       group: "補完の候補",
     },
     { keys: ["Esc"], description: "一覧を閉じる", group: "補完の候補" },
+    {
+      keys: [`${control}+S`],
+      description: "選んだ範囲（無ければ欄の全体）をセットとして保存",
+      group: "入力",
+    },
+    {
+      keys: [`${control}+R`],
+      description: "プロンプト履歴を開く（どこからでも）",
+      group: "履歴",
+    },
+    {
+      keys: ["↑", "↓", `${control}+J`, `${control}+K`],
+      description: "履歴を移る",
+      group: "履歴",
+    },
+    {
+      keys: ["Enter"],
+      description: "プロンプトとネガティブを欄へ戻す",
+      group: "履歴",
+    },
+    {
+      keys: ["Shift+Enter"],
+      description: "モデルと寸法・枚数も一緒に戻す",
+      group: "履歴",
+    },
+    {
+      keys: [mac ? "⌘D" : "Ctrl+D"],
+      description: "履歴から消す（確かめてから）",
+      group: "履歴",
+    },
+    { keys: ["Esc"], description: "閉じる", group: "履歴" },
     {
       keys: [`${control}+/`, "t"],
       description: "分類から語を選ぶ面を開く・閉じる（tは一覧から）",

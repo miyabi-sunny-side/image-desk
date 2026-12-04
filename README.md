@@ -87,6 +87,18 @@ A word chosen goes into the prompt used last at its caret, a word already there 
 choosing it again takes it out. The words can be narrowed within the slot or looked for in the
 whole dictionary, each opens its override, and a word of your own can be made there.
 
+The bookmark button beside a prompt's label (or <kbd>Ctrl</kbd>+<kbd>S</kbd> in it) keeps what is
+chosen in the prompt, or the whole of it, as a prompt set with a label and a reading; the
+candidates offer it at once. The sets are listed, changed and removed on their own screen
+(プロンプトセット, from the menu, at `/sets`), where a label another set has is refused.
+
+<kbd>Ctrl</kbd>+<kbd>R</kbd> (<kbd>Control</kbd>+<kbd>R</kbd> on macOS), wherever the keys are,
+or プロンプト履歴 in the menu, opens the history of the prompts in place of reloading the page.
+Every word typed narrows it, the last used first, each with its picture, model, size, when it
+was used last and how many times. <kbd>Enter</kbd> brings the prompts of the one chosen back
+into the form, <kbd>Shift</kbd>+<kbd>Enter</kbd> its model, size and count too, and the
+browser's undo takes each field back to what it held. An entry can be removed from it.
+
 The settings (設定, from the menu, at `/settings`) fetch, update or remove the
 [tag dictionary](#tag-dictionary) and show its progress, which the header also tells while a
 fetch runs, wherever the page is. Below, you find a tag as you type and keep your own Japanese
@@ -108,6 +120,9 @@ to the dictionary. The page works the same without a dictionary.
 | <kbd>Ctrl</kbd>+<kbd>/</kbd>, or <kbd>t</kbd> from the gachas | Open or close the tags by their categories |
 | <kbd>j</kbd> <kbd>k</kbd> (<kbd>↓</kbd> <kbd>↑</kbd>), <kbd>l</kbd> <kbd>h</kbd> (<kbd>→</kbd> <kbd>←</kbd>) | In them: move among the slots or the words, into the words and back |
 | <kbd>Enter</kbd> or <kbd>Space</kbd>, <kbd>e</kbd>, <kbd>/</kbd>, <kbd>Esc</kbd> | In them: put a word in or take it out, open its override, go to the filter, close them |
+| <kbd>Ctrl</kbd>+<kbd>S</kbd> | In a prompt: keep what is chosen, or the whole of it, as a prompt set |
+| <kbd>Ctrl</kbd>+<kbd>R</kbd> | Open the history of the prompts, from anywhere |
+| <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>Ctrl</kbd>+<kbd>J</kbd> <kbd>K</kbd>, <kbd>Enter</kbd>, <kbd>Shift</kbd>+<kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>D</kbd> (<kbd>⌘</kbd>+<kbd>D</kbd> on macOS) | In the history: move, bring the prompts back, bring them back with the model and size, remove one |
 | <kbd>Esc</kbd> | Close, or leave the form for the candidates |
 | <kbd>?</kbd> | List the keys |
 

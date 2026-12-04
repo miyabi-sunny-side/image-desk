@@ -38,19 +38,30 @@
     <p class="error">{form.errors.model}</p>
   {/if}
   {#snippet browse(id: FieldId)}
-    <button
-      class="icon-btn browse"
-      type="button"
-      aria-label="分類から語を選ぶ"
-      title="分類から語を選ぶ"
-      aria-expanded={panels.tags}
-      onclick={() => {
-        fields.last = id;
-        panels.tags = !panels.tags;
-      }}
-    >
-      <Icon name="book" />
-    </button>
+    <span class="tools">
+      <button
+        class="icon-btn browse"
+        type="button"
+        aria-label="分類から語を選ぶ"
+        title="分類から語を選ぶ"
+        aria-expanded={panels.tags}
+        onclick={() => {
+          fields.last = id;
+          panels.tags = !panels.tags;
+        }}
+      >
+        <Icon name="book" />
+      </button>
+      <button
+        class="icon-btn browse"
+        type="button"
+        aria-label="セットとして保存"
+        title="セットとして保存"
+        onclick={() => panels.save(id)}
+      >
+        <Icon name="bookmark" />
+      </button>
+    </span>
   {/snippet}
   <PromptField
     id="positive"
@@ -251,9 +262,12 @@
     color: var(--c-danger)
     font-size: var(--fs-sm)
 
-  // the way to the words by their categories, beside the label of a prompt
-  .browse
+  // the ways to the words by their categories and to a set, beside the label of a prompt
+  .tools
+    display: flex
     margin: -9px -8px -9px 0
+
+  .browse
     color: var(--c-muted)
 
   // told only while there is no dictionary, out of the way

@@ -1,0 +1,202 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import App from "./App.svelte";
+import { FakeDesk } from "./fakeDesk";
+import { dictionary } from "./lib/dictionary.svelte";
+import { form } from "./lib/draft.svelte";
+import { feed } from "./lib/feed.svelte";
+import { emptyDraft } from "./lib/form";
+import { panels } from "./lib/panels.svelte";
+import { go, router } from "./lib/router.svelte";
+
+async function opened(desk: FakeDesk) {
+  vi.stubGlobal("fetch", desk.fetch);
+  render(App);
+  await waitFor(() =>
+    expect(screen.getByRole("main").dataset.state).toBe("ready"),
+  );
+  await waitFor(() => expect(dictionary.state).toBe("ready"));
+}
+
+function field(label = "プロンプト"): HTMLTextAreaElement {
+  return screen.getByLabelText(label) as HTMLTextAreaElement;
+}
+
+async function write(text: string, label = "プロンプト") {
+  const area = field(label);
+  area.focus();
+  area.value = text;
+  area.setSelectionRange(text.length, text.length);
+  await fireEvent.input(area, { inputType: "insertFromPaste" });
+}
+
+/** The sets listed on their screen, by their labels. */
+function listed(): string[] {
+  return [...document.querySelectorAll("[data-set] .label")].map(
+    (label) => label.firstChild?.textContent?.trim() ?? "",
+  );
+}
+
+describe("the prompt sets", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    form.draft = emptyDraft();
+    form.errors = {};
+  });
+
+  afterEach(() => {
+    cleanup();
+    feed.stop();
+    dictionary.stop();
+    panels.history = false;
+    panels.saving = null;
+    go("gacha");
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps what is chosen in a prompt, or the whole of it, by Ctrl+S, and the candidates offer it at once", async () => {
+    const desk = new FakeDesk();
+    await opened(desk);
+    await screen.findByRole("combobox", { name: "モデル" });
+    await write("sky, sunset, ocean, a boat");
+    field().setSelectionRange(5, 18);
+    expect(
+      await fireEvent.keyDown(field(), { key: "s", ctrlKey: true }),
+      "the browser's save is stopped",
+    ).toBe(false);
+    const dialog = await screen.findByRole("dialog", {
+      name: "セットとして保存",
+    });
+    expect((screen.getByLabelText("中身") as HTMLTextAreaElement).value).toBe(
+      "sunset, ocean",
+    );
+    expect(document.activeElement).toBe(screen.getByLabelText("ラベル"));
+    await fireEvent.input(screen.getByLabelText("ラベル"), {
+      target: { value: "Seaside" },
+    });
+    await fireEvent.input(screen.getByLabelText("読み（かな・任意）"), {
+      target: { value: "うみべ" },
+    });
+    await fireEvent.submit(dialog.querySelector("form")!);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(desk.sets).toEqual([
+      expect.objectContaining({
+        label: "Seaside",
+        reading: "うみべ",
+        body: "sunset, ocean",
+      }),
+    ]);
+    await waitFor(() =>
+      expect(document.activeElement, "back to the prompt").toBe(field()),
+    );
+    expect(field().value, "the prompt stays as it was").toBe(
+      "sky, sunset, ocean, a boat",
+    );
+
+    // nothing chosen: the whole of the field
+    await write("evening, city", "ネガティブ");
+    await fireEvent.keyDown(field("ネガティブ"), { key: "s", ctrlKey: true });
+    await screen.findByRole("dialog", { name: "セットとして保存" });
+    expect((screen.getByLabelText("中身") as HTMLTextAreaElement).value).toBe(
+      "evening, city",
+    );
+  });
+
+  it("refuses a label another set has, and tells why", async () => {
+    const desk = new FakeDesk();
+    desk.sets = [
+      { id: 1, label: "Seaside", reading: null, body: "sunset, ocean" },
+    ];
+    await opened(desk);
+    await screen.findByRole("combobox", { name: "モデル" });
+    await write("sky");
+    await fireEvent.keyDown(field(), { key: "s", ctrlKey: true });
+    const dialog = await screen.findByRole("dialog", {
+      name: "セットとして保存",
+    });
+    await fireEvent.input(screen.getByLabelText("ラベル"), {
+      target: { value: "Seaside" },
+    });
+    await fireEvent.submit(dialog.querySelector("form")!);
+    expect(
+      await within(dialog).findByText(/同じラベルのセットがあります/),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("ラベル").getAttribute("aria-invalid")).toBe(
+      "true",
+    );
+    expect(desk.sets).toHaveLength(1);
+  });
+
+  it("are listed on a screen of their own, changed and let go of there", async () => {
+    const desk = new FakeDesk();
+    desk.sets = [
+      { id: 1, label: "Seaside", reading: "うみべ", body: "sunset, ocean" },
+      { id: 2, label: "Evening", reading: null, body: "evening, city" },
+    ];
+    await opened(desk);
+    await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "プロンプトセット" }),
+    );
+    await waitFor(() => expect(router.screen).toBe("sets"));
+    expect(window.location.pathname).toBe("/sets");
+    await waitFor(() => expect(listed()).toEqual(["Seaside", "Evening"]));
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "「Evening」を変える" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "セットを変える",
+    });
+    await fireEvent.input(screen.getByLabelText("ラベル"), {
+      target: { value: "Dusk" },
+    });
+    await fireEvent.submit(dialog.querySelector("form")!);
+    await waitFor(() => expect(listed()).toEqual(["Dusk", "Seaside"]));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "「Dusk」を変える" }),
+      ),
+    );
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "「Seaside」を消す" }),
+    );
+    const confirm = await screen.findByRole("dialog", { name: "セットを消す" });
+    await fireEvent.click(
+      within(confirm).getByRole("button", { name: "消す" }),
+    );
+    await waitFor(() => expect(listed()).toEqual(["Dusk"]));
+    expect(desk.sets.map((set) => set.label)).toEqual(["Dusk"]);
+
+    // a new one, from the screen
+    await fireEvent.click(screen.getByRole("button", { name: "新しいセット" }));
+    const making = await screen.findByRole("dialog", {
+      name: "セットとして保存",
+    });
+    await fireEvent.input(screen.getByLabelText("ラベル"), {
+      target: { value: "Morning" },
+    });
+    await fireEvent.input(screen.getByLabelText("中身"), {
+      target: { value: "morning, sky" },
+    });
+    await fireEvent.submit(making.querySelector("form")!);
+    await waitFor(() => expect(listed()).toEqual(["Morning", "Dusk"]));
+  });
+
+  it("tells an empty list as a state of its own", async () => {
+    const desk = new FakeDesk();
+    go("sets");
+    await opened(desk);
+    await waitFor(() => expect(router.screen).toBe("sets"));
+    expect(await screen.findByText(/セットはまだありません/)).toBeTruthy();
+  });
+});

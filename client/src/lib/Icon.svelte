@@ -24,6 +24,7 @@
     "chevron-down",
     "chevron-up",
     "plus",
+    "bookmark",
     "arrow-left-right",
     "undo-2",
     "ban",
@@ -80,6 +81,8 @@
     <polyline points="6 9 12 15 18 9" />
   {:else if name === "chevron-up"}
     <polyline points="18 15 12 9 6 15" />
+  {:else if name === "bookmark"}
+    <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" />
   {:else if name === "plus"}
     <line x1="12" y1="5" x2="12" y2="19" />
     <line x1="5" y1="12" x2="19" y2="12" />

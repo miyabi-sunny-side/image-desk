@@ -1,0 +1,349 @@
+<script lang="ts">
+  // The prompts asked for before, found as a shell finds its history: every word typed narrows
+  // them, the last used first. One chosen comes back into the form, the prompts alone or with
+  // the model, size and count it was drawn with last; the browser's undo takes each field back
+  // to what it held.
+  import { tick } from "svelte";
+
+  import {
+    HISTORY_READ,
+    deleteHistory,
+    fetchHistory,
+    type HistoryEntry,
+  } from "./api";
+  import ConfirmModal from "./ConfirmModal.svelte";
+  import Icon from "./Icon.svelte";
+  import { recalling } from "./keys";
+  import Modal from "./Modal.svelte";
+  import { models } from "./models.svelte";
+  import { onMac } from "./platform";
+  import { when } from "./words";
+
+  let {
+    now,
+    onrestore,
+    onclose,
+  }: {
+    now: number;
+    /** Brings `entry` back into the form; `whole` with the model, size and count. */
+    onrestore: (entry: HistoryEntry, whole: boolean) => void;
+    onclose: () => void;
+  } = $props();
+
+  /** How long typing rests before the history is read again, in milliseconds. */
+  const REST = 120;
+
+  const mac = onMac();
+  let typed = $state("");
+  let entries = $state<HistoryEntry[]>([]);
+  let reading = $state<"loading" | "ready" | "error">("loading");
+  /** Whether more of them may be there. */
+  let more = $state(false);
+  let at = $state(0);
+  let removing = $state<HistoryEntry | null>(null);
+  let failed = $state<string | null>(null);
+  let asked = 0;
+  let asking: AbortController | null = null;
+
+  $effect(() => {
+    void typed;
+    const timer = setTimeout(() => void read(false), REST);
+    return () => clearTimeout(timer);
+  });
+
+  /** Reads what `typed` finds; `next` reads on after what is shown. An answer to what was typed
+   * before is let go. */
+  async function read(next: boolean) {
+    asking?.abort();
+    const mine = new AbortController();
+    asking = mine;
+    asked += 1;
+    const turn = asked;
+    try {
+      const found = await fetchHistory(
+        typed,
+        next ? entries.length : 0,
+        mine.signal,
+      );
+      if (turn !== asked) {
+        return;
+      }
+      entries = next ? [...entries, ...found] : found;
+      more = found.length === HISTORY_READ;
+      if (!next) {
+        at = 0;
+      }
+      reading = "ready";
+    } catch {
+      if (turn === asked && !mine.signal.aborted) {
+        reading = "error";
+      }
+    }
+  }
+
+  function show(index: number) {
+    at = Math.min(Math.max(index, 0), entries.length - 1);
+    void tick().then(() =>
+      document
+        .getElementById(`history-${entries[at]?.id}`)
+        ?.scrollIntoView?.({ block: "nearest" }),
+    );
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    if (event.keyCode === 229) {
+      return;
+    }
+    const act = recalling(event, mac);
+    if (act === null || entries.length === 0) {
+      return;
+    }
+    event.preventDefault();
+    const entry = entries[at];
+    switch (act) {
+      case "next":
+        if (at === entries.length - 1 && more) {
+          void read(true).then(() => show(at + 1));
+        } else {
+          show(at + 1);
+        }
+        return;
+      case "previous":
+        show(at - 1);
+        return;
+      case "restore":
+      case "whole":
+        onrestore(entry, act === "whole");
+        return;
+      case "remove":
+        removing = entry;
+        return;
+    }
+  }
+
+  async function remove(entry: HistoryEntry) {
+    removing = null;
+    failed = null;
+    try {
+      await deleteHistory(entry.id);
+      entries = entries.filter((one) => one.id !== entry.id);
+      at = Math.min(at, entries.length - 1);
+    } catch (error) {
+      failed = error instanceof Error ? error.message : String(error);
+    }
+    await tick();
+    document.getElementById("history-search")?.focus();
+  }
+
+  function modelName(id: string): string {
+    return models.list.find((model) => model.id === id)?.name ?? id;
+  }
+</script>
+
+<Modal title="プロンプト履歴" size="wide" {onclose}>
+  <div class="history">
+    <input
+      id="history-search"
+      type="search"
+      role="combobox"
+      autocomplete="off"
+      spellcheck="false"
+      placeholder="語で絞り込む"
+      aria-label="履歴を絞り込む"
+      aria-expanded="true"
+      aria-controls="history-list"
+      aria-activedescendant={entries[at] === undefined
+        ? undefined
+        : `history-${entries[at].id}`}
+      data-autofocus
+      bind:value={typed}
+      {onkeydown}
+    />
+    {#if failed !== null}
+      <p class="error" role="alert">消せませんでした: {failed}</p>
+    {/if}
+    {#if reading === "error"}
+      <p class="state-line">
+        読み込めませんでした
+        <button class="btn" type="button" onclick={() => void read(false)}
+          >再試行</button
+        >
+      </p>
+    {:else if reading === "ready" && entries.length === 0}
+      <p class="state-line">
+        {typed.trim() === ""
+          ? "履歴はまだありません。回したプロンプトがここに残ります"
+          : "当たる履歴がありません"}
+      </p>
+    {/if}
+    <ul id="history-list" role="listbox" aria-label="履歴">
+      {#each entries as entry, index (entry.id)}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <li
+          id="history-{entry.id}"
+          role="option"
+          aria-selected={index === at}
+          onpointerdown={(event) => event.preventDefault()}
+          onclick={() => onrestore(entry, false)}
+        >
+          <span class="picture">
+            {#if entry.picture !== null}
+              <img src={entry.picture.url} alt="" loading="lazy" />
+            {/if}
+          </span>
+          <span class="text">
+            <span class="prompt">{entry.positive}</span>
+            <span class="about">
+              {modelName(entry.model)}・{entry.width}×{entry.height}・{when(
+                entry.last_used,
+                now,
+              )}・{entry.uses}回
+            </span>
+          </span>
+          <span class="actions">
+            <button
+              class="icon-btn"
+              type="button"
+              tabindex="-1"
+              aria-label="モデルと条件ごと戻す"
+              title="モデルと条件ごと戻す"
+              onclick={(event) => {
+                event.stopPropagation();
+                onrestore(entry, true);
+              }}
+            >
+              <Icon name="undo-2" />
+            </button>
+            <button
+              class="icon-btn"
+              type="button"
+              tabindex="-1"
+              aria-label="履歴から消す"
+              title="履歴から消す"
+              onclick={(event) => {
+                event.stopPropagation();
+                removing = entry;
+              }}
+            >
+              <Icon name="trash" />
+            </button>
+          </span>
+        </li>
+      {/each}
+    </ul>
+    {#if more}
+      <button class="btn more" type="button" onclick={() => void read(true)}
+        >続きを読み込む</button
+      >
+    {/if}
+  </div>
+</Modal>
+
+{#if removing !== null}
+  {@const entry = removing}
+  <ConfirmModal
+    title="履歴から消す"
+    message={`「${entry.positive.slice(0, 40)}」を履歴から消します。`}
+    action="消す"
+    onconfirm={() => void remove(entry)}
+    onclose={() => {
+      removing = null;
+      document.getElementById("history-search")?.focus();
+    }}
+  />
+{/if}
+
+<style lang="sass">
+  .history
+    display: flex
+    flex-direction: column
+    gap: var(--sp-2)
+
+  input
+    width: 100%
+    min-height: 44px
+    padding: var(--sp-2) var(--sp-3)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-surface)
+    color: var(--c-on-surface)
+    font: inherit
+
+  ul
+    margin: 0
+    padding: 0
+    list-style: none
+
+  li
+    display: flex
+    align-items: center
+    gap: var(--sp-3)
+    min-height: 64px
+    padding: var(--sp-2)
+    border-radius: var(--radius-sm)
+    cursor: pointer
+
+    &:hover
+      background: var(--c-hover-1)
+
+    // the entry chosen: what Enter brings back
+    &[aria-selected="true"]
+      background: var(--c-hover-1)
+      box-shadow: inset 2px 0 0 var(--c-accent)
+
+      .about
+        color: var(--c-on-surface)
+
+  // a picture of it, else an empty square of the same size
+  .picture
+    flex-shrink: 0
+    width: 56px
+    height: 56px
+    overflow: hidden
+    border-radius: var(--radius-sm)
+    background: var(--c-wash-base)
+
+    img
+      width: 100%
+      height: 100%
+      object-fit: cover
+
+  .text
+    display: flex
+    flex: 1
+    flex-direction: column
+    gap: 2px
+    min-width: 0
+
+  .prompt
+    display: -webkit-box
+    overflow: hidden
+    overflow-wrap: anywhere
+    -webkit-box-orient: vertical
+    -webkit-line-clamp: 2
+    line-clamp: 2
+
+  .about
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
+
+  .actions
+    display: flex
+    flex-shrink: 0
+
+  .more
+    align-self: center
+
+  .error
+    margin: 0
+    color: var(--c-danger)
+    font-size: var(--fs-sm)
+
+  .state-line
+    display: flex
+    align-items: center
+    gap: var(--sp-2)
+    margin: var(--sp-3) 0
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+</style>

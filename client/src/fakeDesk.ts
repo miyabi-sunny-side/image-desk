@@ -7,6 +7,7 @@ import type {
   Candidate,
   Final,
   Gacha,
+  HistoryEntry,
   JobState,
   Model,
   TagDetail,
@@ -144,9 +145,47 @@ export class FakeDesk {
   /** Tags of the dictionary besides the stand-in's own: a name, its Japanese name, reading and
    * slot. */
   more: [string, string, string, string][] = [];
-  /** The user's prompt sets. */
+  /** The user's prompt sets, the last changed first. */
   sets: { id: number; label: string; reading: string | null; body: string }[] =
     [];
+  /** The history of the prompts, the last used first. */
+  history: HistoryEntry[] = [];
+
+  /** Has the history hold three prompts, the last used first. */
+  remembered(): void {
+    const entry = (
+      id: number,
+      positive: string,
+      model: string,
+      [width, height, count]: number[],
+      uses: number,
+    ): HistoryEntry => ({
+      id,
+      positive,
+      negative: "",
+      model,
+      width,
+      height,
+      count,
+      seed: id,
+      uses,
+      first_used: 1_000 * id,
+      last_used: 2_000 * id,
+      gacha: null,
+      picture: null,
+    });
+    this.history = [
+      entry(3, "sky, sea, lighthouse", "square-turbo", [1024, 1024, 25], 3),
+      entry(
+        2,
+        "a quiet street at dusk, lamps",
+        "plain-krea",
+        [1216, 832, 4],
+        1,
+      ),
+      entry(1, "red hair, smile, ocean", "square-turbo", [832, 1216, 8], 2),
+    ];
+  }
   /** Lookups held until they are let go, by what was typed. */
   #waits = new Map<string, Promise<void>>();
 
@@ -243,6 +282,62 @@ export class FakeDesk {
       sent,
       weights_left_out: !weights && items.some((item) => item.weight !== 1),
     };
+  }
+
+  /** The routes of the prompt sets and the history. */
+  #kept(
+    route: string,
+    id: number,
+    searchParams: URLSearchParams,
+    body: unknown,
+  ): Response | null {
+    const at = (time: number) => ({ created: time, updated: time });
+    switch (route) {
+      case "GET /api/sets":
+        return json({ sets: this.sets.map((set) => ({ ...set, ...at(1) })) });
+      case "POST /api/sets":
+      case "PUT /api/sets/:id": {
+        const given = body as { label: string; reading?: string; body: string };
+        const editing = route.startsWith("PUT") ? id : null;
+        if (
+          this.sets.some(
+            (set) => set.label === given.label && set.id !== editing,
+          )
+        ) {
+          return json({ error: "another set has the label" }, 409);
+        }
+        const set = {
+          id: editing ?? Math.max(0, ...this.sets.map((one) => one.id)) + 1,
+          label: given.label,
+          reading: given.reading ?? null,
+          body: given.body,
+        };
+        this.sets = [set, ...this.sets.filter((one) => one.id !== set.id)];
+        return json({ ...set, ...at(2) }, editing === null ? 201 : 200);
+      }
+      case "DELETE /api/sets/:id":
+        this.sets = this.sets.filter((one) => one.id !== id);
+        return new Response(null, { status: 204 });
+      case "GET /api/history": {
+        const words = (searchParams.get("q") ?? "")
+          .toLowerCase()
+          .split(/\s+/)
+          .filter((word) => word !== "");
+        const found = this.history.filter((entry) =>
+          words.every((word) =>
+            `${entry.positive} ${entry.negative}`.toLowerCase().includes(word),
+          ),
+        );
+        const offset = Number(searchParams.get("offset") ?? "0");
+        const limit = Number(searchParams.get("limit") ?? "30");
+        return json({ history: found.slice(offset, offset + limit) });
+      }
+      case "DELETE /api/history/:id":
+        this.history = this.history.filter((entry) => entry.id !== id);
+        return new Response(null, { status: 204 });
+      default:
+        return null;
+    }
   }
 
   #tags(
@@ -501,6 +596,10 @@ export class FakeDesk {
     const tags = this.#tags(route, searchParams, body);
     if (tags !== null) {
       return tags;
+    }
+    const kept = this.#kept(route, id, searchParams, body);
+    if (kept !== null) {
+      return kept;
     }
     switch (route) {
       case "GET /api/info":

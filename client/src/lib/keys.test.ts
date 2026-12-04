@@ -6,6 +6,7 @@ import {
   action,
   editable,
   typing,
+  recalling,
   type KeyLike,
 } from "./keys";
 
@@ -222,5 +223,36 @@ describe("what opens the list", () => {
     ]) {
       expect(typing(kind), kind).toBe(false);
     }
+  });
+});
+
+describe("the keys of the history", () => {
+  it("open it by Ctrl+R wherever the keys are, and keep a set by Ctrl+S from a field", () => {
+    for (const where of ["list", "viewer", "field"] as const) {
+      expect(action(key("r", { ctrlKey: true }), where), where).toBe("history");
+    }
+    expect(action(key("s", { ctrlKey: true }), "field")).toBe("save");
+    expect(action(key("s", { ctrlKey: true }), "list")).toBeNull();
+    expect(action(key("r"), "list")).toBeNull();
+    expect(
+      action(key("r", { ctrlKey: true, shiftKey: true }), "list"),
+    ).toBeNull();
+  });
+
+  it("move, bring an entry back alone or with its model and size, and let it go", () => {
+    const press = (name: string, more: Partial<KeyLike> = {}, mac = false) =>
+      recalling(key(name, more), mac);
+    expect(press("ArrowDown")).toBe("next");
+    expect(press("j", { ctrlKey: true })).toBe("next");
+    expect(press("ArrowUp")).toBe("previous");
+    expect(press("k", { ctrlKey: true })).toBe("previous");
+    expect(press("Enter")).toBe("restore");
+    expect(press("Enter", { shiftKey: true })).toBe("whole");
+    expect(press("d", { ctrlKey: true })).toBe("remove");
+    // the Control+D of macOS deletes forward in a field: Command lets an entry go there
+    expect(press("d", { ctrlKey: true }, true)).toBeNull();
+    expect(press("d", { metaKey: true }, true)).toBe("remove");
+    expect(press("j")).toBeNull();
+    expect(press("Enter", { isComposing: true })).toBeNull();
   });
 });

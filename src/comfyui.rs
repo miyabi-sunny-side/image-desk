@@ -619,6 +619,16 @@ impl ComfyUi {
         uploaded_name(&answer).map_err(|error| format!("{url}: {error}"))
     }
 
+    /// Takes prompt `id`, with the graph and the prompts it held, out of the history of
+    /// `ComfyUI`.
+    ///
+    /// # Errors
+    ///
+    /// Tells why `ComfyUI` did not take it out.
+    pub async fn forget(&self, id: &str) -> Result<(), String> {
+        self.post("/history", &json!({"delete": [id]})).await
+    }
+
     /// Whether `ComfyUI` has every node of `nodes`.
     ///
     /// # Errors

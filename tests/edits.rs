@@ -243,7 +243,55 @@ impl Rig {
             .bytes(&self.server.url(&format!("/api/finals/{id}/picture")))
             .await;
         assert_eq!(status, 200, "finished picture {id}");
-        format!("image-desk/{:x}.png", Sha256::digest(&png))
+        self.uploaded_as(&png)
+    }
+
+    /// The name `LoadImage` loads `png` by, once uploaded: by its SHA-256 and the desk.
+    fn uploaded_as(&self, png: &[u8]) -> String {
+        let prefix = format!("image-desk/{:x}-", Sha256::digest(png));
+        let world = self.painter.world();
+        let names: Vec<&String> = world
+            .uploads
+            .iter()
+            .map(|(name, _)| name)
+            .filter(|name| name.starts_with(&prefix))
+            .collect();
+        assert!(!names.is_empty(), "{prefix} was never uploaded");
+        assert!(
+            names.iter().all(|name| *name == names[0]),
+            "one name: {names:?}"
+        );
+        names[0].clone()
+    }
+
+    /// The sizes of what was uploaded as `name`, in order, once it was uploaded `times` times
+    /// and the last of them wrote it over with a blank picture, which the desk does after the
+    /// job that took it has ended; waiting [`server::PATIENCE`] at most.
+    async fn written_over(&self, name: &str, times: usize) -> Vec<usize> {
+        let deadline = std::time::Instant::now() + server::PATIENCE;
+        loop {
+            let last = self.painter.world().inputs.get(name).cloned();
+            let uploads = self.uploads_of(name);
+            if uploads.len() == times && last.is_some_and(|png| rgba(&png).0 == (1, 1)) {
+                return uploads;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{name} was not written over: {uploads:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The sizes of what was uploaded as `name`, in order.
+    fn uploads_of(&self, name: &str) -> Vec<usize> {
+        self.painter
+            .world()
+            .uploads
+            .iter()
+            .filter(|(uploaded, _)| uploaded == name)
+            .map(|(_, size)| *size)
+            .collect()
     }
 }
 
@@ -676,7 +724,7 @@ async fn a_picture_is_drawn_again_where_its_mask_paints_and_is_as_it_was_elsewhe
     );
     let graph = rig.painter.graph(rig.painter.prompts().last().unwrap());
     assert_eq!(graph["crop"]["class_type"], "InpaintCropImproved");
-    let loaded = format!("image-desk/{:x}.png", Sha256::digest(&painted));
+    let loaded = rig.uploaded_as(&painted);
     assert_eq!(
         graph["mask"]["inputs"]["image"], loaded,
         "the mask uploaded"
@@ -958,4 +1006,66 @@ async fn a_tool_is_refused_without_its_nodes_or_files_or_for_a_picture_too_large
         .await;
     assert_eq!(status, 400, "{told}");
     assert!(told["error"].as_str().unwrap().contains("8192"), "{told}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_an_edit_left_in_comfyui_is_taken_out_once_no_job_takes_it() {
+    let rig = Rig::start().await;
+    let original = patterned(64, 48);
+    let (_, brought) = rig.import("sea.png", original.clone()).await;
+    let asked = json!({"model": "editor-p", "inputs": [brought["id"]],
+                       "prompt": "make <Picture 1> a night scene", "count": 2, "seed": 3});
+    let (status, edit) = rig.post("/api/edits", &asked).await;
+    assert_eq!(status, 201, "{edit}");
+    rig.made(&edit["id"]).await;
+    let name = rig.uploaded_as(&original);
+    // uploaded once for both pictures of the edit, and written over once both were made
+    let uploads = rig.written_over(&name, 2).await;
+    let blank = uploads[1];
+    assert_eq!(uploads, [original.len(), blank]);
+    let written = rig.painter.world().inputs[&name].clone();
+    assert_eq!(
+        rgba(&written),
+        ((1, 1), vec![0, 0, 0, 0]),
+        "one transparent pixel"
+    );
+    // and the prompts of both are gone from the history of ComfyUI
+    let prompts = rig.painter.prompts();
+    assert_eq!(prompts.len(), 2);
+    let forgotten = rig.painter.world().forgotten.clone();
+    for prompt in &prompts {
+        assert!(forgotten.contains(prompt), "{prompt} of {forgotten:?}");
+        assert!(!rig.painter.world().history.contains_key(prompt));
+    }
+    // edited again, it is uploaded again
+    let (_, again) = rig
+        .post(
+            "/api/edits",
+            &json!({"model": "editor-p", "inputs": [brought["id"]],
+                       "prompt": "make <Picture 1> a winter scene", "count": 1, "seed": 9}),
+        )
+        .await;
+    rig.made(&again["id"]).await;
+    assert_eq!(
+        rig.written_over(&name, 4).await,
+        [original.len(), blank, original.len(), blank]
+    );
+    let graph = rig.painter.graph(rig.painter.prompts().last().unwrap());
+    assert!(
+        loaded(&graph).contains(&name),
+        "the picture uploaded anew is loaded: {graph}"
+    );
+    // the mask of an inpaint, likewise
+    let painted = mask(64, 48, |x, _| x < 32);
+    let asked = json!({"picture": brought["id"], "mask": data_url(&painted), "model": "xl-one",
+                       "positive": "a smile", "count": 1, "seed": 4});
+    let (_, inpaint) = rig.post("/api/inpaints", &asked).await;
+    rig.made(&inpaint["id"]).await;
+    let name = rig.uploaded_as(&painted);
+    let uploads = rig.written_over(&name, 2).await;
+    assert_eq!(
+        uploads,
+        [painted.len(), blank],
+        "written over once the inpaint was made"
+    );
 }

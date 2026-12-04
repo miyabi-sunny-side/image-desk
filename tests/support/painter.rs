@@ -6,7 +6,8 @@
 //! colour of its seed; that of a tool into one of the picture it loads, twice as large for an
 //! upscale, and its right half transparent for a cutout. It takes the pictures uploaded into its input (`POST /upload/image`) and
 //! shows them (`GET /view?type=input`). It answers `GET`/`POST /queue`, `POST /interrupt`,
-//! `POST /free` and `GET /system_stats` as ComfyUI does, and notes what it was asked, in order.
+//! `POST /free` and `GET /system_stats` as ComfyUI does, and notes what it was asked, in order;
+//! and takes prompts out of its history (`POST /history` with `delete`), noting those apart.
 //!
 //! What a test reads of the graphs it was given is in `painter_graphs.rs`; holding the prompt
 //! being made until it is let through, and having the prompts of a seed fail, in
@@ -67,6 +68,14 @@ pub(crate) struct World {
     pub(crate) most_at_once: usize,
     /// What it has free: more once it let go of its models.
     pub(crate) free_memory: u64,
+    /// The name of the picture each prompt made, by the prompt, kept when the prompt is taken
+    /// out of the history.
+    pub(crate) made: HashMap<String, String>,
+    /// The prompts taken out of its history, in order.
+    pub(crate) forgotten: Vec<String>,
+    /// The pictures uploaded into its input, in order, each by its folder and name and with
+    /// its size in bytes.
+    pub(crate) uploads: Vec<(String, usize)>,
 }
 
 /// The stand-in, serving until the runtime ends.
@@ -88,6 +97,7 @@ impl Painter {
             .route("/object_info/{node}", get(listed))
             .route("/prompt", post(prompt))
             .route("/history/{id}", get(history))
+            .route("/history", post(forget))
             .route("/queue", get(queue).post(take_out))
             .route("/interrupt", post(interrupt))
             .route("/free", post(free))
@@ -236,6 +246,7 @@ async fn make(world: Arc<Mutex<World>>) {
             world
                 .pictures
                 .insert(name.clone(), png(width, height, seed, cut));
+            world.made.insert(id.clone(), name.clone());
             json!({"status": {"status_str": "success", "completed": true, "messages": []},
                 "outputs": {"picture": {"images": [{"filename": name, "subfolder": "", "type": "temp"}]}}})
         };
@@ -285,6 +296,20 @@ async fn prompt(State(world): State<Arc<Mutex<World>>>, Json(body): Json<Value>)
     let at_once = world.pending.len() + usize::from(world.running.is_some());
     world.most_at_once = world.most_at_once.max(at_once);
     Json(json!({"prompt_id": id, "number": world.asked.len(), "node_errors": {}})).into_response()
+}
+
+/// `POST /history`: takes the prompts of `delete` out of the history.
+async fn forget(State(world): State<Arc<Mutex<World>>>, Json(body): Json<Value>) -> Response {
+    let mut world = world.lock().expect("the world of the stand-in");
+    if world.down {
+        return unavailable();
+    }
+    for id in body["delete"].as_array().into_iter().flatten() {
+        let id = id.as_str().expect("a prompt id").to_owned();
+        world.history.remove(&id);
+        world.forgotten.push(id);
+    }
+    Json(json!({})).into_response()
 }
 
 async fn history(State(world): State<Arc<Mutex<World>>>, Path(id): Path<String>) -> Response {
@@ -425,6 +450,9 @@ async fn upload(
     }
     let (name, bytes) = file.expect("a form with an image");
     let mut world = world.lock().expect("the world of the stand-in");
+    world
+        .uploads
+        .push((format!("{folder}/{name}"), bytes.len()));
     world.inputs.insert(format!("{folder}/{name}"), bytes);
     Json(json!({"name": name, "subfolder": folder, "type": "input"})).into_response()
 }

@@ -322,7 +322,10 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `POST /api/video-desk/send` | [Hands pictures on to video-desk](#handing-pictures-on-to-video-desk): `{"label", "pictures"?: [id], "character"?: id}`, the id of a label of video-desk and the pictures of the shelf, a character's first. Answers how each went, in the order they were sent: `{"label", "sent": [{"picture", "asset"?, "existed", "error"?}]}`. Answers 400 when video-desk has no such label or no picture is named, 404 when there is no such character, 502 when video-desk cannot be asked, and 409 while `IMAGE_DESK_VIDEO_DESK` gives no address. |
 | `GET /api/finals/{id}/picture` | The finished picture, as PNG. |
 | `GET /api/finals/{id}/small` | The finished picture shrunk to a WebP whose longest side is 384px, as a draft is. |
-| `GET /api/queue?after=` | Where the queue stands: `revision`, the job being drawn, how many wait, and why ComfyUI cannot be reached while it cannot. |
+| `GET /api/queue?after=` | Where the queue stands: `revision`, the job being drawn, how many wait, why ComfyUI cannot be reached while it cannot, and whether anyone [holds it](#holding-the-queue) (`held`) and who, why and until when (`holds`). |
+| `GET /api/hold?wait=` | Where the [hold of the queue](#holding-the-queue) stands, as video-desk tells it: `held`, `holds` (each `by`, `reason`, `since_unix` and `until_unix`, `null` for one until it is lifted), how many jobs are being drawn (`making`) and wait (`queued`), and whether nothing is being drawn (`idle`). With `wait`, answers once it is idle, or after so many seconds (600 at most). |
+| `PUT /api/hold` | Holds the queue: `{"by", "reason", "minutes"?}`, `by` naming who holds it (40 characters at most), `reason` what for (120 at most), `minutes` how long (1 to 240, 30 when left out, `null` until it is lifted). A hold of the same `by` takes the place of the one before and keeps its beginning. Answers as `GET` does, or 400 with why. |
+| `DELETE /api/hold?by=` | Lifts the hold of `by`, or every hold without it. Answers as `GET` does. |
 | `GET /api/tags/dictionary` | The [tag dictionary](#tag-dictionary) in use (`installed`: its `version`, when it was `built` and how many `tags` are shown, or `null`), the version pinned (`latest`) and whether the one in use is it (`current`), the sources with their licenses, and the fetch running or the last one (`fetch`: `state` is `idle`, `running`, `done`, `failed` or `stopped`, with `stage`, `source`, `done` and `total` while it runs, and `error`). |
 | `POST /api/tags/dictionary/fetch` | Fetches the tag dictionary anew in the background. Answers 202, or 409 while a fetch runs. |
 | `POST /api/tags/dictionary/cancel` | Stops the fetch running. The dictionary in use stays. |
@@ -353,11 +356,24 @@ pictures are drawn with the same settings even if the catalog changes later. `wi
 take consecutive seeds from `seed`, or from a random one when it is left out. Seeds are at most
 2<sup>53</sup> − 1.
 
+### The queue
+
 The server gives ComfyUI one job at a time. Finished pictures go before the drafts that wait,
 and each kind is drawn in the order it was asked for. A cancelled job that ComfyUI is making is
 interrupted there. When the server stops or crashes, the job it was drawing is taken up again at
 the next start: its picture is fetched if ComfyUI finished it meanwhile, and it is given again if
 ComfyUI no longer knows of it. While ComfyUI cannot be reached, jobs wait instead of failing.
+
+Once a job has ended (its picture kept, or it failed or was cancelled), the server takes what it
+left in ComfyUI out: its prompt from ComfyUI's history (`POST /history` with `delete`; one
+stopped while it was made once it has ended there), and the pictures uploaded for it (see
+[Edits](#edits)) that no job still to be drawn takes, written over with a blank picture of one
+transparent pixel, as ComfyUI has no way to delete what was uploaded. The prompt is taken out
+only after the picture is kept, so a restart can still take up the job until then; a picture
+written over is uploaded again by the next job that takes it. Nothing of this is a setting: the
+server keeps its own record of every job, so what it takes out serves nobody, and leaving it
+would keep the prompts in ComfyUI. What ComfyUI does not take out (it cannot be reached) is left
+to whoever runs it.
 
 To follow progress, call `GET /api/queue?after=<revision>` with the last `revision` you saw. It
 answers at once when something changed, and otherwise waits up to 25 seconds for a change.
@@ -367,6 +383,29 @@ Then read the gachas or finished pictures you show again.
 curl -s -X POST http://127.0.0.1:5020/api/gachas -H 'content-type: application/json' \
   -d '{"model": "anima-turbo-v1.2", "positive": "a lighthouse on a cliff at dusk", "count": 25}'
 ```
+
+### Holding the queue
+
+Another tool or an agent that shares the GPU can hold the queue for a while, as it holds that of
+video-desk, in the same words and with the same answers: while anyone holds it, the job being
+drawn is drawn to its end and no other is given to ComfyUI; what is asked for meanwhile is
+queued, and drawn once the last hold is lifted or runs out. The holds are kept in the database
+before they are answered, so a restart keeps them, and one that ran out meanwhile is taken out.
+
+```sh
+curl -s -X PUT http://127.0.0.1:5020/api/hold -H 'content-type: application/json' \
+  -d '{"by": "renderer", "reason": "batch render", "minutes": 30}'
+curl -s 'http://127.0.0.1:5020/api/hold?wait=600'
+curl -s -X DELETE 'http://127.0.0.1:5020/api/hold?by=renderer'
+```
+
+The same are MCP tools over streamable HTTP at `/mcp` (`queue_status`, `queue_hold`,
+`queue_resume`), each answering as `GET /api/hold` does. `queue_hold` takes `by`, `reason`,
+`minutes` (1 to 240, 30 when left out: unlike the HTTP API, a hold over MCP always runs out by
+itself) and `wait_seconds`; `queue_status` takes `wait_seconds`; `queue_resume` lifts the hold
+of `by` alone. The endpoint keeps no session, so a client is answered after a restart as before.
+It answers the names the server answers ([Names it answers](#names-it-answers)), and refuses a
+page of another site as the API does; a client of MCP, which sends no `Origin`, passes.
 
 ## Prompts
 
@@ -571,9 +610,11 @@ recommends.
 
 The pictures of an edit (and that of an inpaint, an upscale or a cutout) are uploaded into
 ComfyUI's input, as they are kept (with their alpha), into the folder `image-desk`, each named
-by the SHA-256 of its PNG (`input/image-desk/<sha256>.png`), so that a picture is one file
-however often it is edited. ComfyUI has no way to delete what was uploaded: the folder grows with
-the pictures edited, and is for whoever runs ComfyUI to clean.
+by the SHA-256 of its PNG and the number of the database of the server
+(`input/image-desk/<sha256>-<desk>.png`), so that a picture is one file however often it is
+edited, and two servers on one ComfyUI never share one. An upload is trusted for 10 minutes and
+uploaded again after that. Once no job still to be drawn takes it, the server writes a blank
+picture over it ([The queue](#the-queue)); the files stay, for whoever runs ComfyUI to clean.
 
 ## Inpaints
 

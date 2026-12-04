@@ -469,6 +469,67 @@ pub fn last_holds(conn: &Connection) -> Result<Option<Holds>> {
     Ok(holds)
 }
 
+/// Whether order `id` has a job still to be drawn.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn order_open(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM jobs WHERE order_id = ?1 \
+         AND state IN ('waiting', 'running'))",
+        [id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Those who hold the queue, in the order they began to.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn holds(conn: &Connection) -> Result<crate::hold::Holds> {
+    let all = conn
+        .prepare("SELECT by, reason, since, until FROM holds ORDER BY position")?
+        .query_map([], |row| {
+            let unix = |column: &str| row.get::<_, i64>(column).map(i64::cast_unsigned);
+            Ok(crate::hold::Hold {
+                by: row.get("by")?,
+                reason: row.get("reason")?,
+                since_unix: unix("since")?,
+                until_unix: row.get::<_, Option<i64>>("until")?.map(i64::cast_unsigned),
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(crate::hold::Holds::of(all))
+}
+
+/// Keeps `holds` in the place of those kept before, whole or not at all.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn keep_holds(conn: &Connection, holds: &crate::hold::Holds) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM holds", [])?;
+    {
+        let mut add = tx.prepare(
+            "INSERT INTO holds (position, by, reason, since, until) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for (position, hold) in holds.all().iter().enumerate() {
+            add.execute(params![
+                i64::try_from(position).unwrap_or(i64::MAX),
+                hold.by,
+                hold.reason,
+                hold.since_unix.cast_signed(),
+                hold.until_unix.map(u64::cast_signed)
+            ])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// The ids of the candidates of gacha `id`, which is not there when it has none.
 ///
 /// # Errors
@@ -1493,6 +1554,37 @@ mod tests {
         // its picture is taken until it is made
         assert!(holders(&conn, picture).unwrap().is_empty());
         assert_eq!(needed(&conn, picture).unwrap(), Some(id));
+    }
+
+    #[test]
+    fn an_order_is_open_while_a_job_of_it_is_still_to_be_drawn() {
+        let mut conn = db::memory();
+        let gacha = add_gacha(&mut conn, &recipe(Family::Anima), &[1, 2], 1).unwrap();
+        let ids = candidates(&conn, gacha).unwrap();
+        assert!(order_open(&conn, gacha).unwrap());
+        drawn(&conn, ids[0]);
+        assert!(order_open(&conn, gacha).unwrap(), "the second waits");
+        drawn(&conn, ids[1]);
+        assert!(!order_open(&conn, gacha).unwrap());
+        assert!(!order_open(&conn, 999).unwrap(), "no such order");
+    }
+
+    #[test]
+    fn the_holds_are_kept_whole_in_their_order() {
+        let conn = db::memory();
+        assert_eq!(holds(&conn).unwrap(), crate::hold::Holds::default());
+        let hold = |by: &str, until| crate::hold::Hold {
+            by: by.into(),
+            reason: format!("{by} の書き出し"),
+            since_unix: 1_800_000_000,
+            until_unix: until,
+        };
+        let kept = crate::hold::Holds::of(vec![hold("b", None), hold("a", Some(1_800_000_600))]);
+        keep_holds(&conn, &kept).unwrap();
+        assert_eq!(holds(&conn).unwrap(), kept);
+        let fewer = crate::hold::Holds::of(vec![hold("a", None)]);
+        keep_holds(&conn, &fewer).unwrap();
+        assert_eq!(holds(&conn).unwrap(), fewer, "in the place of those before");
     }
 
     #[test]

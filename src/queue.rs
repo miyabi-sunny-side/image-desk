@@ -46,16 +46,17 @@ pub struct Open {
 }
 
 /// The job to draw next of `open`: the one being drawn, which a restart left so; then the
-/// finished pictures asked for, before the drafts that wait; each in the order asked.
+/// finished pictures asked for, before the drafts that wait; each in the order asked. While
+/// the queue is `held`, the one being drawn alone.
 #[must_use]
-pub fn next(open: &[Open]) -> Option<i64> {
+pub fn next(open: &[Open], held: bool) -> Option<i64> {
     let rank = |job: &Open| match (job.state, job.kind) {
         (State::Running, _) => 0,
         (_, Kind::Final) => 1,
         (_, Kind::Draft) => 2,
     };
     open.iter()
-        .filter(|job| job.state.open())
+        .filter(|job| job.state.open() && (!held || job.state == State::Running))
         .min_by_key(|job| (rank(job), job.id))
         .map(|job| job.id)
 }
@@ -223,14 +224,30 @@ mod tests {
     }
 
     #[test]
+    fn while_the_queue_is_held_only_the_job_under_way_is_drawn() {
+        let waiting = [
+            open(3, Kind::Draft, State::Waiting),
+            open(9, Kind::Final, State::Waiting),
+        ];
+        assert_eq!(next(&waiting, true), None, "none is begun");
+        assert_eq!(next(&waiting, false), Some(9));
+        // the one a restart left being drawn is drawn to its end
+        let under_way = [
+            open(3, Kind::Draft, State::Waiting),
+            open(4, Kind::Draft, State::Running),
+        ];
+        assert_eq!(next(&under_way, true), Some(4));
+    }
+
+    #[test]
     fn the_drafts_are_drawn_in_the_order_they_were_asked_for() {
         let jobs = [
             open(5, Kind::Draft, State::Waiting),
             open(3, Kind::Draft, State::Waiting),
             open(4, Kind::Draft, State::Waiting),
         ];
-        assert_eq!(next(&jobs), Some(3));
-        assert_eq!(next(&[]), None, "nothing to draw");
+        assert_eq!(next(&jobs, false), Some(3));
+        assert_eq!(next(&[], false), None, "nothing to draw");
     }
 
     #[test]
@@ -240,13 +257,13 @@ mod tests {
             open(9, Kind::Final, State::Waiting),
             open(8, Kind::Final, State::Waiting),
         ];
-        assert_eq!(next(&jobs), Some(8));
+        assert_eq!(next(&jobs, false), Some(8));
         let jobs = [
             open(2, Kind::Draft, State::Running),
             open(3, Kind::Draft, State::Waiting),
             open(8, Kind::Final, State::Waiting),
         ];
-        assert_eq!(next(&jobs), Some(2), "the one being drawn goes on");
+        assert_eq!(next(&jobs, false), Some(2), "the one being drawn goes on");
     }
 
     #[test]
@@ -255,19 +272,19 @@ mod tests {
             open(8, Kind::Final, State::Waiting),
             open(4, Kind::Draft, State::Running),
         ];
-        assert_eq!(next(&jobs), Some(4));
+        assert_eq!(next(&jobs, false), Some(4));
         let jobs = [
             open(2, Kind::Draft, State::Waiting),
             open(8, Kind::Final, State::Running),
         ];
-        assert_eq!(next(&jobs), Some(8));
+        assert_eq!(next(&jobs, false), Some(8));
     }
 
     #[test]
     fn jobs_that_are_no_longer_open_are_not_drawn() {
         for state in [State::Done, State::Failed, State::Cancelled] {
             let jobs = [open(1, Kind::Final, state), open(2, Kind::Draft, state)];
-            assert_eq!(next(&jobs), None, "{state:?}");
+            assert_eq!(next(&jobs, false), None, "{state:?}");
             assert!(!state.open(), "{state:?}");
         }
         assert!(State::Waiting.open() && State::Running.open());

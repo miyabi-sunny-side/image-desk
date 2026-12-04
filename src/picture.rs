@@ -666,6 +666,17 @@ pub fn png_size(head: &[u8]) -> Option<(u32, u32)> {
     Some((number(16)?, number(20)?))
 }
 
+/// A picture that shows nothing: one transparent pixel, as a PNG. It is written over a
+/// picture uploaded into `ComfyUI`, which has no way to delete one.
+///
+/// # Panics
+///
+/// Never: a pixel is always a PNG.
+#[must_use]
+pub fn blank() -> Vec<u8> {
+    encoded(&[0; 4], (1, 1), ::png::ColorType::Rgba).expect("one pixel is a PNG")
+}
+
 /// `pixels` of `size` and `color`, eight bits a sample, as a PNG.
 fn encoded(pixels: &[u8], size: (u32, u32), color: ::png::ColorType) -> Result<Vec<u8>, String> {
     let told =
@@ -872,6 +883,12 @@ mod tests {
         // an opaque picture of RGBA is a plain WebP, as before
         let opaque = small(&png(1001, 777, 4)).unwrap();
         assert!(!decoded_rgba(&opaque).2);
+    }
+
+    #[test]
+    fn a_blank_picture_is_one_transparent_pixel() {
+        let (pixels, size, alpha) = rgba(&blank(), None).unwrap();
+        assert_eq!((pixels, size, alpha), (vec![0, 0, 0, 0], (1, 1), true));
     }
 
     #[test]

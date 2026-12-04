@@ -1,6 +1,7 @@
 //! The gachas and the finished pictures of the binary, drawn by a stand-in for ComfyUI: the
 //! order the jobs are given in, one at a time, cancelling, taking up again after a restart,
-//! letting go of the models when the family changes, and the pictures it keeps.
+//! letting go of the models when the family changes, the pictures it keeps, the prompts it
+//! takes out of the history of ComfyUI, and holding the queue over HTTP and MCP.
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -146,6 +147,48 @@ impl Rig {
 
     async fn delete(&self, path: &str) -> u16 {
         self.answer(self.http.delete(self.url(path))).await.0
+    }
+
+    async fn put(&self, path: &str, body: &Value) -> (u16, Value) {
+        self.answer(self.http.put(self.url(path)).json(body)).await
+    }
+
+    /// Sends `method` of MCP to `/mcp` with `params`, and answers the JSON-RPC answer, taken
+    /// from the event stream; a client that has said no hello, as the endpoint keeps no
+    /// session.
+    async fn mcp(&self, method: &str, params: Value) -> Value {
+        let answer = self
+            .http
+            .post(self.url("/mcp"))
+            .header("accept", "application/json, text/event-stream")
+            .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
+            .send()
+            .await
+            .expect("the binary answers");
+        assert!(answer.status().is_success(), "{method}: {answer:?}");
+        let text = answer.text().await.expect("a body");
+        let line = text
+            .lines()
+            .rev()
+            .find(|line| line.starts_with("data: {"))
+            .unwrap_or_else(|| panic!("no data in {text:?}"));
+        serde_json::from_str(&line["data: ".len()..]).expect("JSON-RPC")
+    }
+
+    /// What the MCP tool `name` answered, or the text it was refused with.
+    async fn tool(&self, name: &str, arguments: Value) -> Result<Value, String> {
+        let answer = self
+            .mcp("tools/call", json!({"name": name, "arguments": arguments}))
+            .await;
+        let result = &answer["result"];
+        let text = result["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{answer}"));
+        if result["isError"] == true {
+            Err(text.to_owned())
+        } else {
+            Ok(serde_json::from_str(text).expect("a standing"))
+        }
     }
 
     /// The status, the type and the bytes of the answer at `path`.
@@ -952,4 +995,242 @@ async fn what_cannot_be_drawn_is_refused_and_told_why() {
         1,
         "nothing refused reached ComfyUI"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_prompt_of_a_job_drawn_failed_or_cancelled_is_taken_out_of_the_history_of_comfyui() {
+    let rig = Rig::start(false, false).await;
+    rig.painter.fail(301);
+    let gacha = rig.gacha("anima-one", 2, 300).await;
+    rig.gacha_in(&gacha["id"], &["done", "failed"]).await;
+    let prompts = rig.painter.prompts();
+    assert_eq!(prompts.len(), 2);
+    rig.painter
+        .until("both are taken out", |painter| {
+            prompts
+                .iter()
+                .all(|prompt| painter.forgotten().contains(prompt))
+        })
+        .await;
+    assert!(prompts.iter().all(|prompt| !rig.painter.remembers(prompt)));
+
+    // one stopped while it is made is taken out once it has ended
+    rig.painter.hold();
+    let cancelled = rig.gacha("anima-one", 1, 310).await;
+    rig.painter
+        .until("it is being made", |painter| painter.running().is_some())
+        .await;
+    let prompt = rig.painter.prompts()[2].clone();
+    let (status, _) = rig
+        .post(
+            &format!("/api/gachas/{}/cancel", cancelled["id"]),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    rig.painter
+        .until("the stopped one is taken out", |painter| {
+            painter.forgotten().contains(&prompt)
+        })
+        .await;
+    assert!(!rig.painter.remembers(&prompt));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn while_the_queue_is_held_the_job_under_way_ends_no_other_begins_and_the_hold_outlasts_a_restart()
+ {
+    let mut rig = Rig::start(false, true).await;
+    let gacha = rig.gacha("anima-one", 2, 500).await;
+    rig.painter
+        .until("the first is being made", |painter| {
+            painter.running().is_some()
+        })
+        .await;
+    let (status, held) = rig
+        .put(
+            "/api/hold",
+            &json!({"by": "render", "reason": "a batch on the GPU", "minutes": 5}),
+        )
+        .await;
+    assert_eq!(status, 200, "{held}");
+    assert_eq!(
+        (
+            &held["held"],
+            &held["making"],
+            &held["queued"],
+            &held["idle"]
+        ),
+        (&json!(true), &json!(1), &json!(1), &json!(false)),
+        "{held}"
+    );
+    let holder = &held["holds"][0];
+    assert_eq!(
+        (&holder["by"], &holder["reason"]),
+        (&json!("render"), &json!("a batch on the GPU"))
+    );
+    assert_eq!(
+        holder["until_unix"].as_u64().unwrap() - holder["since_unix"].as_u64().unwrap(),
+        300
+    );
+    let text = held.to_string();
+    assert!(!text.contains("lighthouse"), "it names no job: {text}");
+    // the page is told who holds it and why
+    let (_, queue) = rig.get("/api/queue").await;
+    assert_eq!(
+        (&queue["held"], &queue["holds"][0]["by"]),
+        (&json!(true), &json!("render"))
+    );
+
+    // waits until the one under way is drawn, which it is
+    let url = rig.url("/api/hold?wait=30");
+    let http = rig.http.clone();
+    let waiting = tokio::spawn(async move {
+        let answer = http.get(url).send().await.expect("an answer");
+        answer.json::<Value>().await.expect("a standing")
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished(), "not while the first is drawn");
+    rig.painter.release();
+    let idle = waiting.await.expect("the wait");
+    assert_eq!(
+        (&idle["idle"], &idle["making"], &idle["queued"]),
+        (&json!(true), &json!(0), &json!(1)),
+        "{idle}"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(rig.painter.prompts().len(), 1, "the second is not begun");
+    // a new order joins the queue
+    let more = rig.gacha("anima-one", 1, 520).await;
+
+    rig.restart();
+    let (_, standing) = rig.get("/api/hold").await;
+    assert_eq!(
+        (&standing["held"], &standing["queued"]),
+        (&json!(true), &json!(2)),
+        "{standing}"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(rig.painter.prompts().len(), 1, "nor after the restart");
+
+    // one that is not there is lifted as well; the queue goes on once none is left
+    let (status, lifted) = rig
+        .answer(rig.http.delete(rig.url("/api/hold?by=nobody")))
+        .await;
+    assert_eq!((status, &lifted["held"]), (200, &json!(true)));
+    let (status, lifted) = rig
+        .answer(rig.http.delete(rig.url("/api/hold?by=render")))
+        .await;
+    assert_eq!((status, &lifted["held"]), (200, &json!(false)), "{lifted}");
+    rig.gacha_in(&gacha["id"], &["done"]).await;
+    rig.gacha_in(&more["id"], &["done"]).await;
+    let (_, queue) = rig.get("/api/queue").await;
+    assert_eq!(
+        (&queue["held"], &queue["holds"]),
+        (&json!(false), &json!([]))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_that_will_not_do_is_refused_and_changes_nothing() {
+    let rig = Rig::start(false, false).await;
+    for (asked, told) in [
+        (json!({"by": " ", "reason": "a"}), "by"),
+        (json!({"by": "x".repeat(41), "reason": "a"}), "40"),
+        (json!({"by": "a", "reason": ""}), "reason"),
+        (json!({"by": "a", "reason": "b", "minutes": 0}), "minutes"),
+        (json!({"by": "a", "reason": "b", "minutes": 241}), "minutes"),
+        (json!({"by": "a", "reason": "b", "more": 1}), "more"),
+    ] {
+        let (status, refused) = rig.put("/api/hold", &asked).await;
+        assert_eq!(status, 400, "{asked}: {refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains(told),
+            "{refused}"
+        );
+    }
+    let (status, _) = rig.get("/api/hold?wait=soon").await;
+    assert_eq!(status, 400);
+    let (_, standing) = rig.get("/api/hold").await;
+    assert_eq!(standing["held"], false);
+    // one held until it is lifted, from the page
+    let (status, held) = rig
+        .put(
+            "/api/hold",
+            &json!({"by": "page", "reason": "a look", "minutes": null}),
+        )
+        .await;
+    assert_eq!(
+        (status, &held["holds"][0]["until_unix"]),
+        (200, &Value::Null)
+    );
+    let (status, lifted) = rig.answer(rig.http.delete(rig.url("/api/hold"))).await;
+    assert_eq!(
+        (status, &lifted["held"]),
+        (200, &json!(false)),
+        "all of them"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_holds_and_lifts_the_queue_over_mcp_as_it_does_that_of_video_desk() {
+    let rig = Rig::start(false, false).await;
+    let listed = rig.mcp("tools/list", json!({})).await;
+    let mut names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("a name"))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["queue_hold", "queue_resume", "queue_status"]);
+
+    let held = rig
+        .tool(
+            "queue_hold",
+            json!({"by": "agent", "reason": "a model on the GPU", "minutes": 5, "wait_seconds": 5}),
+        )
+        .await
+        .expect("held");
+    assert_eq!(
+        (&held["held"], &held["idle"], &held["holds"][0]["by"]),
+        (&json!(true), &json!(true), &json!("agent"))
+    );
+    let (_, standing) = rig.get("/api/hold").await;
+    assert_eq!(standing, held, "the same as the API");
+    let gacha = rig.gacha("anima-one", 1, 700).await;
+    let status = rig
+        .tool("queue_status", json!({}))
+        .await
+        .expect("a standing");
+    assert_eq!(status["queued"], 1);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(rig.painter.prompts().is_empty(), "nothing begun while held");
+
+    // a hold without an end is for the page alone
+    let refused = rig
+        .tool(
+            "queue_hold",
+            json!({"by": "agent", "reason": "r", "minutes": null}),
+        )
+        .await
+        .expect_err("refused");
+    assert!(refused.contains("minutes"), "{refused}");
+    let resumed = rig
+        .tool("queue_resume", json!({"by": "agent"}))
+        .await
+        .expect("resumed");
+    assert_eq!(resumed["held"], false);
+    rig.gacha_in(&gacha["id"], &["done"]).await;
+
+    // a page of another site cannot reach it
+    let refused = rig
+        .http
+        .post(rig.url("/mcp"))
+        .header("origin", "https://elsewhere.example")
+        .header("accept", "application/json, text/event-stream")
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}))
+        .send()
+        .await
+        .expect("an answer");
+    assert_eq!(refused.status().as_u16(), 403);
 }

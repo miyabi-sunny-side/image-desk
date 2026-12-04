@@ -6,6 +6,10 @@
 //! directory: every job drawn has a small WebP (`12.webp`), and a finished one its whole PNG
 //! (`13.png`) as well. The database keeps no path, so that the state directory can be moved,
 //! and the same on every system.
+//!
+//! The holds of the queue are kept here as well, in the database before they are answered: a
+//! desk that starts again holds the queue as it was, and takes out a hold that ran out while it
+//! was stopped.
 use rusqlite::Connection;
 use serde::Serialize;
 use std::{
@@ -19,6 +23,7 @@ use std::{
 use tokio::sync::{Notify, watch};
 
 use crate::history::{self, Entry};
+use crate::hold::{self, Holds, Minutes, Put, Standing};
 use crate::orders::Recipe;
 use crate::picture;
 use crate::queue::{self, Kind, State};
@@ -47,6 +52,16 @@ struct Shared {
     comfyui_error: Mutex<Option<String>>,
     /// The desk is stopping: no request waits for a change any more.
     closing: AtomicBool,
+    /// Those who hold the queue.
+    holds: Mutex<Holds>,
+}
+
+/// Why the queue was not held, or a hold not lifted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unheld {
+    Refused(hold::Refusal),
+    /// The holds could not be kept: nothing was changed.
+    Storage(String),
 }
 
 /// Where the queue stands.
@@ -61,12 +76,24 @@ pub struct Status {
     pub waiting: usize,
     /// Why `ComfyUI` could not be reached, while it cannot.
     pub comfyui_error: Option<String>,
+    /// Whether anyone holds the queue: no job is begun while one does.
+    pub held: bool,
+    /// Who holds it, why and until when, in the order they began to.
+    pub holds: Vec<hold::Hold>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Running {
     pub id: i64,
     pub kind: Kind,
+}
+
+/// Now, as Unix time in seconds.
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 /// Now, as Unix time in milliseconds.
@@ -105,6 +132,18 @@ impl Jobs {
     /// Tells why the database cannot be read.
     pub fn new(conn: Connection, pictures: &Path) -> Result<Self, String> {
         let instance = store::instance(&conn).map_err(|error| format!("{error:?}"))?;
+        let mut holds = store::holds(&conn).map_err(|error| format!("{error:?}"))?;
+        let ended = holds.run_out(unix_now());
+        for one in &ended {
+            tracing::info!(by = %one.by, "a hold ran out while the desk was stopped");
+        }
+        if !ended.is_empty() {
+            store::keep_holds(&conn, &holds).map_err(|error| format!("{error:?}"))?;
+        }
+        if holds.held() {
+            let by: Vec<&str> = holds.all().iter().map(|one| one.by.as_str()).collect();
+            tracing::info!(?by, "the queue is held");
+        }
         // a page that read the jobs before a restart reads them again
         let (revision, _) = watch::channel(now().cast_unsigned());
         Ok(Self {
@@ -116,6 +155,7 @@ impl Jobs {
                 wake: Notify::new(),
                 comfyui_error: Mutex::new(None),
                 closing: AtomicBool::new(false),
+                holds: Mutex::new(holds),
             }),
         })
     }
@@ -256,6 +296,21 @@ impl Jobs {
         };
         self.changed();
         Ok(view)
+    }
+
+    /// Whether a picture uploaded for a job is still to be drawn from: by another job of its
+    /// `order` (the mask of an inpaint), or by an edit still to be made of the finished
+    /// picture `picture`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when the database failed.
+    pub fn still_used(&self, order: i64, picture: Option<i64>) -> Result<bool, Refused> {
+        let db = self.db();
+        Ok(match picture {
+            Some(picture) => store::needed(&db, picture)?.is_some(),
+            None => store::order_open(&db, order)?,
+        })
     }
 
     /// The mask of inpaint `order`.
@@ -490,7 +545,134 @@ impl Jobs {
                 .filter(|job| job.state == State::Waiting)
                 .count(),
             comfyui_error: self.comfyui_error(),
+            held: self.held(),
+            holds: self.holding().all().to_vec(),
         })
+    }
+
+    fn holding(&self) -> MutexGuard<'_, Holds> {
+        self.shared
+            .holds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Takes out the holds that have run out, and answers whether the queue is held.
+    pub fn held(&self) -> bool {
+        let (held, ended) = {
+            let mut holds = self.holding();
+            let ended = holds.run_out(unix_now());
+            if !ended.is_empty()
+                && let Err(error) = store::keep_holds(&self.db(), &holds)
+            {
+                tracing::warn!(?error, "the holds could not be kept");
+            }
+            for one in &ended {
+                tracing::info!(by = %one.by, held = holds.held(), "a hold ran out");
+            }
+            (holds.held(), !ended.is_empty())
+        };
+        if ended {
+            self.shared.revision.send_modify(|revision| *revision += 1);
+        }
+        held
+    }
+
+    /// How long until the first hold runs out: `None` while none does by itself.
+    #[must_use]
+    pub fn until_a_hold_ends(&self) -> Option<Duration> {
+        let end = self.holding().next_end()?;
+        Some(Duration::from_secs(end.saturating_sub(unix_now())))
+    }
+
+    /// Where the queue stands now, as `/api/hold` tells it.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when the database failed.
+    pub fn standing(&self) -> Result<Standing, Refused> {
+        self.held();
+        let open = store::open_jobs(&self.db())?;
+        Ok(Standing::of(&self.holding(), &open))
+    }
+
+    /// Where the queue stands once nothing is drawn, or once `wait` has gone by.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when the database failed.
+    pub async fn standing_after(&self, wait: Duration) -> Result<Standing, Refused> {
+        let mut revision = self.shared.revision.subscribe();
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let standing = self.standing()?;
+            if standing.idle || self.shared.closing.load(Ordering::Relaxed) {
+                return Ok(standing);
+            }
+            tokio::select! {
+                changed = revision.changed() => {
+                    if changed.is_err() {
+                        return Ok(standing);
+                    }
+                }
+                () = tokio::time::sleep_until(deadline) => return self.standing(),
+            }
+        }
+    }
+
+    /// Holds the queue for `by`, for `reason`, as long as `minutes` says: in the place of a
+    /// hold of the same name. Kept before it is answered.
+    ///
+    /// # Errors
+    ///
+    /// [`Unheld`]: what of it will not do, or that it could not be kept.
+    pub fn hold(&self, by: &str, reason: &str, minutes: &Minutes) -> Result<Standing, Unheld> {
+        let asked = hold::asked(by, reason, minutes, unix_now()).map_err(Unheld::Refused)?;
+        {
+            let mut holds = self.holding();
+            let before = holds.clone();
+            let (by, until) = (asked.by.clone(), asked.until_unix);
+            let put = holds.put(asked);
+            if let Err(error) = store::keep_holds(&self.db(), &holds) {
+                *holds = before;
+                return Err(Unheld::Storage(format!("{error:?}")));
+            }
+            match put {
+                Put::New => tracing::info!(by, until_unix = ?until, "the queue is held"),
+                Put::Again => tracing::info!(by, until_unix = ?until, "a hold is asked for again"),
+            }
+        }
+        // the worker looks again, and wakes when the hold runs out
+        self.changed();
+        self.standing()
+            .map_err(|error| Unheld::Storage(format!("{error:?}")))
+    }
+
+    /// Lifts the hold of `by`, or with `None` every hold; one that is not there is lifted as
+    /// well. The queue goes on once no hold is left.
+    ///
+    /// # Errors
+    ///
+    /// [`Unheld`]: when `by` names nobody that could hold it, or the holds could not be kept.
+    pub fn resume(&self, by: Option<&str>) -> Result<Standing, Unheld> {
+        let by = by.map(hold::by).transpose().map_err(Unheld::Refused)?;
+        {
+            let mut holds = self.holding();
+            let before = holds.clone();
+            let lifted = holds.lift(by.as_deref());
+            if !lifted.is_empty() {
+                if let Err(error) = store::keep_holds(&self.db(), &holds) {
+                    *holds = before;
+                    return Err(Unheld::Storage(format!("{error:?}")));
+                }
+                for one in &lifted {
+                    tracing::info!(by = %one.by, held = holds.held(), "a hold is lifted");
+                }
+            }
+        }
+        self.changed();
+        self.standing()
+            .map_err(|error| Unheld::Storage(format!("{error:?}")))
     }
 
     /// Waits until the revision is other than `seen`, at most `longest`, and not at all once
@@ -534,14 +716,15 @@ impl Jobs {
         }
     }
 
-    /// The job to draw next, if any.
+    /// The job to draw next, if any: while the queue is held, the one being drawn alone.
     ///
     /// # Errors
     ///
     /// [`Refused`] when the database failed.
     pub fn next(&self) -> Result<Option<Job>, Refused> {
+        let held = self.held();
         let db = self.db();
-        match queue::next(&store::open_jobs(&db)?) {
+        match queue::next(&store::open_jobs(&db)?, held) {
             Some(id) => store::job(&db, id),
             None => Ok(None),
         }

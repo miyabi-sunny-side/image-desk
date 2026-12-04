@@ -43,10 +43,18 @@ impl Painter {
     /// The picture it made for prompt `id`.
     pub fn picture(&self, id: &str) -> Option<Vec<u8>> {
         let world = self.world();
-        let name = world.history.get(id)?["outputs"]["picture"]["images"][0]["filename"]
-            .as_str()?
-            .to_owned();
-        world.pictures.get(&name).cloned()
+        let name = world.made.get(id)?;
+        world.pictures.get(name).cloned()
+    }
+
+    /// Whether its history holds prompt `id`.
+    pub fn remembers(&self, id: &str) -> bool {
+        self.world().history.contains_key(id)
+    }
+
+    /// The prompts taken out of its history, in order.
+    pub fn forgotten(&self) -> Vec<String> {
+        self.world().forgotten.clone()
     }
 
     /// The most of the prompts it was given that it held at once.

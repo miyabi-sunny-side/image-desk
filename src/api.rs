@@ -14,7 +14,8 @@ use serde_json::json;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::Desk;
-use crate::jobs::{Size, Status};
+use crate::hold;
+use crate::jobs::{Size, Status, Unheld};
 use crate::loras;
 use crate::orders::{self, Asked, EditAsked, InpaintAsked, Recipe, Rendered, ToolAsked};
 use crate::prompt::{self, Item};
@@ -51,6 +52,7 @@ pub fn routes() -> Router<Desk> {
             post(add_inpaint).layer(DefaultBodyLimit::max(IMPORT_MOST)),
         )
         .route("/queue", get(queue))
+        .route("/hold", get(standing).put(hold_queue).delete(resume_queue))
         .route("/prompts/preview", post(preview))
         .route("/prompts/convert", post(convert))
         .route("/history", get(history))
@@ -644,4 +646,72 @@ async fn queue(
     }
     desk.jobs.changed_from(status.revision, LONG_POLL).await;
     Ok(Json(desk.jobs.status()?))
+}
+
+/// The answer to a hold that was not put, or not lifted.
+fn unheld(unheld: Unheld) -> Failure {
+    match unheld {
+        Unheld::Refused(refusal) => bad(refusal.why()),
+        Unheld::Storage(why) => Failure(StatusCode::INTERNAL_SERVER_ERROR, why),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Waiting {
+    wait: Option<String>,
+}
+
+/// `GET /api/hold?wait=`: where the queue stands; with `wait`, once nothing is drawn or after
+/// so many seconds (600 at most).
+async fn standing(
+    State(desk): State<Desk>,
+    Asking(waiting): Asking<Waiting>,
+) -> Result<Json<hold::Standing>, Failure> {
+    let seconds = match waiting.wait.as_deref().map(str::parse::<u64>) {
+        None => 0,
+        Some(Ok(seconds)) => seconds,
+        Some(Err(_)) => return Err(bad("wait: a whole number of seconds".to_owned())),
+    };
+    Ok(Json(desk.jobs.standing_after(hold::wait(seconds)).await?))
+}
+
+/// What the queue is held with.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewHold {
+    by: String,
+    reason: String,
+    #[serde(default)]
+    minutes: hold::Minutes,
+}
+
+/// `PUT /api/hold`: holds the queue for `by`, for `reason`, for `minutes` (30 when left out,
+/// `null` until it is lifted), in the place of a hold of the same name.
+async fn hold_queue(
+    State(desk): State<Desk>,
+    asked: Result<Json<NewHold>, JsonRejection>,
+) -> Result<Json<hold::Standing>, Failure> {
+    let Json(new) = asked.map_err(|rejection| unreadable(&rejection))?;
+    desk.jobs
+        .hold(&new.by, &new.reason, &new.minutes)
+        .map(Json)
+        .map_err(unheld)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lifting {
+    by: Option<String>,
+}
+
+/// `DELETE /api/hold?by=`: lifts the hold of `by`, or every hold without it.
+async fn resume_queue(
+    State(desk): State<Desk>,
+    Asking(lifting): Asking<Lifting>,
+) -> Result<Json<hold::Standing>, Failure> {
+    desk.jobs
+        .resume(lifting.by.as_deref())
+        .map(Json)
+        .map_err(unheld)
 }

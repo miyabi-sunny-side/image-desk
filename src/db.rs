@@ -271,6 +271,17 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE orders ADD COLUMN tool TEXT CHECK (tool IN ('upscale', 'cutout'));
     ",
+    // 10: those who hold the queue, in the order they began to, kept across a restart
+    "
+    CREATE TABLE holds (
+        position INTEGER PRIMARY KEY,
+        by TEXT NOT NULL UNIQUE,
+        reason TEXT NOT NULL,
+        -- Unix seconds; until is NULL for a hold that lasts until it is lifted
+        since INTEGER NOT NULL,
+        until INTEGER
+    );
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the

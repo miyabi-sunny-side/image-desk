@@ -2,13 +2,18 @@
 //! `ComfyUI` and waiting for its picture, as [`queue`] decides. A job it was drawing when the
 //! desk stopped is taken up again first: its picture is taken from `ComfyUI` when it was made
 //! meanwhile, and it is given again when `ComfyUI` has none of it.
+//!
+//! Once a job has ended (its picture kept, or it failed or was cancelled), the worker takes
+//! what it left in `ComfyUI` out: its prompt from the history, which a restart no longer needs
+//! once the picture is kept, and the pictures uploaded for it that no job still to be drawn
+//! takes, written over with a blank picture, as `ComfyUI` has no way to delete one.
 use image_desk_catalog::Catalog;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use crate::comfyui::{self, ComfyUi, Installed};
+use crate::comfyui::{self, ComfyUi, Installed, Progress};
 use crate::graph::{self, Order, Pass};
 use crate::jobs::Jobs;
 use crate::picture;
@@ -21,9 +26,23 @@ const KNOWN: Duration = Duration::from_mins(1);
 /// may clean.
 const UPLOADED: Duration = Duration::from_mins(10);
 /// The folder of the input of `ComfyUI` the pictures of the edits are uploaded into, each
-/// named by the SHA-256 of its PNG: the same picture is one file, however often it is drawn
-/// from.
+/// named by [`upload_name`]: the same picture is one file, however often it is drawn from.
 pub const UPLOADS: &str = "image-desk";
+/// How long the prompt of a job cancelled while it was drawn is waited for to end before it
+/// is taken out of the history all the same.
+const ENDING: Duration = Duration::from_mins(5);
+
+/// The name a picture `png` is uploaded by: the SHA-256 of its PNG and the number of the
+/// database of the desk (`instance`), so that a desk that writes over what it uploaded never
+/// writes over what another desk on the same `ComfyUI` uploaded.
+#[must_use]
+pub fn upload_name(instance: u64, png: &[u8]) -> String {
+    use sha2::Digest as _;
+    format!(
+        "{}-{instance:016x}.png",
+        crate::fetch::hex(&sha2::Sha256::digest(png))
+    )
+}
 
 /// What the worker works with.
 #[derive(Debug, Clone)]
@@ -60,7 +79,11 @@ impl Worker {
         loop {
             match self.jobs.next() {
                 Ok(Some(job)) => self.draw(job, &mut memory).await,
-                Ok(None) => self.jobs.woken().await,
+                // nothing to draw, or the queue is held: until there may be, or a hold ends
+                Ok(None) => match self.jobs.until_a_hold_ends() {
+                    Some(left) => self.jobs.pause(left + Duration::from_secs(1)).await,
+                    None => self.jobs.woken().await,
+                },
                 Err(error) => {
                     tracing::error!(?error, "the next job could not be read");
                     self.jobs.pause(Duration::from_secs(5)).await;
@@ -99,6 +122,8 @@ impl Worker {
                     tracing::warn!(job = id, %error, "ComfyUI was not told to stop the prompt");
                 }
                 tracing::info!(job = id, "cancelled");
+                self.blank_uploads(&job, memory).await;
+                self.forget_when_ended(prompt);
                 return;
             }
             // whether this step asks ComfyUI anything
@@ -119,6 +144,7 @@ impl Worker {
                             self.jobs.set_comfyui_error(None);
                         }
                         self.keep(&job, &bytes);
+                        self.clean(&job, &prompt, memory).await;
                         return;
                     }
                     Err(why) => Step::Unavailable(why),
@@ -129,6 +155,7 @@ impl Worker {
                     if let Err(error) = self.jobs.failed(id, why) {
                         tracing::error!(job = id, ?error, "the failure was not kept");
                     }
+                    self.clean(&job, &prompt, memory).await;
                     return;
                 }
                 Step::Unavailable(why) => {
@@ -311,8 +338,7 @@ impl Worker {
     /// SHA-256, unless it was uploaded lately, and answers with the name `LoadImage` loads it
     /// by.
     async fn upload(&self, png: &[u8], memory: &mut Memory) -> Result<String, Step> {
-        use sha2::Digest as _;
-        let name = format!("{}.png", crate::fetch::hex(&sha2::Sha256::digest(png)));
+        let name = upload_name(self.jobs.instance(), png);
         let lately = memory
             .uploaded
             .get(&name)
@@ -331,6 +357,87 @@ impl Worker {
             .uploaded
             .insert(name, (loaded.clone(), Instant::now()));
         Ok(loaded)
+    }
+
+    /// Takes what `job`, which has ended, left in `ComfyUI` out: its prompt `prompt` from the
+    /// history, and the pictures uploaded for it that no job still to be drawn takes. What
+    /// `ComfyUI` does not take out is left to whoever runs it.
+    async fn clean(&self, job: &Job, prompt: &str, memory: &mut Memory) {
+        if let Err(why) = self.comfyui.forget(prompt).await {
+            tracing::warn!(job = job.id, %why, "ComfyUI did not take the prompt out of its history");
+        }
+        self.blank_uploads(job, memory).await;
+    }
+
+    /// Takes prompt `prompt`, of a job cancelled, out of the history of `ComfyUI` once it has
+    /// ended there (stopped, it is written into the history as it ends), or after [`ENDING`].
+    fn forget_when_ended(&self, prompt: String) {
+        let comfyui = self.comfyui.clone();
+        tokio::spawn(async move {
+            let deadline = Instant::now() + ENDING;
+            while Instant::now() < deadline {
+                match comfyui.look(&prompt).await {
+                    Ok(Progress::Working) | Err(_) => {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    Ok(_) => break,
+                }
+            }
+            if let Err(why) = comfyui.forget(&prompt).await {
+                tracing::warn!(%prompt, %why, "ComfyUI did not take the prompt out of its history");
+            }
+        });
+    }
+
+    /// Writes a blank picture over each picture uploaded for `job` that no job still to be
+    /// drawn takes, and forgets that it was uploaded: a job that takes it later uploads it
+    /// again.
+    async fn blank_uploads(&self, job: &Job, memory: &mut Memory) {
+        for (name, picture) in self.uploads_of(job) {
+            match self.jobs.still_used(job.order, picture) {
+                Ok(false) => {}
+                Ok(true) => continue,
+                Err(error) => {
+                    tracing::warn!(
+                        job = job.id,
+                        ?error,
+                        "whether an upload is still used is not known"
+                    );
+                    continue;
+                }
+            }
+            memory.uploaded.remove(&name);
+            match self.comfyui.upload(UPLOADS, &name, &picture::blank()).await {
+                Ok(_) => tracing::info!(job = job.id, %name, "an upload is written over"),
+                Err(why) => {
+                    tracing::warn!(job = job.id, %name, %why, "an upload was not written over");
+                }
+            }
+        }
+    }
+
+    /// The names the pictures uploaded for `job` go by, each with the finished picture it is
+    /// (none for the mask of an inpaint).
+    fn uploads_of(&self, job: &Job) -> Vec<(String, Option<i64>)> {
+        let instance = self.jobs.instance();
+        let mut uploads: Vec<(String, Option<i64>)> = job
+            .recipe
+            .inputs
+            .iter()
+            .filter_map(|id| {
+                let png = self
+                    .jobs
+                    .picture(Kind::Final, *id, crate::jobs::Size::Whole)
+                    .ok()?;
+                Some((upload_name(instance, &png), Some(*id)))
+            })
+            .collect();
+        if job.recipe.strength.is_some()
+            && let Ok(mask) = self.jobs.mask(job.order)
+        {
+            uploads.push((upload_name(instance, &mask), None));
+        }
+        uploads
     }
 
     /// `drawn`, the picture `ComfyUI` showed for inpaint `job`, with what its mask does not paint
@@ -399,5 +506,33 @@ impl Worker {
             Ok(false) => tracing::info!(job = job.id, "drawn, and no longer wanted"),
             Err(error) => tracing::error!(job = job.id, ?error, "the picture was not kept"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_upload_is_named_by_its_picture_and_the_desk_that_uploads_it() {
+        let name = upload_name(0x0123_4567_89ab_cdef, b"a picture");
+        let (sum, desk) = name
+            .strip_suffix(".png")
+            .and_then(|stem| stem.split_once('-'))
+            .expect("<sha256>-<desk>.png");
+        assert_eq!(sum.len(), 64, "{name}");
+        assert!(sum.bytes().all(|b| b.is_ascii_hexdigit()), "{name}");
+        assert_eq!(desk, "0123456789abcdef");
+        assert_eq!(
+            name,
+            upload_name(0x0123_4567_89ab_cdef, b"a picture"),
+            "the same"
+        );
+        assert_ne!(
+            name,
+            upload_name(7, b"a picture"),
+            "another desk on the same ComfyUI"
+        );
+        assert_ne!(name, upload_name(0x0123_4567_89ab_cdef, b"another"));
     }
 }

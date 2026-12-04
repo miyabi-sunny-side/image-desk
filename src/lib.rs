@@ -9,8 +9,10 @@ pub mod fetch;
 pub mod graph;
 pub mod guard;
 pub mod history;
+pub mod hold;
 pub mod jobs;
 pub mod loras;
+pub mod mcp;
 pub mod models;
 pub mod multipart;
 pub mod orders;
@@ -91,6 +93,7 @@ pub fn app(desk: Desk) -> Router {
         .route("/api", axum::routing::any(api_not_found))
         .route("/api/", axum::routing::any(api_not_found))
         .nest("/api", api)
+        .merge(mcp::endpoint(&desk))
         .fallback_service(get(ui))
         .layer(axum::middleware::from_fn_with_state(guard, guard::guard))
         .layer(TraceLayer::new_for_http())

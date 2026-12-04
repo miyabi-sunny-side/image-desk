@@ -304,6 +304,91 @@ async fn a_prompt_is_read_by_the_dictionary_and_written_for_the_family_of_the_mo
 }
 
 #[tokio::test]
+async fn a_prompt_set_is_kept_and_found_before_the_tags_with_or_without_a_dictionary() {
+    let home = tempfile::tempdir().unwrap();
+    let (_publisher, pins) = sources::publish(&home.path().join("work"));
+    let server = start(home.path(), &pins, false);
+    let create = |body: Value| send(&server, reqwest::Method::POST, "/api/sets", Some(body));
+    let (code, made) = create(
+        json!({"label": "Red scene", "reading": "あかいばめん", "body": "red hair, (sunset:1.2)"}),
+    )
+    .await;
+    assert_eq!(code, 201, "{made}");
+    assert_eq!(made["reading"], "あかいばめん");
+    let (code, _) = create(json!({"label": "red  SCENE", "body": "sky"})).await;
+    assert_eq!(code, 409, "the same label");
+    let (code, refused) = create(json!({"label": "Sky", "body": " , "})).await;
+    assert_eq!(code, 400, "{refused}");
+
+    // no dictionary yet: the sets alone
+    let (_, found) = get(&server, "/api/tags/suggest?q=akai").await;
+    assert_eq!(
+        found["suggestions"],
+        json!([{"kind": "set", "id": made["id"], "label": "Red scene", "reading": "あかいばめん",
+                "matched": "reading", "insert": "red hair, (sunset:1.2)"}])
+    );
+
+    fetched(&server).await;
+    let kinds = |found: &Value| -> Vec<(String, String)> {
+        found["suggestions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|candidate| {
+                let name = candidate["label"]
+                    .as_str()
+                    .or(candidate["name"].as_str())
+                    .unwrap();
+                (
+                    candidate["kind"].as_str().unwrap().to_owned(),
+                    name.to_owned(),
+                )
+            })
+            .collect()
+    };
+    let (_, found) = get(&server, "/api/tags/suggest?q=red").await;
+    assert_eq!(
+        kinds(&found),
+        [
+            ("set".to_owned(), "Red scene".to_owned()),
+            ("tag".to_owned(), "red_hair".to_owned())
+        ]
+    );
+    let (_, found) = get(&server, "/api/tags/suggest?q=red&limit=1").await;
+    assert_eq!(kinds(&found).len(), 2, "the set pushes out no tag");
+
+    let id = made["id"].as_i64().unwrap();
+    let (code, changed) = send(
+        &server,
+        reqwest::Method::PUT,
+        &format!("/api/sets/{id}"),
+        Some(json!({"label": "Evening", "body": "sunset"})),
+    )
+    .await;
+    assert_eq!((code, &changed["label"]), (200, &json!("Evening")));
+    let (_, listed) = get(&server, "/api/sets").await;
+    assert_eq!(listed["sets"].as_array().map(Vec::len), Some(1));
+    let (_, found) = get(&server, "/api/tags/suggest?q=red").await;
+    assert_eq!(kinds(&found), [("tag".to_owned(), "red_hair".to_owned())]);
+    let gone = send(
+        &server,
+        reqwest::Method::DELETE,
+        &format!("/api/sets/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(gone.0, 204);
+    let again = send(
+        &server,
+        reqwest::Method::DELETE,
+        &format!("/api/sets/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(again.0, 404);
+}
+
+#[tokio::test]
 async fn the_users_overrides_win_and_outlast_the_next_fetch() {
     let home = tempfile::tempdir().unwrap();
     let (_publisher, pins) = sources::publish(&home.path().join("work"));

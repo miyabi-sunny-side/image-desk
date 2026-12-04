@@ -80,6 +80,54 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE orders ADD COLUMN positive_sent TEXT;
     ALTER TABLE orders ADD COLUMN negative_sent TEXT;
     ",
+    // 4: the history of the prompts gachas were asked for, one entry for each prompt however
+    // often it was used, with what it was used with last (the gachas of earlier builds are
+    // waiting to join it, and join it as the database is opened); and the user's prompt sets,
+    // with what each is looked up by
+    "
+    CREATE TABLE prompt_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        -- what makes two prompts the same: see history::key
+        key TEXT NOT NULL UNIQUE,
+        positive TEXT NOT NULL,
+        negative TEXT NOT NULL,
+        -- what is searched: both prompts, in lowercase
+        haystack TEXT NOT NULL,
+        model TEXT NOT NULL,
+        width INTEGER NOT NULL,
+        height INTEGER NOT NULL,
+        count INTEGER NOT NULL,
+        seed INTEGER NOT NULL,
+        -- the gacha it was asked for last, while it is there
+        gacha INTEGER REFERENCES orders(id) ON DELETE SET NULL,
+        uses INTEGER NOT NULL,
+        first_used INTEGER NOT NULL,
+        last_used INTEGER NOT NULL
+    );
+    CREATE INDEX prompt_history_by_use ON prompt_history(last_used DESC, id DESC);
+    CREATE INDEX prompt_history_of_gacha ON prompt_history(gacha);
+    CREATE TABLE prompt_history_pending (gacha INTEGER PRIMARY KEY);
+    INSERT INTO prompt_history_pending (gacha)
+        SELECT DISTINCT order_id FROM jobs WHERE kind = 'draft';
+    CREATE TABLE prompt_sets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        label TEXT NOT NULL,
+        -- the label as labels are told apart: no two sets have the same
+        folded TEXT NOT NULL UNIQUE,
+        reading TEXT,
+        body TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL
+    );
+    CREATE TABLE prompt_set_terms (
+        term TEXT NOT NULL,
+        set_id INTEGER NOT NULL REFERENCES prompt_sets(id) ON DELETE CASCADE,
+        field INTEGER NOT NULL,
+        place INTEGER NOT NULL,
+        PRIMARY KEY (term, set_id, field, place)
+    ) WITHOUT ROWID;
+    CREATE INDEX prompt_set_terms_of ON prompt_set_terms(set_id);
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the
@@ -107,6 +155,7 @@ pub fn open(path: &Path) -> Result<Connection, String> {
     conn.pragma_update(None, "foreign_keys", true)
         .map_err(told)?;
     migrate(&mut conn, MIGRATIONS).map_err(|error| format!("{}: {error}", path.display()))?;
+    crate::history::settle(&mut conn).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(conn)
 }
 
@@ -216,6 +265,51 @@ mod tests {
         assert!(error.contains("schema 3"), "{error}");
         assert_eq!(schema(&conn), 3);
         assert!(tables(&conn).is_empty(), "a step was taken");
+    }
+
+    #[test]
+    fn the_gachas_of_an_earlier_build_join_the_history_as_it_is_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            migrate(&mut conn, &MIGRATIONS[..3]).unwrap();
+            conn.execute_batch(
+                "INSERT INTO orders (id, model, family, positive, negative, width, height, steps, \
+                 cfg, sampler, scheduler, cut, created) VALUES \
+                 (1, 'one', 'anima', 'a lighthouse', 'blurry', 832, 1216, 8, 1, 'euler', 'simple', \
+                  0.4, 100), \
+                 (2, 'one', 'anima', 'a lighthouse', 'blurry', 832, 1216, 8, 1, 'euler', 'simple', \
+                  0.4, 200);
+                 INSERT INTO jobs (order_id, kind, seed, state, created) VALUES \
+                 (1, 'draft', 5, 'done', 100), (1, 'draft', 6, 'done', 100), \
+                 (2, 'final', 9, 'done', 200);",
+            )
+            .unwrap();
+        }
+        let conn = open(&path).unwrap();
+        let entries = crate::history::search(&conn, "", 0, 10).unwrap();
+        assert_eq!(
+            entries.len(),
+            1,
+            "the gacha; an order of a finished picture alone is none"
+        );
+        assert_eq!(
+            (
+                entries[0].positive.as_str(),
+                entries[0].count,
+                entries[0].seed,
+                entries[0].last_used
+            ),
+            ("a lighthouse", 2, 5, 100)
+        );
+        drop(conn);
+        let conn = open(&path).unwrap();
+        assert_eq!(
+            crate::history::search(&conn, "", 0, 10).unwrap()[0].uses,
+            1,
+            "once"
+        );
     }
 
     #[test]

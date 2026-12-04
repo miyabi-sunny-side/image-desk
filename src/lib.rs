@@ -5,6 +5,7 @@ pub mod comfyui;
 pub mod config;
 pub mod db;
 pub mod graph;
+pub mod history;
 pub mod jobs;
 pub mod models;
 pub mod orders;

@@ -5,7 +5,7 @@ use axum::{
     extract::{FromRequestParts, Path, Query, State, rejection::JsonRejection},
     http::{StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
@@ -37,6 +37,8 @@ pub fn routes() -> Router<Desk> {
         .route("/finals/{id}/small", get(final_small))
         .route("/queue", get(queue))
         .route("/prompts/preview", post(preview))
+        .route("/history", get(history))
+        .route("/history/{id}", delete(delete_history))
 }
 
 /// An error, told with its status.
@@ -72,7 +74,7 @@ pub(crate) fn unreadable(rejection: &JsonRejection) -> Failure {
 }
 
 /// The id in the path of a route, refused as other errors are when it is no number.
-struct Id(i64);
+pub(crate) struct Id(pub(crate) i64);
 
 impl<S: Send + Sync> FromRequestParts<S> for Id {
     type Rejection = Failure;
@@ -266,6 +268,38 @@ async fn final_picture(State(desk): State<Desk>, Id(id): Id) -> Result<Response,
         Some(format!("image-desk-{id}.png")),
         bytes,
     ))
+}
+
+/// How many entries of the history a search answers when it is not told, and at most.
+const HISTORY: u32 = 30;
+const HISTORY_MAX: u32 = 200;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Searched {
+    #[serde(default)]
+    q: String,
+    offset: Option<u32>,
+    limit: Option<u32>,
+}
+
+/// `GET /api/history?q=&offset=&limit=`: the prompts gachas were asked for, each once with what
+/// it was used with last, that hold every word of `q`, the last used first.
+async fn history(
+    State(desk): State<Desk>,
+    Asking(searched): Asking<Searched>,
+) -> Result<Json<serde_json::Value>, Failure> {
+    let limit = searched.limit.unwrap_or(HISTORY).clamp(1, HISTORY_MAX);
+    let entries = desk
+        .jobs
+        .history(&searched.q, searched.offset.unwrap_or(0), limit)?;
+    Ok(Json(json!({ "history": entries })))
+}
+
+/// `DELETE /api/history/{id}`: removes an entry of the history.
+async fn delete_history(State(desk): State<Desk>, Id(id): Id) -> Result<StatusCode, Failure> {
+    desk.jobs.delete_history(id)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Debug, Deserialize)]

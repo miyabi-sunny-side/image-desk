@@ -47,6 +47,8 @@ pub struct Installed {
 #[serde(rename_all = "lowercase")]
 pub enum Candidate {
     Tag,
+    /// A prompt set of the user's.
+    Set,
 }
 
 /// A tag as a search, a list and an entry show it: with the user's overrides over the
@@ -418,7 +420,7 @@ fn score(rank: i64, tag: &Tag) -> i64 {
 
 /// The forms `folded` is looked up in, each with whether a term equal to it is found whole:
 /// as it is, without the separators of words, and the kana it reads as when it is romaji.
-fn forms(folded: &str) -> Vec<(String, bool)> {
+pub(super) fn forms(folded: &str) -> Vec<(String, bool)> {
     let mut forms: Vec<(String, bool)> = Vec::new();
     let mut add = |form: String, whole: bool| {
         if form.is_empty() {
@@ -444,7 +446,7 @@ fn forms(folded: &str) -> Vec<(String, bool)> {
 /// A query of the terms of `table` beginning with each of `forms`, which answers `columns`
 /// and the rank of each term found: whether it is found whole (0), from its beginning or a word
 /// (1) or from inside (2), times 8, and what it was made from. `fresh` leaves out more terms.
-fn ranked(
+pub(super) fn ranked(
     forms: &[(String, bool)],
     columns: &str,
     table: &str,

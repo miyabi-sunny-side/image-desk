@@ -12,6 +12,7 @@ pub mod pins;
 pub mod readings;
 pub mod restricted;
 pub mod routes;
+pub mod sets;
 pub mod sources;
 pub mod text;
 
@@ -29,8 +30,9 @@ use crate::jobs::now;
 use crate::prompt::{self, Item};
 use image_desk_catalog::Family;
 use import::{Progress, Stage, State};
-use lookup::{Category, Detail, Found, Installed, Of, Refused, Tag, Values};
+use lookup::{Category, Detail, Installed, Of, Refused, Tag, Values};
 use pins::Pins;
+use sets::{Given, Set, Suggestion};
 
 /// The dictionary of the desk, and the fetch that makes it anew. Clones share them.
 #[derive(Clone)]
@@ -353,13 +355,53 @@ impl Tags {
         }
     }
 
-    /// See [`lookup::search`].
+    /// The candidates of what is typed: the prompt sets and the tags, as [`sets::merge`] puts
+    /// them, at most `limit` tags. See [`lookup::search`] and [`sets::search`].
     ///
     /// # Errors
     ///
     /// When the database fails.
-    pub fn suggest(&self, typed: &str, limit: usize) -> Result<Vec<Found>, Refused> {
-        lookup::search(&self.db(), typed, limit)
+    pub fn suggest(&self, typed: &str, limit: usize) -> Result<Vec<Suggestion>, Refused> {
+        let conn = self.db();
+        let found = sets::search(&conn, typed, sets::MOST)?;
+        let tags = lookup::search(&conn, typed, limit)?;
+        Ok(sets::merge(found, tags, sets::MOST))
+    }
+
+    /// See [`sets::list`].
+    ///
+    /// # Errors
+    ///
+    /// When the database fails.
+    pub fn sets(&self) -> Result<Vec<Set>, Refused> {
+        sets::list(&self.db())
+    }
+
+    /// See [`sets::create`].
+    ///
+    /// # Errors
+    ///
+    /// As [`sets::create`].
+    pub fn create_set(&self, given: &Given) -> Result<Set, Refused> {
+        sets::create(&self.db(), given, now())
+    }
+
+    /// See [`sets::update`].
+    ///
+    /// # Errors
+    ///
+    /// As [`sets::update`].
+    pub fn update_set(&self, id: i64, given: &Given) -> Result<Set, Refused> {
+        sets::update(&self.db(), id, given, now())
+    }
+
+    /// See [`sets::delete`].
+    ///
+    /// # Errors
+    ///
+    /// As [`sets::delete`].
+    pub fn delete_set(&self, id: i64) -> Result<(), Refused> {
+        sets::delete(&self.db(), id)
     }
 
     /// The items of `prompt`, a tag where the dictionary (or the user) names one.

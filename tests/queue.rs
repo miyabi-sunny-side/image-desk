@@ -476,6 +476,103 @@ async fn the_prompts_are_sent_as_the_family_reads_them_to_a_draft_and_its_finish
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_gacha_asked_for_is_kept_in_the_history_which_outlasts_it() {
+    let rig = Rig::start(false, true).await;
+    let ask = |positive: &'static str, width: u32| {
+        let body = json!({"model": "anima-one", "positive": positive, "negative": "blurry", "width": width, "count": 2, "seed": 11});
+        let rig = &rig;
+        async move {
+            let (status, gacha) = rig.post("/api/gachas", &body).await;
+            assert_eq!(status, 201, "{gacha}");
+            gacha
+        }
+    };
+    let first = ask("a lighthouse, cliff", 512).await;
+    // in the history as it is asked for, before anything is drawn
+    let (status, history) = rig.get("/api/history").await;
+    assert_eq!(status, 200, "{history}");
+    let entry = &history["history"][0];
+    assert_eq!(
+        (
+            &entry["positive"],
+            &entry["negative"],
+            &entry["model"],
+            &entry["width"],
+            &entry["count"],
+            &entry["seed"]
+        ),
+        (
+            &json!("a lighthouse, cliff"),
+            &json!("blurry"),
+            &json!("anima-one"),
+            &json!(512),
+            &json!(2),
+            &json!(11)
+        )
+    );
+    assert_eq!(
+        (&entry["gacha"], &entry["picture"]),
+        (&first["id"], &Value::Null)
+    );
+    ask("a stone bridge", 512).await;
+    let last = ask("a lighthouse,cliff\n", 768).await;
+    let (_, history) = rig.get("/api/history").await;
+    let entries = history["history"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "the same prompt once: {history}");
+    assert_eq!(
+        (
+            &entries[0]["positive"],
+            &entries[0]["width"],
+            &entries[0]["uses"],
+            &entries[0]["gacha"]
+        ),
+        (
+            &json!("a lighthouse,cliff\n"),
+            &json!(768),
+            &json!(2),
+            &last["id"]
+        )
+    );
+    let (_, found) = rig.get("/api/history?q=STONE%20bri").await;
+    assert_eq!(found["history"].as_array().map(Vec::len), Some(1));
+    assert_eq!(found["history"][0]["positive"], "a stone bridge");
+
+    rig.painter.release();
+    rig.gacha_in(&last["id"], &["done"]).await;
+    let (_, history) = rig.get("/api/history").await;
+    let candidate = &candidates(&rig.gacha_in(&last["id"], &["done"]).await)[0];
+    assert_eq!(
+        history["history"][0]["picture"],
+        json!({"kind": "candidate", "id": candidate, "url": format!("/api/candidates/{candidate}/picture")})
+    );
+    assert_eq!(
+        rig.delete(&format!("/api/gachas/{}", last["id"])).await,
+        204
+    );
+    let (_, history) = rig.get("/api/history").await;
+    assert_eq!(
+        history["history"].as_array().map(Vec::len),
+        Some(2),
+        "the entry outlasts its gacha"
+    );
+    assert_eq!(
+        (
+            &history["history"][0]["gacha"],
+            &history["history"][0]["picture"]
+        ),
+        (&Value::Null, &Value::Null)
+    );
+
+    let id = &history["history"][1]["id"];
+    assert_eq!(rig.delete(&format!("/api/history/{id}")).await, 204);
+    assert_eq!(rig.delete(&format!("/api/history/{id}")).await, 404);
+    let (_, history) = rig.get("/api/history").await;
+    assert_eq!(history["history"].as_array().map(Vec::len), Some(1));
+    let (status, _) = rig.get("/api/history?limit=x").await;
+    assert_eq!(status, 400);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_stops_the_candidate_being_made_in_comfyui_and_the_others_are_never_given() {
     let rig = Rig::start(true, true).await;
     let gacha = rig.gacha("anima-one", 3, 1).await;

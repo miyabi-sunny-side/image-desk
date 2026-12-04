@@ -19,6 +19,7 @@ use std::{
 };
 use tokio::sync::{Notify, watch};
 
+use crate::history::{self, Entry};
 use crate::orders::Recipe;
 use crate::picture;
 use crate::queue::{self, Kind, State};
@@ -470,6 +471,30 @@ impl Jobs {
         store::finish(&self.db(), id, Err(why), now())?;
         self.changed();
         Ok(())
+    }
+
+    /// See [`history::search`].
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when the database failed.
+    pub fn history(&self, query: &str, offset: u32, limit: u32) -> Result<Vec<Entry>, Refused> {
+        Ok(history::search(&self.db(), query, offset, limit)?)
+    }
+
+    /// Removes entry `id` of the history.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when there is no such entry.
+    pub fn delete_history(&self, id: i64) -> Result<(), Refused> {
+        if history::delete(&self.db(), id)? {
+            Ok(())
+        } else {
+            Err(Refused::NotFound(format!(
+                "there is no entry {id} of the history"
+            )))
+        }
     }
 
     /// The family of the model of the job last given to `ComfyUI`, if any was.

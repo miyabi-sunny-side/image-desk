@@ -138,6 +138,12 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | --- | --- |
 | `GET /api/models` | The models of the catalogs, with whether each can be drawn with. |
 | `POST /api/gachas` | Draws a gacha: `{"model", "positive", "negative"?, "width"?, "height"?, "count", "seed"?}`. Answers 201 with the gacha and its waiting candidates. Its `recipe` keeps the prompts as written (`positive`, `negative`) and as the model is sent them (`sent`), as [Prompts](#prompts) tells. |
+| `GET /api/history?q=&offset=&limit=` | The [history](#history) of the prompts: the entries that hold every word of `q`, the last used first (default 30, at most 200). Each has its `positive` and `negative` prompts, the `model`, `width`, `height`, `count` and first `seed` it was used with last, how many `uses`, `first_used` and `last_used`, its last `gacha` while it is there, and a `picture` (`{"kind", "id", "url"}` or `null`). |
+| `DELETE /api/history/{id}` | Removes an entry of the history. |
+| `GET /api/sets` | The [prompt sets](#prompt-sets), the last changed first: `id`, `label`, `reading`, `body`, `created`, `updated`. |
+| `POST /api/sets` | Keeps a prompt set: `{"label", "reading"?, "body"}`. Answers 201, or 409 when another set has the label. |
+| `PUT /api/sets/{id}` | Changes a prompt set, as `POST` keeps one. |
+| `DELETE /api/sets/{id}` | Removes a prompt set. |
 | `POST /api/prompts/preview` | How prompts are read and what a model is sent: `{"model", "positive", "negative"?}`. Answers the `family`, whether it reads `weights`, and for each prompt its `items` (`kind` `tag` or `text`, what was written as `text`, the tag's `name` and `type`, the `weight`, and whether a line `break` follows), the text `sent`, and whether weights are left out (`weights_left_out`). Quick enough to call at each key. |
 | `GET /api/gachas?before=&limit=` | The gachas, newest first, each with its candidates (default 20, at most 100). |
 | `GET /api/gachas/{id}` | One gacha with its candidates. Each candidate tells the finished picture last asked for from it (`final`: `{"id", "state"}` or `null`). |
@@ -156,7 +162,7 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `POST /api/tags/dictionary/fetch` | Fetches the tag dictionary anew in the background. Answers 202, or 409 while a fetch runs. |
 | `POST /api/tags/dictionary/cancel` | Stops the fetch running. The dictionary in use stays. |
 | `DELETE /api/tags/dictionary` | Removes the tag dictionary. The user's overrides stay. Answers 409 while a fetch runs. |
-| `GET /api/tags/suggest?q=&limit=` | The candidates for what is typed (default 20, at most 100), each with `kind` (`tag`), `name`, `type`, `category`, `slot`, `posts`, `ja`, `reading`, whether it is `overridden`, what of it `matched` (`name`, `alias`, `ja` or `reading`), and what to write in a prompt when it is chosen (`insert`, such as `red hair`). |
+| `GET /api/tags/suggest?q=&limit=` | The candidates for what is typed: the [prompt sets](#prompt-sets) it finds (`kind` `set`, with `id`, `label`, `reading`, what `matched` and the prompt to write as `insert`), and the tags (default 20, at most 100), each with `kind` (`tag`), `name`, `type`, `category`, `slot`, `posts`, `ja`, `reading`, whether it is `overridden`, what of it `matched` (`name`, `alias`, `ja` or `reading`), and what to write in a prompt when it is chosen (`insert`, such as `red hair`). |
 | `GET /api/tags/categories` | The categories of the tags and their slots, with how many tags each holds. |
 | `GET /api/tags?slot=&offset=&limit=` | The tags of a slot (or of a category, with `category=` instead), the most used first (default 50, at most 500), and how many there are (`total`). |
 | `GET /api/tags/entry?name=` | One tag, with its aliases, its other Japanese names (`ja_more`), what the dictionary says of it (`dictionary`) and the user's override (`override`). |
@@ -221,6 +227,31 @@ and its underscores. Compared with sending a plain prompt as it is, the spaces a
 evened out, the tags of the dictionary are written as the family writes them, a bracket around
 part of an item without a number is text (ComfyUI would have read it as emphasis), and weights
 are left out for `krea2` and `moss-image`, which would have read them as text.
+
+### Prompt sets
+
+A prompt set keeps a prompt, written as above, under a label, to be put into another prompt
+whole. Its reading, in kana, is the user's to give; a label in kana alone reads as it is
+written. Labels are told apart as tags are, so `My set`, `my_set` and `MY  SET` are one label:
+a second set of it is refused. `GET /api/tags/suggest` finds a set by its label and reading as
+it finds tags: by romaji, kana, the beginning of the label or of a word of it, or inside a
+Japanese label. Sets found from a beginning come before the tags, the others after them, five
+sets at most, which push out no tag. A set's `insert` is its prompt. Sets work without a
+dictionary.
+
+### History
+
+Each gacha asked for adds its prompts, as they were written, to the history, when it is asked
+for, whether it is drawn or not. A prompt used again is the same entry, which keeps the model,
+the size, the count and the first seed it was used with last, and counts its uses. Two prompts
+are the same when they have the same items, each with the same text and weight, and the same
+line breaks between them: spaces around items, runs of spaces, empty items and a line break at
+the end make no difference, while case, the order of the items and the negative prompt do. The
+picture of an entry is the finished picture of its last gacha drawn last, or else its first
+candidate drawn. An entry outlasts its gacha, without a picture once the gacha and its finished
+pictures are deleted. A search finds the entries that hold every word it is given, in either
+prompt and in any case. The gachas made before the history was kept join it when the server
+first opens the database.
 
 ## Tag dictionary
 

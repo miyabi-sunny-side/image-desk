@@ -4,15 +4,16 @@ use axum::{
     Json, Router,
     extract::{State, rejection::JsonRejection},
     http::StatusCode,
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Status;
 use super::lookup::{Detail, Of, Refused, Values};
+use super::sets::{Given, Set};
 use crate::Desk;
-use crate::api::{Asking, Failure, bad, unreadable};
+use crate::api::{Asking, Failure, Id, bad, unreadable};
 
 /// How many candidates a search answers when it is not told, and at most.
 const SUGGESTED: usize = 20;
@@ -34,6 +35,8 @@ pub fn routes() -> Router<Desk> {
             "/tags/overrides",
             get(overrides).put(set_override).delete(delete_override),
         )
+        .route("/sets", get(sets).post(create_set))
+        .route("/sets/{id}", put(update_set).delete(delete_set))
 }
 
 impl From<Refused> for Failure {
@@ -169,5 +172,57 @@ async fn delete_override(
     Asking(named): Asking<Named>,
 ) -> Result<StatusCode, Failure> {
     desk.tags.delete_override(&named.name)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetGiven {
+    label: String,
+    #[serde(default)]
+    reading: Option<String>,
+    body: String,
+}
+
+impl From<SetGiven> for Given {
+    fn from(given: SetGiven) -> Self {
+        Self {
+            label: given.label,
+            reading: given.reading,
+            body: given.body,
+        }
+    }
+}
+
+/// `GET /api/sets`: the prompt sets, the last changed first.
+async fn sets(State(desk): State<Desk>) -> Result<Json<Value>, Failure> {
+    Ok(Json(json!({ "sets": desk.tags.sets()? })))
+}
+
+/// `POST /api/sets`: keeps a prompt set, `{"label", "reading"?, "body"}`.
+async fn create_set(
+    State(desk): State<Desk>,
+    given: Result<Json<SetGiven>, JsonRejection>,
+) -> Result<(StatusCode, Json<Set>), Failure> {
+    let Json(given) = given.map_err(|rejection| unreadable(&rejection))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(desk.tags.create_set(&given.into())?),
+    ))
+}
+
+/// `PUT /api/sets/{id}`: changes a prompt set.
+async fn update_set(
+    State(desk): State<Desk>,
+    Id(id): Id,
+    given: Result<Json<SetGiven>, JsonRejection>,
+) -> Result<Json<Set>, Failure> {
+    let Json(given) = given.map_err(|rejection| unreadable(&rejection))?;
+    Ok(Json(desk.tags.update_set(id, &given.into())?))
+}
+
+/// `DELETE /api/sets/{id}`: removes a prompt set.
+async fn delete_set(State(desk): State<Desk>, Id(id): Id) -> Result<StatusCode, Failure> {
+    desk.tags.delete_set(id)?;
     Ok(StatusCode::NO_CONTENT)
 }

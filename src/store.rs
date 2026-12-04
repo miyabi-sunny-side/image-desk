@@ -187,6 +187,7 @@ pub fn add_gacha(conn: &mut Connection, recipe: &Recipe, seeds: &[u64], now: i64
             add.execute(params![order, seed.cast_signed(), now])?;
         }
     }
+    crate::history::record(&tx, recipe, seeds, order, now)?;
     tx.commit()?;
     Ok(order)
 }

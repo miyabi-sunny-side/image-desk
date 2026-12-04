@@ -368,7 +368,7 @@ impl Tags {
         let conn = self.db();
         let found = sets::search(&conn, typed, sets::MOST)?;
         let tags = lookup::search(&conn, typed, limit)?;
-        Ok(sets::merge(found, loras, tags, sets::MOST))
+        Ok(sets::merge(typed, found, loras, tags, sets::MOST))
     }
 
     /// See [`sets::list`].

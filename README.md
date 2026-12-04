@@ -166,7 +166,7 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `POST /api/sets` | Keeps a prompt set: `{"label", "reading"?, "body"}`. Answers 201, or 409 when another set has the label. |
 | `PUT /api/sets/{id}` | Changes a prompt set, as `POST` keeps one. |
 | `DELETE /api/sets/{id}` | Removes a prompt set. |
-| `POST /api/prompts/preview` | How prompts are read and what a model is sent: `{"model", "positive", "negative"?}`. Answers the `family`, whether it reads `weights`, and for each prompt its `items` (`kind` `tag`, `text` or `lora`, what was written as `text`, the tag's or the LoRA's `name`, the tag's `type`, the `weight`, whether a line `break` follows, and for a LoRA the `strength` it is drawn at and, when it cannot be drawn with, the `problem`: `missing`, `not_ready`, `undecided` or `other_family`), the text `sent`, and whether weights are left out (`weights_left_out`). Quick enough to call at each key. |
+| `POST /api/prompts/preview` | How prompts are read and what a model is sent: `{"model", "positive", "negative"?}`. Answers the `family`, whether it reads `weights`, and for each prompt its `items` (`kind` `tag`, `text` or `lora`, what was written as `text`, the tag's or the LoRA's `name`, the tag's `type`, the `weight`, whether a line `break` follows, for text that is an alias of a tag the tag it is an alias of (`alias_of`), and for a LoRA the `strength` it is drawn at and, when it cannot be drawn with, the `problem`: `missing`, `not_ready`, `undecided` or `other_family`), the text `sent`, and whether weights are left out (`weights_left_out`). Quick enough to call at each key. |
 | `GET /api/gachas?before=&limit=` | The gachas, newest first, each with its candidates (default 20, at most 100). |
 | `GET /api/gachas/{id}` | One gacha with its candidates. Each candidate tells the finished picture last asked for from it (`final`: `{"id", "state"}` or `null`). |
 | `POST /api/gachas/{id}/cancel` | Cancels the candidates of the gacha that are still to be drawn. |
@@ -227,9 +227,11 @@ curl -s -X POST http://127.0.0.1:5020/api/gachas -H 'content-type: application/j
 ## Prompts
 
 A prompt is written one way for every model: items separated by commas or line breaks. An item
-is a tag, by a name or an alias of the [tag dictionary](#tag-dictionary) written with spaces or
-underscores (`red hair`, `red_hair` and `redhead` are the same tag), or text, which is sent as it
-is written. Either can be weighted:
+is a tag, by its name in the [tag dictionary](#tag-dictionary) written with spaces, underscores
+or neither (`red hair`, `red_hair` and `redhair` are the same tag), or text, which is sent as it
+is written. An item that is only an alias of a tag (`redhead`) stays text, sent as written: the
+alias becomes the tag only when the tag is chosen from the completion, whose `insert` is the
+tag's name. Either can be weighted:
 
 - `(red hair:1.2)` sets the weight of what the brackets hold, and `(red hair, blue eyes:0.8)`
   weighs each item inside;
@@ -267,8 +269,8 @@ whole. Its reading, in kana, is the user's to give; a label in kana alone reads 
 written. Labels are told apart as tags are, so `My set`, `my_set` and `MY  SET` are one label:
 a second set of it is refused. `GET /api/tags/suggest` finds a set by its label and reading as
 it finds tags: by romaji, kana, the beginning of the label or of a word of it, or inside a
-Japanese label. Sets found from a beginning come before the tags, the others after them, five
-sets at most, which push out no tag. A set's `insert` is its prompt. Sets work without a
+Japanese label. Sets found from a beginning come before the tags (but after a tag named as
+typed), the others after them, five sets at most, which push out no tag. A set's `insert` is its prompt. Sets work without a
 dictionary.
 
 ### History
@@ -382,7 +384,8 @@ fetched whole.
   finds `long_hair`), with spaces, underscores and hyphens alike (`red hair`, `redhair`).
 
 The candidates are ordered by post count, a tag found whole counting ten times its posts and one
-found inside a Japanese name a tenth of them. Each is told as `kind: "tag"`. The readings are made
+found inside a Japanese name a tenth of them; a tag whose name is what was typed comes first,
+before the prompt sets. Each is told as `kind: "tag"`. The readings are made
 by a morphological analyser, so it often misreads the names of people and works; a word in
 kanji that follows another is also found with its first kana voiced (rendaku), as in 赤髪.
 

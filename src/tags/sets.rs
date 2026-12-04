@@ -253,10 +253,12 @@ pub fn search(conn: &Connection, typed: &str, most: usize) -> Result<Vec<(u8, Fo
     Ok(sets)
 }
 
-/// The candidates of a completion: the `sets` found from a beginning, the `loras`, the `tags`,
-/// then the sets found inside, at most `most` sets in all, which push out no tag.
+/// The candidates of a completion of what was `typed`: a tag named so, the `sets` found from a
+/// beginning, the `loras`, the other `tags`, then the sets found inside, at most `most` sets in
+/// all, which push out no tag.
 #[must_use]
 pub fn merge(
+    typed: &str,
     sets: Vec<(u8, FoundSet)>,
     loras: Vec<FoundLora>,
     tags: Vec<Found>,
@@ -266,9 +268,14 @@ pub fn merge(
         .into_iter()
         .take(most)
         .partition(|(tier, _)| *tier < INSIDE);
-    first
+    let typed = fold(typed);
+    let (exact, tags): (Vec<_>, Vec<_>) = tags
         .into_iter()
-        .map(|(_, set)| Suggestion::Set(set))
+        .partition(|found| fold(&found.tag.name) == typed);
+    exact
+        .into_iter()
+        .map(Suggestion::Tag)
+        .chain(first.into_iter().map(|(_, set)| Suggestion::Set(set)))
         .chain(loras.into_iter().map(Suggestion::Lora))
         .chain(tags.into_iter().map(Suggestion::Tag))
         .chain(inside.into_iter().map(|(_, set)| Suggestion::Set(set)))
@@ -527,15 +534,35 @@ mod tests {
             insert: "<lora:sea_view:0.8>".into(),
         };
         let sets = vec![(1, set("start")), (2, set("inside"))];
-        let merged = merge(sets, vec![lora], vec![tag("a")], MOST);
+        let merged = merge("x", sets, vec![lora], vec![tag("a")], MOST);
         assert_eq!(names(&merged), ["start", "sea_view", "a", "inside"]);
         assert_eq!(serde_json::to_value(&merged[1]).unwrap()["kind"], "lora");
     }
 
     #[test]
+    fn a_tag_named_as_it_was_typed_comes_before_every_set() {
+        let sets = vec![(0, set("night")), (1, set("nightfall"))];
+        let tags = vec![tag("night_sky"), tag("night"), tag("nightgown")];
+        let merged = merge(" Night ", sets, Vec::new(), tags, MOST);
+        assert_eq!(
+            names(&merged),
+            ["night", "night", "nightfall", "night_sky", "nightgown"]
+        );
+        assert_eq!(serde_json::to_value(&merged[0]).unwrap()["kind"], "tag");
+        let merged = merge(
+            "red hair",
+            Vec::new(),
+            Vec::new(),
+            vec![tag("red_hair")],
+            MOST,
+        );
+        assert_eq!(names(&merged), ["red_hair"]);
+    }
+
+    #[test]
     fn the_sets_found_from_a_beginning_come_before_the_tags_and_the_others_after() {
         let sets = vec![(0, set("whole")), (1, set("start")), (2, set("inside"))];
-        let merged = merge(sets, Vec::new(), vec![tag("a"), tag("b")], MOST);
+        let merged = merge("x", sets, Vec::new(), vec![tag("a"), tag("b")], MOST);
         assert_eq!(names(&merged), ["whole", "start", "a", "b", "inside"]);
     }
 
@@ -544,7 +571,7 @@ mod tests {
         let sets: Vec<(u8, FoundSet)> = (0..4)
             .map(|n| (u8::from(n > 1) + 1, set(&format!("s{n}"))))
             .collect();
-        let merged = merge(sets, Vec::new(), vec![tag("a"), tag("b"), tag("c")], 3);
+        let merged = merge("x", sets, Vec::new(), vec![tag("a"), tag("b"), tag("c")], 3);
         assert_eq!(names(&merged), ["s0", "s1", "a", "b", "c", "s2"]);
         let json = serde_json::to_value(&merged).unwrap();
         assert_eq!(json[0]["kind"], "set");

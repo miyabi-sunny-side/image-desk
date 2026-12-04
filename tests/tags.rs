@@ -293,6 +293,22 @@ async fn a_prompt_is_read_by_the_dictionary_and_written_for_the_family_of_the_mo
         "red hair, @sample painter, sample_restricted, a lighthouse (at night)"
     );
 
+    // an alias is sent as it is written, and tells the tag it is an alias of
+    let body = json!({"model": "illustrious-xl-v2.0", "positive": "redhead"});
+    let (code, read) = send(
+        &server,
+        reqwest::Method::POST,
+        "/api/prompts/preview",
+        Some(body),
+    )
+    .await;
+    assert_eq!(code, 200, "{read}");
+    assert_eq!(
+        read["positive"]["items"][0],
+        json!({"kind": "text", "text": "redhead", "alias_of": "red_hair", "weight": 1.0, "break": false})
+    );
+    assert_eq!(read["positive"]["sent"], "redhead");
+
     let (code, refused) = send(
         &server,
         reqwest::Method::POST,
@@ -356,6 +372,20 @@ async fn a_prompt_set_is_kept_and_found_before_the_tags_with_or_without_a_dictio
     );
     let (_, found) = get(&server, "/api/tags/suggest?q=red&limit=1").await;
     assert_eq!(kinds(&found).len(), 2, "the set pushes out no tag");
+    // a tag named as typed comes before the sets
+    let (code, other) = create(json!({"label": "Red hair and sky", "body": "red hair, sky"})).await;
+    assert_eq!(code, 201, "{other}");
+    let (_, found) = get(&server, "/api/tags/suggest?q=red%20hair").await;
+    assert_eq!(
+        kinds(&found)[..2],
+        [
+            ("tag".to_owned(), "red_hair".to_owned()),
+            ("set".to_owned(), "Red hair and sky".to_owned())
+        ]
+    );
+    let path = format!("/api/sets/{}", other["id"]);
+    let (code, _) = send(&server, reqwest::Method::DELETE, &path, None).await;
+    assert_eq!(code, 204);
 
     let id = made["id"].as_i64().unwrap();
     let (code, changed) = send(

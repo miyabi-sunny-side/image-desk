@@ -11,6 +11,7 @@ use super::pins::FORMAT;
 use super::restricted::{self, Kind};
 use super::sources::UNCLASSIFIED;
 use super::text::{compact, fold, hiragana, is_kana, kana};
+use crate::prompt::Known;
 
 /// Why something asked of the dictionary was not done.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,23 +232,25 @@ fn refresh(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// The name and type of the tag shown that `written`, an item of a prompt, names: by a name or
-/// an alias of the dictionary (the name first, then the most used), or the name of the user's
-/// own tag.
+/// What `written`, an item of a prompt, is to the dictionary shown: the tag it is the name of,
+/// in the dictionary or among the user's own, or else the tag it is an alias of, the most used.
+/// An alias does not make a tag of what was written: it is told so that the page can offer the
+/// tag.
 ///
 /// # Errors
 ///
 /// When the database fails.
-pub fn resolve(conn: &Connection, written: &str) -> Result<Option<(String, Kind)>> {
+pub fn resolve(conn: &Connection, written: &str) -> Result<Option<Known>> {
     let folded = fold(written);
     if folded.is_empty() {
         return Ok(None);
     }
-    let named =
-        |row: &Row| -> rusqlite::Result<(String, String)> { Ok((row.get(0)?, row.get(1)?)) };
-    let mut found = conn
+    let named = |row: &Row| -> rusqlite::Result<(String, String, u8)> {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    };
+    let in_dictionary = conn
         .prepare_cached(&format!(
-            "SELECT t.name, t.type FROM dict_terms m JOIN dict.tags t ON t.id = m.tag \
+            "SELECT t.name, t.type, m.field FROM dict_terms m JOIN dict.tags t ON t.id = m.tag \
              WHERE m.term = ?1 AND m.field IN ({name}, {alias}) AND m.place = {start} \
              ORDER BY m.field, m.posts DESC LIMIT 1",
             name = Field::Name as u8,
@@ -256,26 +259,33 @@ pub fn resolve(conn: &Connection, written: &str) -> Result<Option<(String, Kind)
         ))?
         .query_row([&folded], named)
         .optional()?;
-    if found.is_none() {
-        found = conn
-            .prepare_cached(&format!(
-                "SELECT e.name, e.type FROM main.tag_override_terms o \
-                 JOIN entries e ON e.name = o.name \
-                 WHERE o.term = ?1 AND o.field = {name} AND o.place = {start} LIMIT 1",
-                name = Field::Name as u8,
-                start = Place::Start as u8,
-            ))?
-            .query_row([&folded], named)
-            .optional()?;
-    }
-    Ok(match found {
-        Some((name, kind)) => Some((
-            name,
-            serde_json::from_value(serde_json::Value::String(kind))
-                .map_err(|error| Refused::Failed(error.to_string()))?,
-        )),
+    let alias = match in_dictionary {
+        Some((name, kind, field)) if field == Field::Name as u8 => {
+            return Ok(Some(Known::Tag(name, kind_of(kind)?)));
+        }
+        Some((name, ..)) => Some(name),
         None => None,
+    };
+    let own = conn
+        .prepare_cached(&format!(
+            "SELECT e.name, e.type, o.field FROM main.tag_override_terms o \
+             JOIN entries e ON e.name = o.name \
+             WHERE o.term = ?1 AND o.field = {name} AND o.place = {start} LIMIT 1",
+            name = Field::Name as u8,
+            start = Place::Start as u8,
+        ))?
+        .query_row([&folded], named)
+        .optional()?;
+    Ok(match own {
+        Some((name, kind, _)) => Some(Known::Tag(name, kind_of(kind)?)),
+        None => alias.map(Known::Alias),
     })
+}
+
+/// The type a tag is kept as.
+fn kind_of(kind: String) -> Result<Kind> {
+    serde_json::from_value(serde_json::Value::String(kind))
+        .map_err(|error| Refused::Failed(error.to_string()))
 }
 
 /// Lets go of the dictionary, so that its file can be replaced.
@@ -1348,18 +1358,26 @@ mod tests {
     }
 
     #[test]
-    fn an_item_names_a_tag_by_its_name_or_an_alias_however_it_is_written() {
+    fn an_item_names_a_tag_by_its_name_however_it_is_written_and_an_alias_is_only_told() {
         let (_dir, conn) = desk(false);
-        for written in ["red hair", "red_hair", "Red Hair", "redhead", "redhair"] {
+        // the name with its words run together is the name all the same
+        for written in ["red hair", "red_hair", "Red Hair", "redhair"] {
             assert_eq!(
                 resolve(&conn, written).unwrap(),
-                Some(("red_hair".to_owned(), Kind::General)),
+                Some(Known::Tag("red_hair".to_owned(), Kind::General)),
+                "{written}"
+            );
+        }
+        for written in ["redhead", "RedHead"] {
+            assert_eq!(
+                resolve(&conn, written).unwrap(),
+                Some(Known::Alias("red_hair".to_owned())),
                 "{written}"
             );
         }
         assert_eq!(
             resolve(&conn, "akashi sample").unwrap(),
-            Some(("akashi_sample".to_owned(), Kind::Character))
+            Some(Known::Tag("akashi_sample".to_owned(), Kind::Character))
         );
         for written in ["赤髪", "hair", "red", "a lighthouse on a cliff", ""] {
             assert_eq!(resolve(&conn, written).unwrap(), None, "{written}");
@@ -1378,13 +1396,13 @@ mod tests {
         .unwrap();
         assert_eq!(
             resolve(&conn, "my lantern").unwrap(),
-            Some(("my_lantern".to_owned(), Kind::Custom))
+            Some(Known::Tag("my_lantern".to_owned(), Kind::Custom))
         );
         assert_eq!(resolve(&conn, "sample restricted").unwrap(), None);
         let (_dir, conn) = desk(true);
         assert_eq!(
             resolve(&conn, "sample restricted").unwrap(),
-            Some(("sample_restricted".to_owned(), Kind::General))
+            Some(Known::Tag("sample_restricted".to_owned(), Kind::General))
         );
     }
 

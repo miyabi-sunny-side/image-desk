@@ -269,12 +269,25 @@ pub struct Item {
     /// Why the LoRA cannot be drawn with, if it cannot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<Problem>,
+    /// The tag that text is an alias of: it is sent as written, and becomes the tag only when
+    /// the tag is chosen from the completion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias_of: Option<String>,
 }
 
-/// The items of `raws`, a tag where `resolve` finds the name and type of one by what was
-/// written, and text elsewhere.
+/// What the dictionary knows what was written as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Known {
+    /// The name of a tag, with its type.
+    Tag(String, Kind),
+    /// Only an alias of the tag of this name.
+    Alias(String),
+}
+
+/// The items of `raws`: a tag where `resolve` knows what was written as the name of one, and
+/// text elsewhere, which tells the tag it is an alias of.
 #[must_use]
-pub fn items(raws: Vec<Raw>, mut resolve: impl FnMut(&str) -> Option<(String, Kind)>) -> Vec<Item> {
+pub fn items(raws: Vec<Raw>, mut resolve: impl FnMut(&str) -> Option<Known>) -> Vec<Item> {
     raws.into_iter()
         .map(|raw| {
             if let Some(named) = raw.lora {
@@ -287,18 +300,24 @@ pub fn items(raws: Vec<Raw>, mut resolve: impl FnMut(&str) -> Option<(String, Ki
                     newline: raw.newline,
                     strength: named.strength,
                     problem: None,
+                    alias_of: None,
                 };
             }
-            let found = resolve(&raw.text);
+            let (kind, name, kind_of_tag, alias_of) = match resolve(&raw.text) {
+                Some(Known::Tag(name, kind)) => (Is::Tag, Some(name), Some(kind), None),
+                Some(Known::Alias(name)) => (Is::Text, None, None, Some(name)),
+                None => (Is::Text, None, None, None),
+            };
             Item {
-                kind: if found.is_some() { Is::Tag } else { Is::Text },
+                kind,
                 text: raw.text,
-                kind_of_tag: found.as_ref().map(|(_, kind)| *kind),
-                name: found.map(|(name, _)| name),
+                name,
+                kind_of_tag,
                 weight: raw.weight,
                 newline: raw.newline,
                 strength: None,
                 problem: None,
+                alias_of,
             }
         })
         .collect()
@@ -671,13 +690,15 @@ mod tests {
 
     /// Resolves the tags of a small dictionary: `red_hair` (with the alias `redhead`), `wlop`
     /// the artist, `akagi_(kancolle)` the character and `score_9` the user's own.
-    fn resolve(text: &str) -> Option<(String, Kind)> {
+    fn resolve(text: &str) -> Option<Known> {
         let folded = crate::tags::text::fold(text);
+        let tag = |name: &str, kind| Some(Known::Tag(name.into(), kind));
         match folded.as_str() {
-            "red_hair" | "redhead" => Some(("red_hair".into(), Kind::General)),
-            "wlop" => Some(("wlop".into(), Kind::Artist)),
-            "akagi_(kancolle)" => Some(("akagi_(kancolle)".into(), Kind::Character)),
-            "score_9" => Some(("score_9".into(), Kind::Custom)),
+            "red_hair" => tag("red_hair", Kind::General),
+            "redhead" => Some(Known::Alias("red_hair".into())),
+            "wlop" => tag("wlop", Kind::Artist),
+            "akagi_(kancolle)" => tag("akagi_(kancolle)", Kind::Character),
+            "score_9" => tag("score_9", Kind::Custom),
             _ => None,
         }
     }
@@ -687,8 +708,8 @@ mod tests {
     }
 
     #[test]
-    fn a_tag_is_known_by_its_name_or_an_alias_however_it_is_written() {
-        for written in ["red hair", "red_hair", "Red Hair", "redhead"] {
+    fn a_tag_is_known_by_its_name_however_it_is_written_and_an_alias_stays_text() {
+        for written in ["red hair", "red_hair", "Red Hair"] {
             let found = &sample(written)[0];
             assert_eq!(
                 (found.kind, found.name.as_deref()),
@@ -705,6 +726,23 @@ mod tests {
         );
         let weighted = &sample("(red hair:1.3)")[0];
         assert_eq!((weighted.kind, weighted.weight), (Is::Tag, 1.3));
+        let alias = &sample("redhead")[0];
+        assert_eq!(
+            (alias.kind, &alias.name, alias.alias_of.as_deref()),
+            (Is::Text, &None, Some("red_hair"))
+        );
+        assert_eq!(
+            format(&sample("redhead, red hair"), Family::Sdxl),
+            "redhead, red hair"
+        );
+        let told = serde_json::to_value(alias).unwrap();
+        assert_eq!(told["alias_of"], "red_hair");
+        assert!(
+            serde_json::to_value(&sample("sky")[0])
+                .unwrap()
+                .get("alias_of")
+                .is_none()
+        );
     }
 
     #[test]

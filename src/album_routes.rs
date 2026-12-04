@@ -10,10 +10,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::Desk;
-use crate::album::{self, Entry, Label, Page};
+use crate::album::{self, Label, Page};
 use crate::api::{Asking, Failure, Id, bad, unreadable};
 use crate::jobs::now;
-use crate::store::{Made, Refused};
+use crate::store::{FinalView, Made, Refused};
 
 /// How many pictures of the album a page holds when it is not told, and at most.
 const PAGE: u32 = 50;
@@ -83,18 +83,18 @@ impl<S: Send + Sync> FromRequestParts<S> for Both {
 }
 
 /// Picture `picture` as the album tells it.
-fn told(desk: &Desk, picture: i64) -> Result<Entry, Failure> {
+fn told(desk: &Desk, picture: i64) -> Result<FinalView, Failure> {
     desk.jobs
         .with_db(|conn| album::get(conn, picture))?
         .ok_or_else(|| Refused::NotFound(format!("picture {picture} is not in the album")).into())
 }
 
-async fn entry(State(desk): State<Desk>, Id(picture): Id) -> Result<Json<Entry>, Failure> {
+async fn entry(State(desk): State<Desk>, Id(picture): Id) -> Result<Json<FinalView>, Failure> {
     told(&desk, picture).map(Json)
 }
 
 /// `PUT /api/album/{picture}`: puts a finished picture in the album.
-async fn add(State(desk): State<Desk>, Id(picture): Id) -> Result<Json<Entry>, Failure> {
+async fn add(State(desk): State<Desk>, Id(picture): Id) -> Result<Json<FinalView>, Failure> {
     desk.jobs
         .changing(|conn| album::add(conn, picture, now()))?;
     told(&desk, picture).map(Json)
@@ -111,7 +111,7 @@ async fn remove(State(desk): State<Desk>, Id(picture): Id) -> Result<StatusCode,
 async fn put_label(
     State(desk): State<Desk>,
     Both(picture, label): Both,
-) -> Result<Json<Entry>, Failure> {
+) -> Result<Json<FinalView>, Failure> {
     desk.jobs
         .changing(|conn| album::put_label(conn, picture, label, now()))?;
     told(&desk, picture).map(Json)
@@ -122,7 +122,7 @@ async fn put_label(
 async fn take_label(
     State(desk): State<Desk>,
     Both(picture, label): Both,
-) -> Result<Json<Entry>, Failure> {
+) -> Result<Json<FinalView>, Failure> {
     desk.jobs
         .changing(|conn| album::take_label(conn, picture, label))?;
     told(&desk, picture).map(Json)

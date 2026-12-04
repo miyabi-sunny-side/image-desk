@@ -42,23 +42,12 @@ pub struct Tag {
     pub name: String,
 }
 
-/// A picture of the album: the finished picture as the shelf tells it, since when it is in the
-/// album, its labels, and where it is fetched whole and small.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Entry {
-    #[serde(flatten)]
-    pub made: FinalView,
-    /// When it was put in the album: Unix time in milliseconds.
-    pub added: i64,
-    pub labels: Vec<Tag>,
-    pub picture: String,
-    pub small: String,
-}
-
 /// A page of the album and how many pictures there are in all of what was asked for.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Page {
-    pub pictures: Vec<Entry>,
+    /// Each as the shelf tells a finished picture: with whether it is in the album, since
+    /// when, its labels, and where it is fetched whole and small.
+    pub pictures: Vec<FinalView>,
     pub total: u64,
     pub offset: u32,
     pub limit: u32,
@@ -269,46 +258,13 @@ pub fn holds(conn: &Connection, picture: i64) -> Result<bool> {
     )?)
 }
 
-/// `made`, a finished picture of the album, as the album tells it.
-fn entry(conn: &Connection, made: FinalView) -> Result<Entry> {
-    let id = made.id;
-    let added: i64 = conn.query_row("SELECT added FROM album WHERE picture = ?1", [id], |row| {
-        row.get(0)
-    })?;
-    let labels = conn
-        .prepare_cached(
-            "SELECT l.id, l.name FROM album_labels a JOIN labels l ON l.id = a.label_id \
-             WHERE a.picture = ?1 ORDER BY l.folded, l.id",
-        )?
-        .query_map([id], |row| {
-            Ok(Tag {
-                id: row.get(0)?,
-                name: row.get(1)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(Entry {
-        made,
-        added,
-        labels,
-        picture: format!("/api/finals/{id}/picture"),
-        small: format!("/api/finals/{id}/small"),
-    })
-}
-
 /// `picture` as the album tells it, when it is in it.
 ///
 /// # Errors
 ///
 /// [`Refused::Failed`] when the database fails.
-pub fn get(conn: &Connection, picture: i64) -> Result<Option<Entry>> {
-    if !holds(conn, picture)? {
-        return Ok(None);
-    }
-    match store::final_view(conn, picture)? {
-        Some(made) => Ok(Some(entry(conn, made)?)),
-        None => Ok(None),
-    }
+pub fn get(conn: &Connection, picture: i64) -> Result<Option<FinalView>> {
+    Ok(store::final_view(conn, picture)?.filter(|made| made.album))
 }
 
 /// The pictures of the album that bear every label of `labels` and were made as `kind` tells,
@@ -324,11 +280,7 @@ pub fn page(
     offset: u32,
     limit: u32,
 ) -> Result<Page> {
-    let (made, total) = store::album_finals(conn, labels, kind, offset, limit)?;
-    let pictures = made
-        .into_iter()
-        .map(|made| entry(conn, made))
-        .collect::<Result<_>>()?;
+    let (pictures, total) = store::album_finals(conn, labels, kind, offset, limit)?;
     Ok(Page {
         pictures,
         total,
@@ -356,7 +308,7 @@ mod tests {
     }
 
     fn ids(page: &Page) -> Vec<i64> {
-        page.pictures.iter().map(|entry| entry.made.id).collect()
+        page.pictures.iter().map(|entry| entry.id).collect()
     }
 
     #[test]
@@ -368,8 +320,8 @@ mod tests {
         add(&conn, id, 20).unwrap();
         let entry = get(&conn, id).unwrap().unwrap();
         assert_eq!(
-            (entry.added, entry.made.kind),
-            (10, Made::Import),
+            (entry.added, entry.kind),
+            (Some(10), Made::Import),
             "since it was first"
         );
         assert_eq!(
@@ -403,7 +355,7 @@ mod tests {
         put_label(&conn, id, sea, 12).unwrap();
         let entry = get(&conn, id).unwrap().unwrap();
         let names: Vec<&str> = entry.labels.iter().map(|tag| tag.name.as_str()).collect();
-        assert_eq!((names, entry.added), (vec!["sea", "sky"], 10));
+        assert_eq!((names, entry.added), (vec!["sea", "sky"], Some(10)));
         take_label(&conn, id, sea).unwrap();
         assert_eq!(get(&conn, id).unwrap().unwrap().labels.len(), 1);
         take_label(&conn, id, sky).unwrap();

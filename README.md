@@ -333,11 +333,11 @@ first, in the query or in the body alike (`note: it is missing`, `from: there is
 | `DELETE /api/gachas/{id}` | Deletes the gacha, its candidates and their pictures. Finished pictures made from it stay. |
 | `GET /api/candidates/{id}/picture` | The draft of a drawn candidate, as WebP. |
 | `POST /api/finals` | Draws the finished picture of a drawn candidate: `{"candidate": id}`. Answers 201, or 200 with the finished picture asked for before while that is waiting, being drawn or drawn. |
-| `GET /api/finals?before=&limit=&kind=` | The finished pictures of the shelf, newest first, of one `kind` when it is told: `gacha`, `edit` or `import`. Each has its `id`, `kind`, `state`, `width` and `height`, and its `recipe` (the edit's has its `inputs`, and the work of a tool its `tool`), or, for a picture brought, its `name` and no recipe. |
+| `GET /api/finals?before=&limit=&kind=` | The finished pictures of the shelf, newest first, of one `kind` when it is told: `gacha`, `edit` or `import`. Each has its `id`, `kind`, `state`, `width` and `height`, and its `recipe` (the edit's has its `inputs`, and the work of a tool its `tool`), or, for a picture brought, its `name` and no recipe; whether it is in the [album](#album) (`album`), since when (`added`, Unix time in milliseconds, `null` when it is not), the labels on it by their names (`labels`, each `id` and `name`), and where it is fetched whole (`picture`) and small (`small`). Every answer that tells a finished picture (the shelf, an edit, the album, a picture brought or taken in from the inbox) tells it so, in the one reading of its list. |
 | `GET /api/finals/{id}` | One finished picture. |
 | `POST /api/finals/{id}/cancel` | Cancels the finished picture if it is still to be drawn. |
 | `DELETE /api/finals/{id}` | Deletes the finished picture and its PNG. Answers 409 while anything keeps it, telling everything that does at once, each with how to let it go (`picture 5 cannot be deleted while it is in the album (take it out of the album); and while it is a picture of the characters Mira (take it off them)`): the [album](#album), characters, [templates](#templates-and-flows) that take it as a reference, an edit still to be made of it, a step of a run still going that will. |
-| `GET /api/album?labels=&kind=&offset=&limit=` | The pictures of the [album](#album), the last put in first: of every label of `labels` (their ids, separated by commas) and of one `kind` (`gacha`, `edit` or `import`) when they are told, from `offset` on (0 when not told), `limit` of them (default 50, at most 200). Answers `{"pictures", "total", "offset", "limit"}`, `total` being how many there are of what was asked for; each picture is told as `GET /api/finals/{id}` tells it, with when it was put in the album (`added`), its `labels` (each `id` and `name`) and where it is fetched whole (`picture`) and small (`small`). |
+| `GET /api/album?labels=&kind=&offset=&limit=` | The pictures of the [album](#album), the last put in first: of every label of `labels` (their ids, separated by commas) and of one `kind` (`gacha`, `edit` or `import`) when they are told, from `offset` on (0 when not told), `limit` of them (default 50, at most 200). Answers `{"pictures", "total", "offset", "limit"}`, `total` being how many there are of what was asked for; each picture is told as `GET /api/finals/{id}` tells it, with its `album`, `added`, `labels`, `picture` and `small`. |
 | `GET /api/album/{id}` | One picture of the album; 404 when it is not in it. |
 | `PUT /api/album/{id}` | Puts a finished picture in the album (once: putting it again changes nothing). Answers it as `GET` does; 404 when it is no finished picture, 409 when it is not drawn yet. |
 | `DELETE /api/album/{id}` | Takes a picture out of the album, with its labels; it stays on the shelf. |
@@ -766,7 +766,9 @@ it says what else keeps it (characters, templates, an edit or a run still going)
 
 The album is listed the last put in first, a page at a time, by its labels (every one asked
 for) and by what made the pictures; each picture is told with its labels and where its whole
-picture and its small one (a WebP of 384 pixels at most) are fetched. Another tool chooses
+picture and its small one (a WebP of 384 pixels at most) are fetched. Every picture of the shelf
+tells as much of itself wherever it is told (whether it is in the album, since when, its labels),
+so a page marks the pictures it shows without reading the album. Another tool chooses
 pictures this way, and fetches the ones it wants, as the page does: by the labels with their
 counts (`GET /api/labels`), the pages of the album (`GET /api/album`) and the pictures
 themselves (`GET /api/finals/{id}/small` and `/picture`). The desk knows nothing of who asks.

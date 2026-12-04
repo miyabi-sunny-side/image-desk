@@ -284,3 +284,35 @@ async fn a_picture_kept_by_the_album_characters_or_templates_is_not_deleted_and_
     let (status, _) = rig.delete(&format!("/api/finals/{picture}")).await;
     assert_eq!(status, 204);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_shelf_tells_of_each_picture_whether_it_is_in_the_album_and_its_labels() {
+    let rig = Rig::start();
+    let (kept, other) = (rig.brought().await, rig.brought().await);
+    let sea = rig.label("sea").await;
+    rig.put(&format!("/api/album/{kept}/labels/{sea}"), &json!(null))
+        .await;
+    let (_, shelf) = rig.get("/api/finals").await;
+    let told: Vec<(&Value, &Value, &Value)> = shelf["finals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|made| (&made["id"], &made["album"], &made["labels"]))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (&other, &json!(false), &json!([])),
+            (&kept, &json!(true), &json!([{"id": sea, "name": "sea"}]))
+        ]
+    );
+    let (_, one) = rig.get(&format!("/api/finals/{other}")).await;
+    assert_eq!(
+        (&one["added"], &one["small"]),
+        (&Value::Null, &json!(format!("/api/finals/{other}/small")))
+    );
+    // a picture of the album is told by the album as by the shelf
+    let (_, of_album) = rig.get(&format!("/api/album/{kept}")).await;
+    let (_, of_shelf) = rig.get(&format!("/api/finals/{kept}")).await;
+    assert_eq!(of_album, of_shelf);
+}

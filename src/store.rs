@@ -97,6 +97,14 @@ pub struct FinalView {
     pub name: Option<String>,
     /// What it is drawn from: none for a picture brought.
     pub recipe: Option<Recipe>,
+    /// Whether it is in the album, since when (Unix time in milliseconds) when it is, and the
+    /// labels on it, by their names.
+    pub album: bool,
+    pub added: Option<i64>,
+    pub labels: Vec<crate::album::Tag>,
+    /// Where it is fetched whole, and small.
+    pub picture: String,
+    pub small: String,
 }
 
 /// An edit and the finished pictures it makes, in the order of their seeds.
@@ -717,15 +725,22 @@ fn finals_where(
          coalesce(i.width, o.width) AS picture_width, \
          coalesce(i.height, o.height) AS picture_height, \
          CASE WHEN EXISTS (SELECT 1 FROM jobs d WHERE d.order_id = o.id AND d.kind = 'draft') \
-         THEN o.id END AS gacha \
+         THEN o.id END AS gacha, \
+         (SELECT added FROM album WHERE picture = j.id) AS album_added, \
+         (SELECT json_group_array(json_array(id, name)) FROM (SELECT l.id, l.name \
+          FROM album_labels a JOIN labels l ON l.id = a.label_id WHERE a.picture = j.id \
+          ORDER BY l.folded, l.id)) AS album_labels \
          FROM jobs j LEFT JOIN orders o ON o.id = j.order_id LEFT JOIN imports i ON i.job = j.id \
          WHERE j.kind = 'final' AND {condition}"
     ))?;
     let finals = found
         .query_map(values, |row| {
             let ordered = row.get::<_, Option<i64>>("order_id")?.is_some();
+            let id: i64 = row.get("id")?;
+            let added: Option<i64> = row.get("album_added")?;
+            let labels: Vec<(i64, String)> = json(row, "album_labels")?;
             Ok(FinalView {
-                id: row.get("id")?,
+                id,
                 kind: named(row, "made")?,
                 gacha: row.get("gacha")?,
                 candidate: row.get("source")?,
@@ -739,6 +754,14 @@ fn finals_where(
                 height: row.get("picture_height")?,
                 name: row.get("name")?,
                 recipe: if ordered { Some(recipe(row)?) } else { None },
+                album: added.is_some(),
+                added,
+                labels: labels
+                    .into_iter()
+                    .map(|(id, name)| crate::album::Tag { id, name })
+                    .collect(),
+                picture: format!("/api/finals/{id}/picture"),
+                small: format!("/api/finals/{id}/small"),
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -1622,6 +1645,50 @@ mod tests {
         drawn(&conn, ids[1]);
         assert!(!order_open(&conn, gacha).unwrap());
         assert!(!order_open(&conn, 999).unwrap(), "no such order");
+    }
+
+    #[test]
+    fn a_finished_picture_tells_whether_it_is_in_the_album_its_labels_and_where_it_is() {
+        let mut conn = db::memory();
+        let id = import(&mut conn, "sea.png", (64, 48), 1).unwrap();
+        let plain = final_view(&conn, id).unwrap().unwrap();
+        assert_eq!(
+            (plain.album, plain.added, plain.labels.len()),
+            (false, None, 0)
+        );
+        assert_eq!(
+            (plain.picture.as_str(), plain.small.as_str()),
+            (
+                format!("/api/finals/{id}/picture").as_str(),
+                format!("/api/finals/{id}/small").as_str()
+            )
+        );
+        let named = |name: &str| {
+            crate::album::named(&crate::album::Given {
+                name: name.into(),
+                reading: None,
+            })
+            .unwrap()
+        };
+        let sky = crate::album::keep(&conn, None, &named("sky"), 2)
+            .unwrap()
+            .id;
+        let sea = crate::album::keep(&conn, None, &named("sea"), 3)
+            .unwrap()
+            .id;
+        crate::album::put_label(&conn, id, sky, 10).unwrap();
+        crate::album::put_label(&conn, id, sea, 11).unwrap();
+        let kept = final_view(&conn, id).unwrap().unwrap();
+        assert_eq!((kept.album, kept.added), (true, Some(10)));
+        let tags: Vec<(i64, &str)> = kept
+            .labels
+            .iter()
+            .map(|tag| (tag.id, tag.name.as_str()))
+            .collect();
+        assert_eq!(tags, [(sea, "sea"), (sky, "sky")], "by their names");
+        // the shelf tells it in the one reading of the list
+        let listed = finals(&conn, None, 10, None).unwrap();
+        assert_eq!(listed[0], kept);
     }
 
     #[test]

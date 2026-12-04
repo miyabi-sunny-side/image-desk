@@ -11,8 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The catalog built into the server and the launcher of a release (`catalog.yaml`): its form
-/// changes with the release, so each reads the one of its own version.
+/// The catalog built into this crate (`catalog.yaml`), and so into the server and the launcher:
+/// its form changes with the crate, so each reads the one of the version it is built with.
 pub const BUILT_IN: &str = include_str!("../../../catalog.yaml");
 
 /// Where a catalog added to the built-in one is read from.

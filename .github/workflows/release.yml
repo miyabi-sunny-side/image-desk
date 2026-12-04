@@ -1,12 +1,11 @@
 name: Release
 
-# A `vX.Y.Z` tag builds image-desk for Linux and Windows and publishes both archives with their
-# checksums on a GitHub Release. The Windows archive also holds the launcher
-# (image-desk-launcher.exe); the Linux one holds the server alone. A manual run builds them as
-# workflow artifacts only.
+# A `vX.Y.Z` tag builds the image-desk server for Linux and Windows and publishes both archives,
+# each holding the server and its license, with their checksums on a GitHub Release. A manual run
+# builds them as workflow artifacts only.
 # The external actions are pinned to their commits (their versions in a comment beside).
 # Formatting, linting and tests run locally (bin/verify), not here: this workflow checks only
-# that the tag, the workspace and the executables name the same version, and what the archives
+# that the tag, the workspace and the executable name the same version, and what the archives
 # hold.
 
 on:
@@ -48,11 +47,9 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            packages: image-desk
             suffix: ''
             archive: image-desk-linux-x86_64.tar.gz
           - os: windows-latest
-            packages: image-desk image-desk-launcher
             suffix: .exe
             archive: image-desk-windows-x86_64.zip
     runs-on: ${{ matrix.os }}
@@ -81,47 +78,28 @@ jobs:
           npm --prefix client run build
           test -s client/dist/index.html
 
-      - name: Build release executables
+      - name: Build release executable
         shell: bash
-        env:
-          PACKAGES: ${{ matrix.packages }}
-        run: |
-          set -euo pipefail
-          packages=()
-          for package in $PACKAGES; do
-            packages+=(--package "$package")
-          done
-          cargo build --locked --release "${packages[@]}"
+        run: cargo build --locked --release --package image-desk
 
-      - name: Check executable versions
+      - name: Check executable version
         shell: bash
         env:
-          PACKAGES: ${{ matrix.packages }}
           SUFFIX: ${{ matrix.suffix }}
           VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          for package in $PACKAGES; do
-            test "$("./target/release/$package$SUFFIX" --version)" = "$package $VERSION"
-          done
+        run: test "$("./target/release/image-desk$SUFFIX" --version)" = "image-desk $VERSION"
 
       - name: Package release archive
         shell: bash
         env:
-          PACKAGES: ${{ matrix.packages }}
           SUFFIX: ${{ matrix.suffix }}
           ARCHIVE: ${{ matrix.archive }}
         run: |
           set -euo pipefail
           mkdir package
-          files=(LICENSE)
-          for package in $PACKAGES; do
-            files+=("$package$SUFFIX")
-            cp "target/release/$package$SUFFIX" package/
-          done
-          cp LICENSE package/
+          cp LICENSE "target/release/image-desk$SUFFIX" package/
           case "$ARCHIVE" in
-            *.tar.gz) tar -C package -czf "$ARCHIVE" "${files[@]}" ;;
+            *.tar.gz) tar -C package -czf "$ARCHIVE" LICENSE "image-desk$SUFFIX" ;;
             *.zip) pwsh -NoProfile -Command "Compress-Archive -Path package/* -DestinationPath '$ARCHIVE'" ;;
           esac
 
@@ -150,7 +128,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(tar -tzf image-desk-linux-x86_64.tar.gz | LC_ALL=C sort | tr '\n' ' ')" = "LICENSE image-desk "
-          test "$(unzip -Z1 image-desk-windows-x86_64.zip | LC_ALL=C sort | tr '\n' ' ')" = "LICENSE image-desk-launcher.exe image-desk.exe "
+          test "$(unzip -Z1 image-desk-windows-x86_64.zip | LC_ALL=C sort | tr '\n' ' ')" = "LICENSE image-desk.exe "
           for archive in image-desk-linux-x86_64.tar.gz image-desk-windows-x86_64.zip; do
             sha256sum "$archive" > "$archive.sha256"
             sha256sum -c "$archive.sha256"

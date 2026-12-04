@@ -12,11 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::server::{TRIES, free_port};
+use crate::server::{PATIENCE, TRIES, free_port};
 
-/// How long [`Page::until`] waits for what it waits for.
-const PATIENCE: Duration = Duration::from_secs(5);
-/// How often it looks again.
+/// How often [`Page::until`] looks again.
 const AGAIN: Duration = Duration::from_millis(10);
 
 /// One browser with one page, for every test of a run, one test after another.
@@ -116,7 +114,7 @@ impl Page {
 
     /// Waits until chromedriver answers. `false` when it ended instead.
     async fn answers(http: &reqwest::Client, base: &str, driver: &mut Child) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             if let Ok(answer) = http.get(format!("{base}/status")).send().await {
                 return answer.status().is_success();
@@ -237,7 +235,7 @@ impl Page {
     }
 
     /// Runs `script` (as [`Page::js`] does) every 10ms until it returns what JavaScript takes
-    /// for true, and answers with that. After 5 seconds the test fails, saying `what` was
+    /// for true, and answers with that. After [`PATIENCE`] the test fails, saying `what` was
     /// waited for and what came back last.
     pub async fn until(&self, what: &str, script: &str, args: Value) -> Value {
         let deadline = Instant::now() + PATIENCE;

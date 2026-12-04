@@ -54,9 +54,10 @@ impl Painter {
         self.world().most_at_once
     }
 
-    /// Waits until `holds` of it, at most ten seconds.
+    /// Waits until `holds` of it, [`crate::server::PATIENCE`] at most.
     pub async fn until(&self, what: &str, holds: impl Fn(&Self) -> bool) {
-        for _ in 0..1000 {
+        let deadline = std::time::Instant::now() + crate::server::PATIENCE;
+        while std::time::Instant::now() < deadline {
             if holds(self) {
                 return;
             }

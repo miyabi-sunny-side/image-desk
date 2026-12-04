@@ -13,6 +13,10 @@ use std::{
 /// How often a process that ended at once is started again, on another port.
 pub const TRIES: usize = 5;
 
+/// How long a test waits for what the desk, a stand-in or the browser comes to before it fails:
+/// long, as only a test that fails waits it out, and a busy machine may take a while.
+pub const PATIENCE: Duration = Duration::from_mins(1);
+
 /// A port the system chose as free. It may be taken again by the time it is bound, so whoever
 /// binds it starts again on another when it was.
 pub fn free_port() -> u16 {
@@ -64,7 +68,7 @@ impl Server {
             configure(&mut command);
             let mut child = spawn(command.env("PORT", port.to_string()), &log);
             // that the port answers is no sign, for another run may have got the same one
-            let deadline = Instant::now() + Duration::from_secs(20);
+            let deadline = Instant::now() + PATIENCE;
             let ended = loop {
                 if std::fs::read_to_string(&log)
                     .unwrap_or_default()

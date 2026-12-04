@@ -122,7 +122,7 @@ fn refused(home: &Path, configure: impl Fn(&mut Command)) -> (Option<i32>, Strin
     let mut command = command(home);
     configure(&mut command);
     let mut child = spawn(&mut command, &log);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + server::PATIENCE;
     let status = loop {
         if let Some(status) = child.try_wait().expect("the binary can be waited for") {
             break status;

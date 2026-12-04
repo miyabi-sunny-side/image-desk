@@ -65,7 +65,7 @@ async fn status(server: &Server) -> Value {
 
 /// Waits until the status of the dictionary is as `until` says, and answers with it.
 async fn wait(server: &Server, until: impl Fn(&Value) -> bool) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + server::PATIENCE;
     loop {
         let status = status(server).await;
         if until(&status) {

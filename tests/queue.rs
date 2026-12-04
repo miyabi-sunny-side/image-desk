@@ -178,10 +178,11 @@ impl Rig {
         gacha
     }
 
-    /// What `path` answers once `holds` of it, waiting at most ten seconds.
+    /// What `path` answers once `holds` of it, waiting [`server::PATIENCE`] at most.
     async fn until(&self, path: &str, what: &str, holds: impl Fn(&Value) -> bool) -> Value {
+        let deadline = std::time::Instant::now() + server::PATIENCE;
         let mut last = Value::Null;
-        for _ in 0..500 {
+        while std::time::Instant::now() < deadline {
             let (status, body) = self.get(path).await;
             if status == 200 && holds(&body) {
                 return body;

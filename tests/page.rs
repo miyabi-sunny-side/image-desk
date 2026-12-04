@@ -1604,10 +1604,11 @@ const CONTROL: &str = "\u{E009}";
 
 // ---- running them ----
 
-/// What `path` of the server answers once `holds` of it, waiting at most twenty seconds.
+/// What `path` of the server answers once `holds` of it, waiting [`server::PATIENCE`] at most.
 async fn until(server: &Server, path: &str, holds: impl Fn(&Value) -> bool) -> Value {
     let http = reqwest::Client::new();
-    for _ in 0..1000 {
+    let deadline = Instant::now() + server::PATIENCE;
+    while Instant::now() < deadline {
         let body: Value = http
             .get(server.url(path))
             .send()

@@ -14,6 +14,8 @@ pub mod graph;
 pub mod guard;
 pub mod history;
 pub mod hold;
+pub mod inbox;
+mod inbox_routes;
 pub mod jobs;
 pub mod loras;
 pub mod mcp;
@@ -90,6 +92,7 @@ pub fn app(desk: Desk) -> Router {
         .merge(api::routes())
         .merge(flow_routes::routes())
         .merge(album_routes::routes())
+        .merge(inbox_routes::routes())
         .merge(tags::routes::routes())
         .merge(loras::routes::routes())
         .merge(video_desk::routes())

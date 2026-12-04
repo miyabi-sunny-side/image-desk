@@ -377,6 +377,20 @@ const MIGRATIONS: &[&str] = &[
     ) WITHOUT ROWID;
     CREATE INDEX album_labels_of ON album_labels(label_id);
     ",
+    // 13: the inbox: pictures another tool handed in, with who sent each, what they ask and
+    // where it came from, as they told it, until the user takes or throws it away
+    "
+    CREATE TABLE inbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sender TEXT NOT NULL,
+        note TEXT NOT NULL,
+        source TEXT,
+        name TEXT,
+        width INTEGER NOT NULL,
+        height INTEGER NOT NULL,
+        received INTEGER NOT NULL
+    );
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the

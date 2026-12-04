@@ -23,9 +23,11 @@ pub mod in_state {
     pub const TAG_DICTIONARY: &str = "tags.sqlite3";
     /// The folder the sources of the tag dictionary are fetched into.
     pub const TAG_FETCH: &str = "tags-fetch";
+    /// The pictures another tool handed in, until the user takes or throws them away.
+    pub const INBOX: &str = "inbox";
 
     /// Every name the server keeps in its state directory.
-    pub const ALL: [&str; 4] = [DATABASE, PICTURES, TAG_DICTIONARY, TAG_FETCH];
+    pub const ALL: [&str; 5] = [DATABASE, PICTURES, TAG_DICTIONARY, TAG_FETCH, INBOX];
 }
 
 /// The server's executable in the folder `folder`: the launcher looks for it beside itself.

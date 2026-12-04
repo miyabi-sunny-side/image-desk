@@ -76,6 +76,8 @@ pub struct Status {
     pub waiting: usize,
     /// Why `ComfyUI` could not be reached, while it cannot.
     pub comfyui_error: Option<String>,
+    /// How many pictures wait in the inbox.
+    pub inbox: usize,
     /// Whether anyone holds the queue: no job is begun while one does.
     pub held: bool,
     /// Who holds it, why and until when, in the order they began to.
@@ -176,6 +178,128 @@ impl Jobs {
 
     fn path(&self, id: i64, size: Size) -> PathBuf {
         self.shared.pictures.join(file_name(id, size))
+    }
+
+    /// The file of picture `id` of the inbox of `size`: in the folder `inbox` beside the
+    /// pictures.
+    fn inbox_path(&self, id: i64, size: Size) -> PathBuf {
+        self.shared
+            .pictures
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(image_desk_paths::in_state::INBOX)
+            .join(file_name(id, size))
+    }
+
+    /// Keeps `kept`, a picture handed in with `given` (as [`crate::inbox::checked`] tells it),
+    /// in the inbox.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Conflict`] while the inbox is full, and [`Refused::Failed`] when it could
+    /// not be written, or the database failed.
+    pub fn receive(
+        &self,
+        given: &crate::inbox::Given,
+        kept: &picture::Imported,
+    ) -> Result<crate::inbox::Item, Refused> {
+        let item = {
+            let db = self.db();
+            let id = crate::inbox::add(&db, given, kept.size, now())?;
+            let written = [(Size::Whole, &kept.png), (Size::Small, &kept.small)]
+                .into_iter()
+                .try_for_each(|(size, bytes)| {
+                    let path = self.inbox_path(id, size);
+                    write(&path, bytes)
+                        .map_err(|error| Refused::Failed(format!("{}: {error}", path.display())))
+                });
+            if let Err(error) = written {
+                crate::inbox::remove(&db, id)?;
+                for size in [Size::Whole, Size::Small] {
+                    let _ = std::fs::remove_file(self.inbox_path(id, size));
+                }
+                return Err(error);
+            }
+            crate::inbox::get(&db, id)?
+                .ok_or_else(|| Refused::Failed("the picture handed in is gone".into()))?
+        };
+        self.changed();
+        Ok(item)
+    }
+
+    /// The picture `id` of the inbox, of `size`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] when it is not there, and [`Refused::Failed`] when it cannot be
+    /// read.
+    pub fn inbox_picture(&self, id: i64, size: Size) -> Result<Vec<u8>, Refused> {
+        if crate::inbox::get(&self.db(), id)?.is_none() {
+            return Err(Refused::NotFound(format!(
+                "there is no picture {id} in the inbox"
+            )));
+        }
+        let path = self.inbox_path(id, size);
+        std::fs::read(&path)
+            .map_err(|error| Refused::Failed(format!("{}: {error}", path.display())))
+    }
+
+    /// Takes picture `id` out of the inbox with its files.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] when it is not there, and [`Refused::Failed`] when the database
+    /// failed.
+    pub fn throw_away(&self, id: i64) -> Result<(), Refused> {
+        crate::inbox::remove(&self.db(), id)?;
+        for size in [Size::Whole, Size::Small] {
+            let path = self.inbox_path(id, size);
+            if let Err(error) = std::fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(path = %path.display(), %error, "a picture of the inbox stayed");
+            }
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// Takes picture `id` of the inbox onto the shelf, as a picture brought, and into the album
+    /// when `album` or with `labels` on it; it leaves the inbox. Answers it as the shelf tells
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] when it is not in the inbox or a label is not there, and
+    /// [`Refused::Failed`] when it cannot be read or written, or the database failed.
+    pub fn take_in(&self, id: i64, album: bool, labels: &[i64]) -> Result<FinalView, Refused> {
+        let item = crate::inbox::get(&self.db(), id)?
+            .ok_or_else(|| Refused::NotFound(format!("there is no picture {id} in the inbox")))?;
+        let known = crate::album::labels(&self.db())?;
+        if let Some(label) = labels
+            .iter()
+            .find(|label| !known.iter().any(|known| known.id == **label))
+        {
+            return Err(Refused::NotFound(format!(
+                "labels: there is no label {label}"
+            )));
+        }
+        let kept = picture::Imported {
+            png: self.inbox_picture(id, Size::Whole)?,
+            small: self.inbox_picture(id, Size::Small)?,
+            size: (item.width, item.height),
+        };
+        let name = item.name.clone().unwrap_or_else(|| item.sender.clone());
+        let view = self.import(&name, &kept)?;
+        if album || !labels.is_empty() {
+            let db = self.db();
+            crate::album::add(&db, view.id, now())?;
+            for label in labels {
+                crate::album::put_label(&db, view.id, *label, now())?;
+            }
+        }
+        self.throw_away(id)?;
+        Ok(view)
     }
 
     /// The number of this database among others.
@@ -579,6 +703,7 @@ impl Jobs {
                 .filter(|job| job.state == State::Waiting)
                 .count(),
             comfyui_error: self.comfyui_error(),
+            inbox: crate::inbox::count(&self.db())?,
             held: self.held(),
             holds: self.holding().all().to_vec(),
         })

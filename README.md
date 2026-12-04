@@ -239,8 +239,9 @@ places of the user's system, unless the command line names others.
   ```
 
 - The state directory holds the database `image-desk.sqlite3` (SQLite in WAL mode) and the
-  folder `pictures`, with each draft as `<id>.webp` and each finished picture as `<id>.png`. It
-  is made on the first start. A database written by a newer version of image-desk is refused
+  folder `pictures`, with each draft as `<id>.webp` and each finished picture as `<id>.png`, and
+  the folder `inbox` with the pictures handed in to the [inbox](#inbox) likewise. It is made on
+  the first start. A database written by a newer version of image-desk is refused
   instead of being changed. Once it is fetched, the [tag dictionary](#tag-dictionary) is kept
   there as `tags.sqlite3`, fetched by way of `tags-fetch/`. The [LoRAs](#loras) and the key of
   Civitai are kept in the database; the files of the LoRAs are in the models folder of ComfyUI. On Windows the state directory is the
@@ -318,6 +319,12 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `POST /api/labels` | Names a label: `{"name", "reading"?}`. Answers 201, 400 when the name is empty or longer than 100 characters, and 409 when another label has the name (as names are told apart). |
 | `PUT /api/labels/{id}` | Renames a label, as `POST` names one. |
 | `DELETE /api/labels/{id}` | Lets a label go: it is taken off its pictures, which stay in the album. |
+| `POST /api/inbox?sender=&note=&source=&name=` | Hands a picture in to the [inbox](#inbox): the body is the picture (PNG, JPEG or WebP, sent as `Content-Type: image/…`, 64 MiB at most), with who sends it (`sender`, 40 characters at most), what they ask of it (`note`, 500 at most) and, if they tell, where it came from (`source`) and the name of its file (`name`), 200 each at most. Answers 201 with it as `GET /api/inbox/{id}` tells it; 400 with why when a field or the picture will not do (of another kind, broken, larger than 8192 pixels a side or 40 megapixels), 415 when the body is not told to be a picture, and 409 while the inbox holds 100 pictures. |
+| `GET /api/inbox` | The pictures of the inbox, in the order they came, and how many: `{"count", "items"}`, each with its `id`, `sender`, `note`, `source`, `name`, `width`, `height`, when it came (`received`) and where it is fetched whole (`picture`) and small (`small`). |
+| `GET /api/inbox/{id}` | One picture of the inbox. |
+| `GET /api/inbox/{id}/picture`, `GET /api/inbox/{id}/small` | The picture of the inbox, as PNG; and shrunk to a WebP whose longest side is 384px. |
+| `POST /api/inbox/{id}/take` | Takes a picture of the inbox onto the shelf, as a picture brought (named by its file, or by who sent it): `{"album"?, "labels"?}`, into the album as well when `album` is true or `labels` (ids) are put on it. Answers 201 with the finished picture; 404 when it is not in the inbox or a label is not there. It leaves the inbox. |
+| `DELETE /api/inbox/{id}` | Throws a picture of the inbox away. |
 | `POST /api/edits` | Has a model that [edits pictures](#edits) make finished pictures: `{"model", "inputs"?, "prompt", "width"?, "height"?, "count", "seed"?}`, `inputs` being ids of the shelf in the order the prompt counts them. Answers 201 with the edit (`id`, `created`, `recipe`, `finals`), 404 when an input is not on the shelf, 409 when one is not drawn yet. |
 | `GET /api/edits/{id}` | One edit with its finished pictures. |
 | `POST /api/edits/many` | Has several models that edit pictures each make the same edit, to be laid side by side: `{"models", "inputs"?, "prompt", "width"?, "height"?, "count", "seed"?}`, `models` being 1 to 8 ids, each once; every edit takes the same pictures, prompt and seeds (one chosen for all when not told). Every model is checked before any edit is asked for. Answers 201 with `{"edits": [...]}`, each as `POST /api/edits` answers it, in the order of `models`. |
@@ -347,7 +354,7 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `POST /api/video-desk/send` | [Hands pictures on to video-desk](#handing-pictures-on-to-video-desk): `{"label", "pictures"?: [id], "character"?: id}`, the id of a label of video-desk and the pictures of the shelf, a character's first. Answers how each went, in the order they were sent: `{"label", "sent": [{"picture", "asset"?, "existed", "error"?}]}`. Answers 400 when video-desk has no such label or no picture is named, 404 when there is no such character, 502 when video-desk cannot be asked, and 409 while `IMAGE_DESK_VIDEO_DESK` gives no address. |
 | `GET /api/finals/{id}/picture` | The finished picture, as PNG. |
 | `GET /api/finals/{id}/small` | The finished picture shrunk to a WebP whose longest side is 384px, as a draft is. |
-| `GET /api/queue?after=` | Where the queue stands: `revision`, the job being drawn, how many wait, why ComfyUI cannot be reached while it cannot, and whether anyone [holds it](#holding-the-queue) (`held`) and who, why and until when (`holds`). |
+| `GET /api/queue?after=` | Where the queue stands: `revision`, the job being drawn, how many wait, why ComfyUI cannot be reached while it cannot, how many pictures wait in the [inbox](#inbox) (`inbox`), and whether anyone [holds it](#holding-the-queue) (`held`) and who, why and until when (`holds`). |
 | `GET /api/hold?wait=` | Where the [hold of the queue](#holding-the-queue) stands, as video-desk tells it: `held`, `holds` (each `by`, `reason`, `since_unix` and `until_unix`, `null` for one until it is lifted), how many jobs are being drawn (`making`) and wait (`queued`), and whether nothing is being drawn (`idle`). With `wait`, answers once it is idle, or after so many seconds (600 at most). |
 | `PUT /api/hold` | Holds the queue: `{"by", "reason", "minutes"?}`, `by` naming who holds it (40 characters at most), `reason` what for (120 at most), `minutes` how long (1 to 240, 30 when left out, `null` until it is lifted). A hold of the same `by` takes the place of the one before and keeps its beginning. Answers as `GET` does, or 400 with why. |
 | `DELETE /api/hold?by=` | Lifts the hold of `by`, or every hold without it. Answers as `GET` does. |
@@ -733,6 +740,20 @@ pictures this way, and fetches the ones it wants, as the page does: by the label
 counts (`GET /api/labels`), the pages of the album (`GET /api/album`) and the pictures
 themselves (`GET /api/finals/{id}/small` and `/picture`). The desk knows nothing of who asks.
 What another kind of work is not to see is kept by another server of its own, not by labels.
+
+## Inbox
+
+Another tool hands the desk a picture to have something done with it (`POST /api/inbox`), with
+who sends it, what they ask, and where it came from, as it tells them: the desk keeps what it is
+told as it is, and knows nothing of who sends. A picture handed in waits in the inbox, not on the
+shelf nor in the album, until the user opens it: taken, it is brought onto the shelf as a picture
+the user brings (into the album too, with labels if the user puts them on), and thrown away, it
+is gone; either way it leaves the inbox. The page is told how many wait by the queue
+(`GET /api/queue`). The inbox holds 100 pictures at most, and a picture is checked as one the
+user brings is (its kind, that it is whole, its size), and kept written anew as PNG in the folder
+`inbox` of the state directory. A page of another site cannot hand one in: it is to be sent as a
+picture (`Content-Type: image/…`), which no form can send, and the [names and origins the desk
+answers](#names-it-answers) are checked.
 
 ## Templates and flows
 
@@ -1165,7 +1186,7 @@ name:
 %LOCALAPPDATA%\image-desk\
   models\ comfyui-data\ logs\ comfyui\ python\ venv\ tools\ setup\ ...   # the launcher's install
   launcher.log, launcher.old.log                                        # the launcher's log
-  image-desk.sqlite3, pictures\, tags.sqlite3, tags-fetch\               # the server's state
+  image-desk.sqlite3, pictures\, inbox\, tags.sqlite3, tags-fetch\       # the server's state
 ```
 
 ## Models

@@ -436,7 +436,25 @@ async fn edit_view(State(desk): State<Desk>, Id(id): Id) -> Result<Json<EditView
 }
 
 /// The largest picture the user may bring, in bytes.
-const IMPORT_MOST: usize = 64 << 20;
+pub(crate) const IMPORT_MOST: usize = 64 << 20;
+
+/// Refuses a body that `headers` do not tell to be a picture (`Content-Type: image/…`), which
+/// no form of another page can send.
+pub(crate) fn told_a_picture(headers: &axum::http::HeaderMap) -> Result<(), Failure> {
+    let picture = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|kind| kind.to_str().ok())
+        .is_some_and(|kind| kind.trim_start().to_ascii_lowercase().starts_with("image/"));
+    if picture {
+        Ok(())
+    } else {
+        Err(Failure(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "the body is to be told a picture: Content-Type image/png, image/jpeg or image/webp"
+                .to_owned(),
+        ))
+    }
+}
 /// The longest mask of an inpaint, in characters of its data URL: a mask of the largest
 /// picture painted in strokes is a small part of it.
 const MASK_MOST: usize = 16 << 20;
@@ -460,17 +478,7 @@ async fn import(
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<FinalView>), Failure> {
-    let picture = headers
-        .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|kind| kind.to_str().ok())
-        .is_some_and(|kind| kind.trim_start().to_ascii_lowercase().starts_with("image/"));
-    if !picture {
-        return Err(Failure(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "the body is to be told a picture: Content-Type image/png, image/jpeg or image/webp"
-                .to_owned(),
-        ));
-    }
+    told_a_picture(&headers)?;
     let kept = crate::picture::imported(&body).map_err(bad)?;
     let name: String = brought
         .name
@@ -516,7 +524,11 @@ async fn candidate_picture(State(desk): State<Desk>, Id(id): Id) -> Result<Respo
 
 /// A picture of a job: what it is, and the name it is saved by. The picture of a job never
 /// changes once it is drawn.
-fn picture(content_type: &'static str, name: Option<String>, bytes: Vec<u8>) -> Response {
+pub(crate) fn picture(
+    content_type: &'static str,
+    name: Option<String>,
+    bytes: Vec<u8>,
+) -> Response {
     let mut response = (
         [
             (header::CONTENT_TYPE, content_type),

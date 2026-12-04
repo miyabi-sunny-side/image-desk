@@ -619,8 +619,11 @@
   // models asked of, more pictures in): what is filled in scrolls within itself and ends
   // above what sends it, which takes its own place below it, so that nothing lies under it
   @media (min-width: 1024px)
+    // as the button that sent it once stood: 8px above the window's foot, 8px apart from what
+    // is filled in and from the tabs, so that one picture in and nothing open is seen whole
     .edit-form
-      max-height: calc(100dvh - var(--header-h) - var(--sp-5) - var(--sp-4))
+      gap: var(--sp-2)
+      max-height: calc(100dvh - var(--header-h) - var(--sp-5) - var(--sp-2))
 
     .fill
       flex: 0 1 auto

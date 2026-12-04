@@ -1390,6 +1390,36 @@ async fn cues_while_more(page: Arc<Page>, server: Arc<Server>) {
     )
     .await;
     cues_shown(&page, fill, [0, 0], "all the fields seen: no cue").await;
+    // the edit as it mostly is: one picture in, its instruction written, nothing open
+    page.js(
+        "const said = document.getElementById('positive'); \
+         said.value = 'make the sky orange'; \
+         said.dispatchEvent(new Event('input', { bubbles: true })); \
+         document.querySelector('[data-region=finals] [data-cell][data-state=done]').focus();",
+        Value::Null,
+    )
+    .await;
+    page.keys(&["a"]).await;
+    page.until(
+        "one picture is in",
+        "return document.querySelectorAll('form.edit-form .inputs ol.chips > li').length === 1 \
+             && !document.getElementById('edit-why');",
+        Value::Null,
+    )
+    .await;
+    cues_shown(&page, fill, [0, 0], "one picture in: no cue").await;
+    let whole = page
+        .settled(
+            "const fill = document.querySelector('form.edit-form [data-fill]'); \
+             return [fill.scrollHeight, fill.clientHeight];",
+            Value::Null,
+        )
+        .await;
+    let whole = numbers(&whole);
+    assert!(
+        whole[0] <= whole[1],
+        "one picture in, the fields do not all fit in a window of 1280 by 720: {whole:?}"
+    );
     page.js(
         "const also = document.querySelector('form.edit-form details.also'); \
          also.open = true; also.querySelector('input[type=checkbox]').click(); \
@@ -1397,7 +1427,6 @@ async fn cues_while_more(page: Arc<Page>, server: Arc<Server>) {
         Value::Null,
     )
     .await;
-    page.keys(&["a"]).await;
     page.keys(&["a"]).await;
     cues_shown(
         &page,

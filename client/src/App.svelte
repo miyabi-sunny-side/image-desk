@@ -1,7 +1,12 @@
 <script lang="ts">
   import { tick } from "svelte";
 
-  import type { Gacha, HistoryEntry } from "./lib/api";
+  import {
+    fetchFinal,
+    type Final,
+    type Gacha,
+    type HistoryEntry,
+  } from "./lib/api";
   import CandidateViewer from "./lib/CandidateViewer.svelte";
   import { desk, loadDesk } from "./lib/desk.svelte";
   import { form } from "./lib/draft.svelte";
@@ -27,6 +32,7 @@
   import SetsScreen from "./lib/SetsScreen.svelte";
   import LorasScreen from "./lib/LorasScreen.svelte";
   import EditForm from "./lib/EditForm.svelte";
+  import InpaintDialog from "./lib/InpaintDialog.svelte";
   import ShelfScreen from "./lib/ShelfScreen.svelte";
   import { edit } from "./lib/edit.svelte";
   import { imports } from "./lib/imports.svelte";
@@ -137,6 +143,25 @@
       go("edit");
     }
     edit.add(id);
+  }
+
+  /** The picture a part of which is drawn again, while it is. */
+  let inpainting = $state<Final | null>(null);
+
+  /** Opens finished picture `target` to draw a part of it again, over what was shown. */
+  async function inpaint(target: Final | number) {
+    const final =
+      typeof target === "number"
+        ? (feed.finals.find((one) => one.id === target) ??
+          (await fetchFinal(target).catch(() => null)))
+        : target;
+    if (final === null) {
+      return;
+    }
+    if (viewing !== null) {
+      closeViewer();
+    }
+    inpainting = final;
   }
 
   /** Pictures dropped on the desks or the shelf are brought onto it. */
@@ -532,7 +557,7 @@
   {:else}
     <aside class="side">
       {#if router.screen === "edit"}
-        <EditForm />
+        <EditForm oninpaint={(id) => void inpaint(id)} />
       {:else}
         <GachaForm />
       {/if}
@@ -560,6 +585,7 @@
     onmove={(id) => openFinal(id)}
     onclose={closeViewer}
     onrelay={(id) => relay(id, true)}
+    oninpaint={(final) => void inpaint(final)}
   />
 {/if}
 
@@ -570,6 +596,10 @@
     onclose={closeHistory}
     first={router.screen === "edit" ? "edit" : "gacha"}
   />
+{/if}
+
+{#if inpainting !== null}
+  <InpaintDialog picture={inpainting} onclose={() => (inpainting = null)} />
 {/if}
 
 {#if panels.saving !== null}

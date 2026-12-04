@@ -19,6 +19,8 @@
   import SentPreview from "./SentPreview.svelte";
   import ShelfPicker from "./ShelfPicker.svelte";
 
+  let { oninpaint }: { oninpaint?: (id: number) => void } = $props();
+
   let picking = $state(false);
 
   // the models are read when the page opens on the edits, as the gachas read them
@@ -89,14 +91,27 @@
           >{edit.draft.inputs.length}/{edit.limit}</span
         >
       </legend>
-      <button
-        class="btn small"
-        type="button"
-        disabled={edit.draft.inputs.length >= edit.limit}
-        onclick={() => (picking = true)}
-      >
-        <Icon name="plus" />棚から選ぶ
-      </button>
+      <span class="head-actions">
+        {#if oninpaint !== undefined}
+          <button
+            class="btn small"
+            type="button"
+            disabled={edit.draft.inputs.length === 0}
+            title="1枚目の絵の一部を描き直す"
+            onclick={() => oninpaint?.(edit.draft.inputs[0])}
+          >
+            一部を描き直す
+          </button>
+        {/if}
+        <button
+          class="btn small"
+          type="button"
+          disabled={edit.draft.inputs.length >= edit.limit}
+          onclick={() => (picking = true)}
+        >
+          <Icon name="plus" />棚から選ぶ
+        </button>
+      </span>
     </div>
     {#if edit.draft.inputs.length === 0}
       <p class="muted">
@@ -286,6 +301,10 @@
   legend
     float: left
     padding: 0
+
+  .head-actions
+    display: flex
+    gap: var(--sp-1)
 
   .count
     margin-left: var(--sp-2)

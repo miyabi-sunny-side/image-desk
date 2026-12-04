@@ -266,6 +266,7 @@ export interface Shortcut {
     | "補完の候補"
     | "重み"
     | "語を選ぶ"
+    | "描き直し"
     | "履歴"
     | "語を探す"
     | "全般";
@@ -283,6 +284,7 @@ export const GROUPS: Record<
     "補完の候補",
     "重み",
     "語を選ぶ",
+    "描き直し",
     "履歴",
     "全般",
   ],
@@ -293,10 +295,11 @@ export const GROUPS: Record<
     "補完の候補",
     "重み",
     "語を選ぶ",
+    "描き直し",
     "履歴",
     "全般",
   ],
-  shelf: ["一覧", "拡大中", "履歴", "全般"],
+  shelf: ["一覧", "拡大中", "描き直し", "履歴", "全般"],
   settings: ["語を探す", "履歴", "全般"],
   sets: ["履歴", "全般"],
   loras: ["履歴", "全般"],
@@ -334,6 +337,27 @@ export function shortcuts(mac: boolean): Shortcut[] {
       description:
         "選んだ範囲（無ければ欄の全体）をセットとして保存（欄の外からは最後に使った欄）",
       group: "入力",
+    },
+    { keys: ["[", "]"], description: "筆を細く・太く", group: "描き直し" },
+    {
+      keys: ["e"],
+      description: "筆と消しゴムを切り替える",
+      group: "描き直し",
+    },
+    { keys: ["v"], description: "塗った所を隠す・見せる", group: "描き直し" },
+    {
+      keys: [
+        mac ? "⌘Z" : "Ctrl+Z",
+        mac ? "⇧⌘Z" : "Ctrl+Shift+Z",
+        ...(mac ? [] : ["Ctrl+Y"]),
+      ],
+      description: "1手ずつ取り消す・やり直す",
+      group: "描き直し",
+    },
+    {
+      keys: [mac ? "⌘Enter" : "Ctrl+Enter"],
+      description: "描き直しを頼む",
+      group: "描き直し",
     },
     {
       keys: [`${control}+R`],

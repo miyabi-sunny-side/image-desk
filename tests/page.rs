@@ -97,6 +97,10 @@ const TESTS: &[Test] = &[
         draw_button_in_a_low_window
     ),
     test!(
+        "a hand moved fast over a picture paints a line unbroken, a touch paints rather than scrolls, and the mask asked with is the picture's size",
+        mask_painted
+    ),
+    test!(
         "the panel of the words leaves nothing under it, lets the menu open over it, and at 375 lets the end of the page and a cell the keys are on come above it",
         nothing_under_the_panel
     ),
@@ -1167,6 +1171,147 @@ async fn draw_button_in_a_low_window(page: Arc<Page>, server: Arc<Server>) {
     );
 }
 
+/// Where the surface the mask is painted on lies in the window, and the picture's size.
+const SURFACE_JS: &str = "
+const surface = document.querySelector('canvas[aria-label=塗る面]');
+if (!surface) return null;
+const box = surface.getBoundingClientRect();
+if (box.width === 0) return null;
+return { box: [box.left, box.top, box.width, box.height], size: [surface.width, surface.height],
+  touch: getComputedStyle(surface).touchAction };";
+
+/// Whether the surface is painted at points along the line from `from` to `to`, in the
+/// window, read off its canvas.
+const PAINTED_JS: &str = "
+const [from, to, steps] = arguments;
+const surface = document.querySelector('canvas[aria-label=塗る面]');
+const box = surface.getBoundingClientRect();
+const context = surface.getContext('2d');
+const painted = [];
+for (let step = 0; step <= steps; step += 1) {
+  const x = from[0] + (to[0] - from[0]) * step / steps;
+  const y = from[1] + (to[1] - from[1]) * step / steps;
+  const px = Math.floor((x - box.left) * surface.width / box.width);
+  const py = Math.floor((y - box.top) * surface.height / box.height);
+  painted.push(context.getImageData(px, py, 1, 1).data[3] > 0);
+}
+return painted;";
+
+/// The mask the page asks with, read once it is: its size, and its value on the line painted
+/// and away from it.
+const MASK_JS: &str = "
+if (!window.asked) return null;
+if (window.maskRead) return window.maskRead;
+if (!window.maskReading) {
+  window.maskReading = true;
+  const image = new Image();
+  image.onload = () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    const at = (x, y) => context.getImageData(Math.floor(x * image.width),
+      Math.floor(y * image.height), 1, 1).data[0];
+    window.maskRead = { size: [image.width, image.height], on: at(0.5, 0.3), off: at(0.5, 0.8) };
+  };
+  image.src = window.asked.mask;
+}
+return null;";
+
+async fn mask_painted(page: Arc<Page>, server: Arc<Server>) {
+    // the desk of the tests has no model of SDXL: the page is told one can be drawn with
+    let told = page
+        .before_each_page(
+            "const sent = window.fetch; \
+             window.fetch = async (input, init) => { \
+               const answer = await sent(input, init); \
+               if (!String(input).includes('/api/models')) return answer; \
+               const told = await answer.json(); \
+               told.models = told.models.map((model) => model.family === 'sdxl' \
+                 ? {...model, available: true, missing: []} : model); \
+               return new Response(JSON.stringify(told), \
+                 {status: 200, headers: {'content-type': 'application/json'}}); \
+             };",
+        )
+        .await;
+    page.look("light", 1280, 720).await;
+    open(&page, &server).await;
+    page.js(
+        "document.querySelector('[data-region=finals] [data-cell][data-state=done]').click();",
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "the viewer opens",
+        "return document.querySelector('[data-inpaint]') !== null;",
+        Value::Null,
+    )
+    .await;
+    page.js(
+        "document.querySelector('[data-inpaint]').click();",
+        Value::Null,
+    )
+    .await;
+    let at = page
+        .until("the surface is laid out", SURFACE_JS, Value::Null)
+        .await;
+    assert_eq!(at["touch"], "none", "a touch scrolls the page: {at}");
+    let place = numbers(&at["box"]);
+    let (left, top, wide, high) = (place[0], place[1], place[2], place[3]);
+    let from = ((left + wide * 0.2).round(), (top + high * 0.3).round());
+    let to = ((left + wide * 0.8).round(), (top + high * 0.3).round());
+    // pressed, moved across at once, let go: no event between the ends
+    page.pointer(&[
+        json!({"type": "pointerMove", "x": from.0, "y": from.1}),
+        json!({"type": "pointerDown", "button": 0}),
+        json!({"type": "pointerMove", "x": to.0, "y": to.1, "duration": 0}),
+        json!({"type": "pointerUp", "button": 0}),
+    ])
+    .await;
+    let painted = page
+        .js(PAINTED_JS, json!([[from.0, from.1], [to.0, to.1], 40]))
+        .await;
+    assert!(
+        painted
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|one| one == &json!(true)),
+        "the line is broken: {painted}"
+    );
+
+    // the mask asked with, taken before it is sent
+    page.js(
+        "window.asked = null; const sent = window.fetch; \
+         window.fetch = (url, init) => { \
+           if (String(url).includes('/api/inpaints')) { \
+             window.asked = JSON.parse(init.body); \
+             return Promise.resolve(new Response( \
+               JSON.stringify({id: 1, created: 0, recipe: null, finals: []}), \
+               {status: 201, headers: {'content-type': 'application/json'}})); \
+           } \
+           return sent(url, init); \
+         }; \
+         const field = document.querySelector('#inpaint-prompt'); field.value = 'a blue bucket'; \
+         field.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertFromPaste'})); \
+         [...document.querySelectorAll('button')] \
+           .find((one) => one.textContent.trim() === '描き直す').click();",
+        Value::Null,
+    )
+    .await;
+    let mask = page
+        .until("the mask is asked with", MASK_JS, Value::Null)
+        .await;
+    assert_eq!(
+        mask["size"], at["size"],
+        "the mask is not of the picture's size: {mask} {at}"
+    );
+    assert_eq!(mask["on"], 255, "the line is not white in the mask: {mask}");
+    assert_eq!(mask["off"], 0, "the mask paints past the line: {mask}");
+    page.forget(told).await;
+}
+
 /// What lies under the panel of the words: the cells and the buttons of the pictures whose
 /// boxes meet it.
 const UNDER_JS: &str = "
@@ -1678,6 +1823,9 @@ async fn main() -> std::process::ExitCode {
             ),
             ("CLIPLoader", "clip_name", &["qwen_3_06b_base.safetensors"]),
             ("VAELoader", "vae_name", &["qwen_image_vae.safetensors"]),
+            // the nodes an inpaint is drawn with, so that the page lets one be asked for
+            ("InpaintCropImproved", "image", &["IMAGE"]),
+            ("InpaintStitchImproved", "stitcher", &["STITCHER"]),
         ],
         true,
     )

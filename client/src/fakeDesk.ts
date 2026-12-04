@@ -206,6 +206,8 @@ export class FakeDesk {
   editsAvailable = true;
   /** Why a picture brought is refused, when one is. */
   importRefusal: string | null = null;
+  /** Whether ComfyUI has the nodes an inpaint is drawn with. */
+  inpaint = true;
 
   /** Has a picture of the shelf of `kind`, drawn, first in the list. */
   shelved(kind: "gacha" | "edit" | "import", more: Partial<Final> = {}): Final {
@@ -841,7 +843,7 @@ export class FakeDesk {
       case "GET /api/models":
         return json({
           comfyui_error: null,
-          inpaint: true,
+          inpaint: this.inpaint,
           models: MODELS.map((model) =>
             (model.pictures ?? 0) > 0 && !this.editsAvailable
               ? {
@@ -940,6 +942,45 @@ export class FakeDesk {
           settings: { ...model.recommended },
           gacha: null,
           inputs: [...asked.inputs],
+        };
+        const made = Array.from({ length: asked.count }, () =>
+          this.shelved("edit", { state: "waiting", recipe }),
+        );
+        this.bump();
+        return json(
+          { id: (this.#id += 1), created: Date.now(), recipe, finals: made },
+          201,
+        );
+      }
+      case "POST /api/inpaints": {
+        const asked = body as {
+          picture: number;
+          mask: string;
+          model: string;
+          positive: string;
+          strength: number;
+          count: number;
+        };
+        if (!asked.mask.startsWith("data:image/png;base64,")) {
+          return json({ error: "the mask is no PNG" }, 400);
+        }
+        const source = this.finals.find((final) => final.id === asked.picture);
+        if (source === undefined) {
+          return json(
+            { error: `no picture ${asked.picture} is on the shelf` },
+            404,
+          );
+        }
+        const model = MODELS.find((one) => one.id === asked.model)!;
+        const recipe = {
+          model: model.id,
+          family: model.family,
+          positive: asked.positive,
+          negative: "",
+          settings: { ...model.recommended },
+          gacha: null,
+          inputs: [asked.picture],
+          strength: asked.strength,
         };
         const made = Array.from({ length: asked.count }, () =>
           this.shelved("edit", { state: "waiting", recipe }),

@@ -764,3 +764,20 @@ export function convertPrompt(
 ): Promise<{ text: string; to: string; elapsed: number }> {
   return send("POST", "/api/prompts/convert", { text, to });
 }
+
+/** An inpaint as it is asked for (`POST /api/inpaints`): the picture of the shelf, the mask
+ * (a PNG of its size, white where it is drawn again) and how. */
+export interface InpaintAsked {
+  picture: number;
+  mask: string;
+  model: string;
+  positive: string;
+  negative?: string;
+  strength: number;
+  count: number;
+  seed?: number;
+}
+
+export function askInpaint(asked: InpaintAsked): Promise<Edit> {
+  return send("POST", "/api/inpaints", asked);
+}

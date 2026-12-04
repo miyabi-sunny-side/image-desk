@@ -119,6 +119,14 @@ the shelf in the edit; what an edit makes goes onto the shelf, and can be handed
 With an LLM in the settings, the prompt can be converted into words or tags (文章に, タグに), and
 the browser's undo takes it back.
 
+A part of a picture of the shelf is drawn again by painting a mask over it (一部を描き直す, from
+its viewer or the edit): a brush and an eraser of any width, by mouse, touch or pen, each hand
+undone and done again, and all cleared. The mask is sent at the picture's own size, its edges
+blurred inward by a width of the picture's shorter side (1.5% unless changed), with what is drawn
+there, a model of SDXL, how strongly and how many. The mask stays, to ask again on other terms;
+the viewer of a picture drawn again shows the original in its place on asking. Without the
+nodes an inpaint needs, the dialog tells what to bring.
+
 <kbd>Ctrl</kbd>+<kbd>R</kbd> (<kbd>Control</kbd>+<kbd>R</kbd> on macOS), wherever the keys are,
 or プロンプト履歴 in the menu, opens the history of the prompts in place of reloading the page.
 Every word typed narrows it, the last used first, each with its picture, model, size, when it
@@ -149,6 +157,7 @@ to the dictionary. The page works the same without a dictionary.
 | <kbd>j</kbd> <kbd>k</kbd> (<kbd>↓</kbd> <kbd>↑</kbd>), <kbd>l</kbd> <kbd>h</kbd> (<kbd>→</kbd> <kbd>←</kbd>) | In them: move among the slots or the words, into the words and back |
 | <kbd>Enter</kbd> or <kbd>Space</kbd>, <kbd>e</kbd>, <kbd>/</kbd>, <kbd>Esc</kbd> | In them: put a word in or take it out, open its override, go to the filter, close them |
 | <kbd>a</kbd> | On a picture of the shelf: hand it on to the edit |
+| <kbd>[</kbd> <kbd>]</kbd>, <kbd>e</kbd>, <kbd>v</kbd>, <kbd>Ctrl</kbd>+<kbd>Z</kbd> (with <kbd>Shift</kbd>, or <kbd>Ctrl</kbd>+<kbd>Y</kbd>), <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Painting a mask: a thinner or thicker brush, the eraser, the paint hidden, a hand undone or done again, ask |
 | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Keep what is chosen in a prompt, or the whole of it (from outside the prompts, the one used last), as a prompt set |
 | <kbd>Ctrl</kbd>+<kbd>R</kbd> | Open the history of the prompts, from anywhere |
 | <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>Ctrl</kbd>+<kbd>J</kbd> <kbd>K</kbd>, <kbd>Enter</kbd>, <kbd>Shift</kbd>+<kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>D</kbd> (<kbd>⌘</kbd>+<kbd>D</kbd> on macOS) | In the history: move, bring the prompts back, bring them back with the model and size, remove one |

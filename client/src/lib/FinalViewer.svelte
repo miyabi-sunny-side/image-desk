@@ -16,6 +16,7 @@
     onmove,
     onclose,
     onrelay,
+    oninpaint,
   }: {
     id: number;
     /** Shows another finished picture of the list. */
@@ -23,6 +24,8 @@
     onclose: () => void;
     /** Hands the picture on to an edit, as one of its pictures. */
     onrelay?: (id: number) => void;
+    /** Opens the picture to draw a part of it again. */
+    oninpaint?: (final: Final) => void;
   } = $props();
 
   // one older than the finished pictures listed is read by itself, again on each change
@@ -30,6 +33,15 @@
   const index = $derived(feed.finals.findIndex((final) => final.id === id));
   const listed = $derived(index >= 0 ? feed.finals[index] : null);
   const final = $derived(listed ?? alone);
+
+  /** Whether the picture an inpaint drew again is shown in the result's place. */
+  let original = $state(false);
+  /** The picture an inpaint was drawn from, to look at in the result's place. */
+  const source = $derived(
+    final?.recipe?.strength !== undefined
+      ? (final.recipe.inputs?.[0] ?? null)
+      : null,
+  );
 
   $effect(() => {
     void feed.reads;
@@ -69,6 +81,7 @@
   $effect(() => {
     void id;
     whole = false;
+    original = false;
     confirming = false;
     failed = null;
   });
@@ -231,6 +244,27 @@
                   加工へ渡す
                 </button>
               {/if}
+              {#if oninpaint !== undefined}
+                <button
+                  class="btn"
+                  type="button"
+                  data-inpaint
+                  onclick={() => oninpaint?.(final)}
+                >
+                  一部を描き直す
+                </button>
+              {/if}
+              {#if source !== null}
+                <button
+                  class="btn"
+                  type="button"
+                  aria-pressed={original}
+                  data-original
+                  onclick={() => (original = !original)}
+                >
+                  元の絵
+                </button>
+              {/if}
             {/if}
             {#if final.state === "waiting" || final.state === "running"}
               <button
@@ -288,8 +322,10 @@
           role={whole ? "region" : undefined}
         >
           <img
-            src={finalPicture(final.id)}
-            alt="本番 seed {final.seed}"
+            src={finalPicture(original && source !== null ? source : final.id)}
+            alt={original && source !== null
+              ? "描き直す前の絵"
+              : `${KIND_NAMES[kindOf(final)]} seed ${final.seed}`}
             width={sizeOf(final).width}
             height={sizeOf(final).height}
           />

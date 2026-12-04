@@ -276,6 +276,43 @@ impl Page {
         .await;
     }
 
+    /// Runs `script` first on every page opened from now, until [`Page::forget`] is told what
+    /// this answers.
+    pub async fn before_each_page(&self, script: &str) -> Value {
+        self.cdp(
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({"source": script}),
+        )
+        .await["identifier"]
+            .clone()
+    }
+
+    /// Runs the script `identifier` names on no page opened from now.
+    pub async fn forget(&self, identifier: Value) {
+        self.cdp(
+            "Page.removeScriptToEvaluateOnNewDocument",
+            json!({"identifier": identifier}),
+        )
+        .await;
+    }
+
+    /// Moves and presses the mouse as `actions` say (the pointer actions of `WebDriver`, `x` and
+    /// `y` in the window).
+    pub async fn pointer(&self, actions: &[Value]) {
+        let url = format!("{}/actions", self.session);
+        self.send(
+            reqwest::Method::POST,
+            &url,
+            &json!({"actions": [{
+                "type": "pointer",
+                "id": "mouse",
+                "parameters": {"pointerType": "mouse"},
+                "actions": actions,
+            }]}),
+        )
+        .await;
+    }
+
     /// Presses `keys` down together, in turn, and lets them go the other way round: a key with
     /// those that change it (Shift, Control) before it.
     pub async fn chord(&self, keys: &[&str]) {

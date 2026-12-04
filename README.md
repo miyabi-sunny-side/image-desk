@@ -114,8 +114,8 @@ places of the user's system, unless the command line names others.
 - The settings file is YAML. Every setting has a default, so a missing file at the default place,
   an empty file or one with only comments is valid. A file named with `--config` must exist.
   Settings the server does not know stop the start with the file and the setting named. The
-  [launcher](#launcher) writes `comfyui` and `catalogs` into the file at the default place and
-  keeps the other settings.
+  [launcher](#launcher) writes `comfyui`, `catalogs` and `comfyui_models` into the file at the
+  default place and keeps the other settings.
 
   | Setting | Default | Meaning |
   | --- | --- | --- |
@@ -518,9 +518,9 @@ as ComfyUI's group does: 停止中, 起動しています, 稼働中 (it answers
 異常終了, with why: a port taken by another program is named, and otherwise the exit code with
 the last error the server wrote. A server executable that is not there is told with the path it
 was looked for at. The server listens on this machine alone (`HOST=127.0.0.1`), so that Windows
-asks nothing of its firewall, on port 5020 or `server_port`, with the
-[restricted categories](#restricted-categories) on and video-desk off unless the settings file
-says otherwise. It is given neither `--config` nor `--state`: it reads the settings file the
+asks nothing of its firewall, on port 5020, with the
+[restricted categories](#restricted-categories) on and video-desk off, unless **設定** says
+otherwise. It is given neither `--config` nor `--state`: it reads the settings file the
 launcher writes into and keeps the pictures in its own state directory, so they stay where they
 are when the install folder changes. **停止** stops it, **ログを開く** opens `logs/server.log`, and
 the window shows the last lines it wrote. The server stops when the launcher is closed.
@@ -574,12 +574,14 @@ of its models are in `models/`, it first tells which of them would go and which 
 another model needs them, and asks: **ファイルも消して外す**, **カタログだけ外す** (the files stay)
 or **やめる**. Its copy goes with it.
 
-The launcher keeps two settings of the server in the server's [settings file](#files), so that
+The launcher keeps three settings of the server in the server's [settings file](#files), so that
 the server, started by hand as well, draws with what the launcher set up: `comfyui`, the address
-of the ComfyUI it manages (`http://127.0.0.1:8188`, or the port of `comfyui_port`), and
-`catalogs`, the catalogs it lists. A file is told by its path, and a catalog of the web by the
-copy the launcher keeps of it, so that the server starts with the same models without the web;
-one never read yet is left out. The launcher writes them as it opens and whenever they change,
+of the ComfyUI it manages (`http://127.0.0.1:8188`, or the port of `comfyui_port`); `catalogs`,
+the catalogs it lists; and `comfyui_models`, the `models` folder of the install folder, which the
+server puts the [LoRAs](#loras) it installs into. A file is told by its path, and a catalog of
+the web by the copy the launcher keeps of it, so that the server starts with the same models
+without the web; one never read yet is left out. The launcher writes them as it opens and
+whenever they change (`comfyui_models` follows the install folder),
 keeps the other settings of the file, and leaves the file as it is when it says them already. A
 file it cannot read is not changed: the window says why, with its path, and writes it once it is
 set right and something changes.
@@ -616,14 +618,39 @@ launcher, which is built for trying the desk out, says it found no launcher in i
 update made on this machine, `IMAGE_DESK_UPDATE_FROM` names another place to look for releases,
 laid out as the repository's pages are.
 
-**インストール先** is the install folder, where ComfyUI, the models and the server are placed.
+**設定** in the top opens the settings in place of the page, and pressed again goes back. Its
+first group, **サーバーの起動**, says how the server and ComfyUI are started:
+
+- **成人向けカテゴリの辞書** turns the [restricted categories](#restricted-categories) on (the
+  default) or off.
+- **video-desk へ渡す** turns video-desk on, with its address (`http://` or `https://`). The
+  launcher keeps the address for the server to hand pictures on to; the server reads the switch
+  alone for now.
+- **サーバーのポート** (5020) and **ComfyUI のポート** (8188), each from 1 to 65535 and not the same.
+  A port another program takes is told as the server or ComfyUI starts.
+- **サーバーの待ち受け先**: **この PC だけ** (`127.0.0.1`, the default) or **家の中の機器からも開く**
+  (every interface), which tells that Windows asks for leave through its firewall and that the
+  server has no login, so that it is for the home's LAN alone, and the address the other
+  machines open it at (this machine's address and the port). **ブラウザで開く** still opens it at
+  `127.0.0.1`, and ComfyUI listens on this machine alone either way.
+
+**保存** checks each field and says beside it what is wrong; nothing is kept until all of them
+check. **元に戻す** puts back what is kept. What is kept is used from the next start of the server
+or ComfyUI: while one of them runs otherwise than the settings now say (other values, or a
+settings file of the server written since it started), the settings and its group say that a
+restart brings them in, and **再起動** stops it and starts it again. A user who changes nothing
+starts both with **まとめて起動** as before.
+
+In the settings too, **インストール先** is the install folder, where ComfyUI, the models and the
+server are placed.
 **変更…** opens the folder picker of Windows to choose another folder, for example on a drive
 with more free space, and **既定に戻す** puts the default back. A folder is taken only if the
 launcher can write in it. The folder cannot be changed while ComfyUI is being installed or runs,
 or while a model is being fetched.
 Changing it moves nothing: the window shows how far ComfyUI is installed in the folder chosen.
 
-The theme of the window follows Windows (自動), or is light or dark as chosen.
+The theme of the window, the last group of the settings, follows Windows (自動), or is light or
+dark as chosen.
 
 | | Windows | Linux |
 | --- | --- | --- |
@@ -633,10 +660,11 @@ The theme of the window follows Windows (自動), or is light or dark as chosen.
 
 The launcher writes its settings file whenever a choice changes. A missing file means the
 defaults. A file it cannot read is reported in the window, which opens with the defaults and
-replaces the file on the next change. Besides the choices of the window, the file can set the
-port ComfyUI answers on and how the server is started.
+replaces the file on the next change.
 
 ```yaml
+theme: dark                   # auto when not set
+install_folder: D:\image-desk # the default when not set
 comfyui_port: 8190            # 8188 when not set
 catalogs:                     # the catalogs added in the window, in their order
   - https://example.com/models.yaml
@@ -644,6 +672,8 @@ catalogs:                     # the catalogs added in the window, in their order
 server_port: 5021             # 5020 when not set
 restricted_categories: false  # true when not set
 video_desk: true              # false when not set
+video_desk_url: http://192.168.1.10:5018
+open_to_lan: true             # false (this machine alone) when not set
 ```
 
 The install folder holds the following. The program is kept apart from what is the user's, so

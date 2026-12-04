@@ -43,6 +43,10 @@ Expand-Archive image-desk-windows-x86_64.zip -DestinationPath image-desk
 
 ## Run
 
+On Windows, open `image-desk-launcher.exe` from the unpacked folder instead: it installs
+ComfyUI and the models and starts the server (see its [first start](#launcher)). The rest of
+this section runs the server by hand.
+
 ```sh
 ./image-desk
 ```
@@ -685,14 +689,26 @@ settings. It needs neither Git nor Python nor a compiler on the machine: it fetc
 installs from where it is published, each file pinned to its version and checked against its
 SHA-256.
 
+The first time, with nothing installed yet:
+
+1. Unpack the archive and open `image-desk-launcher.exe`, leaving `image-desk.exe` beside it.
+2. Press **導入** under **ComfyUI**. While it installs (some minutes on a fast line), press
+   **取得** on a model under **モデル**; Anima Turbo v1.2 (5.67 GB) is one of the smallest.
+3. When both are done, press **まとめて起動** at the top. ComfyUI answers after some seconds.
+4. When both lamps say 稼働中, press **ブラウザで開く** and draw a gacha on the page.
+
+Until the page can be opened, the line under the lamps says what to do next.
+
 The top of the window stays in view while the rest scrolls. It shows a lamp for ComfyUI and one
 for the server, each with its state in words: 稼働中 (it answers, in green), 起動しています (started, not
 answering yet), 応答なし (started, and it does not answer now), 異常終了 (it ended on its own) or 停止中.
 The launcher asks both every two seconds, so a ComfyUI or a server started by another hand on the
 same ports is lit as well. **まとめて起動** starts ComfyUI and the server, those of them not
-started yet. It cannot be pressed while ComfyUI is not installed or is 要更新, and the top says so;
-when no model can be drawn with yet, it starts them all the same and says that the models are
-fetched below. **ブラウザで開く** opens the page in the browser of the system once both answer.
+started yet. It cannot be pressed while ComfyUI is not installed or is 要更新; when no model can
+be drawn with yet, it starts them all the same. **ブラウザで開く** opens the page in the browser of
+the system once both answer. Until then, a line under them says what stands in the way or comes
+next: to install ComfyUI and fetch a model (a model can be fetched while ComfyUI installs), to
+update ComfyUI, to press **まとめて起動**, or that both have to be 稼働中.
 
 **ComfyUI** shows where ComfyUI stands: 未導入 (not installed), 要更新 (installed by an earlier
 launcher with other versions), 導入中 (being installed), 停止中 (stopped), 起動しています (started, not
@@ -737,8 +753,8 @@ history) stay. It cannot be pressed while ComfyUI runs.
 
 **サーバー** starts the server (`image-desk.exe` beside the launcher) and shows where it stands
 as ComfyUI's group does: 停止中, 起動しています, 稼働中 (it answers), 停止しています or
-異常終了, with why: a port taken by another program is named, and otherwise the exit code with
-the last error the server wrote. A server executable that is not there is told with the path it
+異常終了, with why: a port taken by another program is named, with **設定** to choose another,
+and otherwise the exit code with the last error the server wrote. A server executable that is not there is told with the path it
 was looked for at. The server listens on this machine alone (`HOST=127.0.0.1`), so that Windows
 asks nothing of its firewall, on port 5020, with the
 [restricted categories](#restricted-categories) on and video-desk off, unless **設定** says

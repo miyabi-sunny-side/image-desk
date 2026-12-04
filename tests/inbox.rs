@@ -205,6 +205,18 @@ async fn what_cannot_be_handed_in_is_refused_with_why() {
         assert_eq!(answered, status, "{query} {kind}: {told}");
         assert!(told["error"].is_string(), "{told}");
     }
+    // told by the field, as every refusal is
+    for (query, told) in [
+        ("note=a", "sender: it is missing"),
+        ("sender=a", "note: it is missing"),
+        (
+            "sender=a&note=b&from=c",
+            "from: there is no such field (the fields are sender, note, source, name)",
+        ),
+    ] {
+        let (_, answer) = rig.hand_in(query, png(8, 8), "image/png").await;
+        assert_eq!(answer["error"], told, "{query}");
+    }
     // a page of another site cannot hand one in
     let refused = rig
         .http

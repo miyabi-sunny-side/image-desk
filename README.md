@@ -294,7 +294,9 @@ The server has no login, so it checks where each request comes from instead:
 
 All routes are under `/api` and answer JSON, except the pictures. An error is answered as
 `{"error": "..."}` with status 400 (the request cannot be drawn), 404 (no such item) or 409
-(the item is not in a state that allows it).
+(the item is not in a state that allows it). A request refused for what it holds names the field
+first, in the query or in the body alike (`note: it is missing`, `from: there is no such field
+(the fields are sender, note, source, name)`, `count: 0 is not from 1 to 16`).
 
 | Method and path | What it does |
 | --- | --- |

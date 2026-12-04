@@ -89,7 +89,61 @@ pub(crate) fn bad(why: impl Into<String>) -> Failure {
 
 /// A body that is no JSON of the form asked for.
 pub(crate) fn unreadable(rejection: &JsonRejection) -> Failure {
-    bad(rejection.body_text())
+    bad(plain(&rejection.body_text()))
+}
+
+/// `whole`, why axum refused a query or a body as serde told it, in the words of the other
+/// refusals: the field, and what is wrong with it; `the request` when serde names no field.
+fn plain(whole: &str) -> String {
+    let mut why = whole;
+    for told in [
+        "Failed to deserialize query string: ",
+        "Failed to deserialize the JSON body into the target type: ",
+        "Failed to parse the request body as JSON: ",
+    ] {
+        why = why.strip_prefix(told).unwrap_or(why);
+    }
+    // where in the body, which a page or a program has no use for
+    if let Some((before, at)) = why.rsplit_once(" at line ")
+        && at.contains(" column ")
+    {
+        why = before;
+    }
+    // the path of the field serde found it at, when it tells one
+    let (path, why) = match why.split_once(": ") {
+        Some((path, rest))
+            if !path.is_empty()
+                && path
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_.[]".contains(c)) =>
+        {
+            (Some(path), rest)
+        }
+        _ => (None, why),
+    };
+    let quoted = |text: &str| -> Option<(String, String)> {
+        let inside = text.strip_prefix('`')?;
+        let (name, rest) = inside.split_once('`')?;
+        Some((name.to_owned(), rest.to_owned()))
+    };
+    if let Some((field, _)) = why.strip_prefix("missing field ").and_then(quoted) {
+        return format!("{field}: it is missing");
+    }
+    if let Some((field, _)) = why.strip_prefix("duplicate field ").and_then(quoted) {
+        return format!("{field}: it is given twice");
+    }
+    if let Some((field, rest)) = why.strip_prefix("unknown field ").and_then(quoted) {
+        let fields = rest
+            .trim_start_matches(", expected one of ")
+            .trim_start_matches(", expected ")
+            .replace('`', "");
+        return if fields.starts_with(", there are no fields") || fields.is_empty() {
+            format!("{field}: there is no such field")
+        } else {
+            format!("{field}: there is no such field (the fields are {fields})")
+        };
+    }
+    format!("{}: {why}", path.unwrap_or("the request"))
 }
 
 /// The id in the path of a route, refused as other errors are when it is no number.
@@ -116,7 +170,7 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequestParts<S> for Asking<T> {
         Query::<T>::from_request_parts(parts, state)
             .await
             .map(|Query(query)| Self(query))
-            .map_err(|rejection| bad(rejection.body_text()))
+            .map_err(|rejection| bad(plain(&rejection.body_text())))
     }
 }
 
@@ -838,4 +892,53 @@ async fn resume_queue(
         .resume(lifting.by.as_deref())
         .map(Json)
         .map_err(unheld)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_serde_refuses_is_told_as_the_api_tells_why_by_the_field() {
+        for (whole, told) in [
+            (
+                "Failed to deserialize query string: missing field `note`",
+                "note: it is missing",
+            ),
+            (
+                "Failed to deserialize query string: unknown field `notes`, expected one of `sender`, `note`, `source`, `name`",
+                "notes: there is no such field (the fields are sender, note, source, name)",
+            ),
+            (
+                "Failed to deserialize the JSON body into the target type: count: invalid type: string \"two\", expected u32 at line 1 column 14",
+                "count: invalid type: string \"two\", expected u32",
+            ),
+            (
+                "Failed to deserialize the JSON body into the target type: missing field `prompt` at line 1 column 20",
+                "prompt: it is missing",
+            ),
+            (
+                "Failed to deserialize query string: from: unknown field `from`, expected `name`",
+                "from: there is no such field (the fields are name)",
+            ),
+            (
+                "Failed to deserialize query string: limit: invalid digit found in string",
+                "limit: invalid digit found in string",
+            ),
+            (
+                "Failed to deserialize query string: duplicate field `limit`",
+                "limit: it is given twice",
+            ),
+            (
+                "Failed to deserialize query string: invalid digit found in string",
+                "the request: invalid digit found in string",
+            ),
+            (
+                "Failed to parse the request body as JSON: EOF while parsing an object at line 1 column 1",
+                "the request: EOF while parsing an object",
+            ),
+        ] {
+            assert_eq!(plain(whole), told, "{whole}");
+        }
+    }
 }

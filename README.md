@@ -534,20 +534,23 @@ fetched below. **ブラウザで開く** opens the page in the browser of the sy
 
 **ComfyUI** shows where ComfyUI stands: 未導入 (not installed), 要更新 (installed by an earlier
 launcher with other versions), 導入中 (being installed), 停止中 (stopped), 起動しています (started, not
-answering yet), 稼働中 (it answers), 異常終了 (it ended on its own, with its exit code and, when it failed, the
-last error it wrote) or 削除中 (being removed). **導入** installs ComfyUI into the install folder
-in seven stages, showing the stage, how much of each download has come and how long the stage
-has taken.
+answering yet), 稼働中 (it answers), 異常終了 (it ended on its own, with its exit code and, when
+it failed, the last error it wrote) or 削除中 (being removed). **導入** installs ComfyUI into the
+install folder in eight stages, showing the stage, how much of each download has come and how
+long the stage has taken.
 
 1. [uv](https://github.com/astral-sh/uv) 0.12.10, a single executable that installs the rest
 2. ComfyUI v0.47.1, from the source archive of its release
 3. The custom node [ComfyUI-GGUF](https://github.com/molbal/ComfyUI-GGUF), which loads models kept
    as GGUF; it is pure Python
-4. Python 3.12.14, a standalone build fetched by uv
-5. A Python environment for ComfyUI
-6. PyTorch 2.14.1 for CUDA 13.0, from the PyTorch index (an NVIDIA driver for CUDA 13.0 is
+4. The custom node [Inpaint Crop and Stitch](https://github.com/lquesada/ComfyUI-Inpaint-CropAndStitch)
+   (commit `6005efc`, GPL-3.0), whose `InpaintCropImproved` and `InpaintStitchImproved` the
+   server's inpainting draws with; it is pure Python and needs no package beyond ComfyUI's
+5. Python 3.12.14, a standalone build fetched by uv
+6. A Python environment for ComfyUI
+7. PyTorch 2.14.1 for CUDA 13.0, from the PyTorch index (an NVIDIA driver for CUDA 13.0 is
    needed to run it)
-7. The packages ComfyUI and its custom node need
+8. The packages ComfyUI and its custom nodes need
 
 PyTorch and the packages are installed from locks that pin every package to its version and to
 the SHA-256 of its files ([`crates/launcher/locks/`](crates/launcher/locks)), so an install made
@@ -555,8 +558,10 @@ months later gets the same files. It takes about 7 GB besides the models, and so
 fast line. A download of an archive that is cut off is asked again by itself, as a model's is
 (see below), and the wait is told among the lines of the install. **停止** stops an
 install; it goes on from the stage it stopped at when **続きから導入** is pressed, also after a
-failure or after the launcher was closed. A newer launcher that installs other versions shows
-要更新, and **更新** replaces what changed alone, with what builds on it. **起動** starts ComfyUI on
+failure or after the launcher was closed. A newer launcher that installs other versions, or more
+(such as a custom node pinned anew), shows 要更新, and **更新** does what changed or is new alone,
+with what builds on it: a custom node that needs no package leaves the environment as it is. The
+custom nodes are fetched from their publishers as ComfyUI is, not carried in the launcher. **起動** starts ComfyUI on
 this machine alone, at
 `http://127.0.0.1:8188`, and **停止** stops it with every process it started. The window shows
 the last lines the install or ComfyUI wrote out, and **ログを開く** opens the whole log, also the
@@ -586,7 +591,8 @@ its end. Every log the launcher writes (`launcher.log`, and `install.log`,
 `comfyui.log`, `server.log` and `models.log` in `logs/`) is begun anew once it has grown past
 1 MiB, the one before kept as `<name>.old.log`.
 
-**モデル** lists the models of the catalogs by family. Each shows 未導入 (not there), 取得中 (being
+**モデル** lists the models of the catalogs by family, those that draw first and those that edit
+pictures after them, their headings marked （加工）. Each shows 未導入 (not there), 取得中 (being
 fetched, with the file, how much of it has come and how fast), 取得待ち (waiting for the one
 before it) or 導入済み (installed), with the size of all its files and the free space fetching it
 takes, which leaves out the files it shares with models already there. The free space left in the
@@ -645,7 +651,8 @@ Under the lamps, the top says the launcher's version and whether a newer release
 is published, looked up as the window opens and with **更新を確認**. The latest release is told by
 where the repository's `/releases/latest` page sends to, not by GitHub's API, whose 60 requests
 an hour without a token are counted for every machine behind one address. A lookup that fails
-(no connection, a refusal) is told quietly under it and stands in the way of nothing.
+(no connection, a refusal) is told quietly beside the version, with why, and stands in the way
+of nothing.
 
 **更新** takes the newer release, the launcher and the server together, so that they are always
 of one version (the catalog and the pins of ComfyUI built into them come with it):
@@ -743,6 +750,7 @@ logs/                      # install.log, comfyui.log, server.log and models.log
 update/                    # an update being fetched, and the record of its steps
 comfyui/                   # the program: ComfyUI, replaced whole when it changes
   custom_nodes/ComfyUI-GGUF/
+  custom_nodes/ComfyUI-Inpaint-CropAndStitch/
 python/                    #   the Python uv fetched
 venv/                      #   the environment ComfyUI runs in
 tools/                     #   uv
@@ -826,7 +834,9 @@ The versions the launcher installs are pinned in
 [`crates/launcher/src/comfyui/pins.rs`](crates/launcher/src/comfyui/pins.rs). When ComfyUI, a
 custom node or PyTorch is pinned anew, make the locks again with
 `cargo run -p image-desk-launcher --example lock`, which needs [uv](https://github.com/astral-sh/uv)
-on the PATH. The tests check that each lock names the pins it was made from.
+on the PATH. The tests check that each lock names the pins it was made from. A custom node that
+needs no package (no `requirements.txt`) is pinned with `requirements: false` and takes no part
+in the lock.
 
 For development, run the server with `cargo run` and the page with hot reloading with
 `npm --prefix client run dev`, then open <http://127.0.0.1:5173>. Vite passes `/api` on to the

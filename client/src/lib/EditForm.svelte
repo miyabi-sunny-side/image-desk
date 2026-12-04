@@ -220,7 +220,12 @@
               onkeydown={(event) => onpicturekey(event, index)}
             >
               <span class="number" aria-hidden="true">{n}</span>
-              <img src={finalSmall(input)} alt="" loading="lazy" />
+              <img
+                class="checker"
+                src={finalSmall(input)}
+                alt=""
+                loading="lazy"
+              />
             </span>
             <span class="actions">
               <button
@@ -491,7 +496,6 @@
       height: 72px
       object-fit: cover
       border-radius: var(--radius-sm)
-      background: var(--c-wash-base)
 
   .number
     position: absolute

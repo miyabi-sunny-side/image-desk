@@ -84,7 +84,12 @@
               {#if first === undefined}
                 <span class="none" aria-hidden="true"></span>
               {:else}
-                <img src={finalSmall(first.id)} alt="" loading="lazy" />
+                <img
+                  class="checker"
+                  src={finalSmall(first.id)}
+                  alt=""
+                  loading="lazy"
+                />
               {/if}
               <span class="text">
                 <span class="name">{character.name}</span>
@@ -155,6 +160,8 @@
     height: 48px
     object-fit: cover
     border-radius: var(--radius-sm)
+
+  .none
     background: var(--c-wash-base)
 
   .text

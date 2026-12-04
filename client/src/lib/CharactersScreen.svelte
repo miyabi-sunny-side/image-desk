@@ -112,7 +112,7 @@
             <span class="picture none">絵なし</span>
           {:else}
             <img
-              class="picture"
+              class="picture checker"
               src={finalSmall(first.id)}
               alt=""
               loading="lazy"
@@ -246,10 +246,10 @@
     margin-right: var(--sp-2)
     object-fit: cover
     border-radius: var(--radius-sm)
-    background: var(--c-wash-base)
 
   .none
     display: flex
+    background: var(--c-wash-base)
     align-items: center
     justify-content: center
     color: var(--c-muted)

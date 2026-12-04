@@ -14,6 +14,7 @@ import {
   type Final,
   type FinalKind,
   type Gacha,
+  type Hold,
 } from "./api";
 
 /** How many gachas and finished pictures a page of them holds. */
@@ -55,6 +56,8 @@ export class Feed {
   moreFinals = $state(false);
   /** Why ComfyUI cannot be reached, while it cannot. */
   comfyuiError = $state<string | null>(null);
+  /** Who holds the queue, why and until when: nothing new is drawn while anyone does. */
+  holds = $state<Hold[]>([]);
   /** Whether the desk did not answer the last time it was asked for changes. */
   offline = $state(false);
   /** Counts the times the lists were read, for what reads more of the desk on a change. */
@@ -84,6 +87,7 @@ export class Feed {
       const status = await fetchQueue(null, controller.signal);
       await this.#read(controller.signal);
       this.comfyuiError = status.comfyui_error;
+      this.holds = status.holds ?? [];
       this.state = "ready";
       void this.#follow(status.revision, controller.signal);
     } catch {
@@ -136,6 +140,7 @@ export class Feed {
         const status = await fetchQueue(revision, signal);
         this.offline = false;
         this.comfyuiError = status.comfyui_error;
+        this.holds = status.holds ?? [];
         if (status.revision !== revision) {
           revision = status.revision;
           await this.refresh();

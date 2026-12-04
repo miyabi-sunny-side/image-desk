@@ -7,17 +7,22 @@
     fetchFinal,
     finalPicture,
     type Final,
+    type ToolWork,
   } from "./api";
   import { bundling } from "./bundling.svelte";
   import { heldBy, holders } from "./characters";
   import { edit } from "./edit.svelte";
   import { sending } from "./sending.svelte";
+  import ActionMenu, { type Choice } from "./ActionMenu.svelte";
+  import { models } from "./models.svelte";
+  import { toolFor, unusable, WORKS } from "./tools";
+  import { working } from "./working.svelte";
   import { feed } from "./feed.svelte";
   import Icon from "./Icon.svelte";
   import { action, editable } from "./keys";
   import Modal from "./Modal.svelte";
   import Recipe from "./RecipeList.svelte";
-  import { kindOf, KIND_NAMES, sizeOf } from "./shelf";
+  import { nameOf, sizeOf } from "./shelf";
   import { finalLayout } from "./viewer";
   import { stateName } from "./words";
 
@@ -115,11 +120,13 @@
     original = false;
     confirming = false;
     failed = null;
-    handOpen = false;
     // what was told of another picture goes with it
     untrack(() => {
       if (bundling.told?.from === "viewer") {
         bundling.told = null;
+      }
+      if (working.told?.from === "viewer") {
+        working.told = null;
       }
     });
   });
@@ -145,125 +152,64 @@
     }
   }
 
-  /** Where the picture is handed on to: the edit, drawing a part again, a character, and
-   * video-desk while it is set. */
-  const handings = $derived(
-    final === null || final.state !== "done"
-      ? []
-      : [
-          ...(onrelay === undefined
-            ? []
-            : [
-                {
-                  label: "加工へ渡す",
-                  mark: "data-relay",
-                  run: () => onrelay?.(final.id),
-                },
-              ]),
-          ...(oninpaint === undefined
-            ? []
-            : [
-                {
-                  label: "一部を描き直す",
-                  mark: "data-inpaint",
-                  run: () => oninpaint?.(final),
-                },
-              ]),
-          ...(onbundle === undefined
-            ? []
-            : [
-                {
-                  label: "キャラクターへ足す",
-                  mark: "data-bundle",
-                  run: () => onbundle?.(final.id),
-                },
-              ]),
-          ...(sending.on
-            ? [
-                {
-                  label: "video-desk へ送る",
-                  mark: "data-send",
-                  run: () => sending.open({ pictures: [final.id] }),
-                },
-              ]
-            : []),
-        ],
-  );
-  let handOpen = $state(false);
-  let handButton = $state<HTMLButtonElement | undefined>();
-
-  /** Opens the choices, the keys on the one at `at` (-1 the last). */
-  async function openHand(at: number) {
-    handOpen = true;
-    await tick();
-    const choices = [
-      ...(holder?.querySelectorAll<HTMLElement>("#hand-choices button") ?? []),
+  /** What is done with the picture elsewhere: handed on to an edit, drawn again in part,
+   * twice as large or cut out by a tool, added to a character, or handed on to video-desk
+   * while it is set. A tool that cannot be run stays, with why. */
+  const choices = $derived.by((): Choice[] => {
+    if (final === null || final.state !== "done") {
+      return [];
+    }
+    const shown = final;
+    const work = (does: ToolWork): Choice => ({
+      label: WORKS[does].ask,
+      mark: `data-${does}`,
+      run: () => void working.ask(does, [shown.id], "viewer"),
+      why: working.sending
+        ? "頼んでいます…"
+        : unusable(toolFor(models.tools, does)),
+    });
+    return [
+      ...(onrelay === undefined
+        ? []
+        : [
+            {
+              label: "加工へ渡す",
+              mark: "data-relay",
+              run: () => onrelay?.(shown.id),
+            },
+          ]),
+      ...(oninpaint === undefined
+        ? []
+        : [
+            {
+              label: "一部を描き直す",
+              mark: "data-inpaint",
+              run: () => oninpaint?.(shown),
+            },
+          ]),
+      ...(models.tools.length === 0 ? [] : [work("upscale"), work("cutout")]),
+      ...(onbundle === undefined
+        ? []
+        : [
+            {
+              label: "キャラクターへ足す",
+              mark: "data-bundle",
+              run: () => onbundle?.(shown.id),
+              apart: true,
+            },
+          ]),
+      ...(sending.on
+        ? [
+            {
+              label: "video-desk へ送る",
+              mark: "data-send",
+              run: () => sending.open({ pictures: [shown.id] }),
+              apart: onbundle === undefined,
+            },
+          ]
+        : []),
     ];
-    choices.at(at)?.focus();
-  }
-
-  /** Closes the choices; the keys go back to their button. */
-  function closeHand() {
-    handOpen = false;
-    handButton?.focus();
-  }
-
-  /** A choice is done from the button of the choices, so that a dialog it opens gives the
-   * keys back there. */
-  function choose(run: () => void) {
-    closeHand();
-    run();
-  }
-
-  /** The keys left the choices and their button: they close, and the keys stay where they
-   * went. */
-  function onhandout(event: FocusEvent) {
-    const to = event.relatedTarget;
-    if (
-      handOpen &&
-      !(to instanceof Node && (event.currentTarget as HTMLElement).contains(to))
-    ) {
-      handOpen = false;
-    }
-  }
-
-  function onhandkey(event: KeyboardEvent) {
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      void openHand(event.key === "ArrowDown" ? 0 : -1);
-    } else if (event.key === "Escape" && handOpen) {
-      event.preventDefault();
-      closeHand();
-    }
-  }
-
-  /** ↑ ↓ (and j k) move among the choices, Home and End to their ends, Esc closes them. */
-  function onchoicekey(event: KeyboardEvent) {
-    const choices = [
-      ...(holder?.querySelectorAll<HTMLElement>("#hand-choices button") ?? []),
-    ];
-    const at = choices.indexOf(document.activeElement as HTMLElement);
-    const to =
-      event.key === "ArrowDown" || event.key === "j"
-        ? Math.min(at + 1, choices.length - 1)
-        : event.key === "ArrowUp" || event.key === "k"
-          ? Math.max(at - 1, 0)
-          : event.key === "Home"
-            ? 0
-            : event.key === "End"
-              ? choices.length - 1
-              : null;
-    if (to !== null) {
-      event.preventDefault();
-      choices[to]?.focus();
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      closeHand();
-    } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-      // the pictures before and after stay where they are while choosing
-      event.preventDefault();
-    }
-  }
+  });
 
   const PREVIOUS = 'button[aria-label="前の絵"]';
   const NEXT = 'button[aria-label="次の絵"]';
@@ -366,8 +312,8 @@
 {#if final !== null && layout !== null}
   <Modal
     title={index >= 0
-      ? `${KIND_NAMES[kindOf(final)]} ${index + 1}/${feed.finals.length}`
-      : KIND_NAMES[kindOf(final)]}
+      ? `${nameOf(final)} ${index + 1}/${feed.finals.length}`
+      : nameOf(final)}
     size={layout.beside ? "fit" : "full"}
     {onclose}
   >
@@ -419,44 +365,8 @@
               >
                 <Icon name="download" />保存
               </a>
-              {#if handings.length > 0}
-                <!-- what is done with the picture elsewhere: one button, its choices below it -->
-                <div class="hand" onfocusout={onhandout}>
-                  <button
-                    class="btn"
-                    type="button"
-                    aria-haspopup="true"
-                    aria-expanded={handOpen}
-                    aria-controls="hand-choices"
-                    data-hand
-                    bind:this={handButton}
-                    onclick={() => (handOpen ? closeHand() : void openHand(0))}
-                    onkeydown={onhandkey}
-                  >
-                    渡す<Icon name="chevron-down" />
-                  </button>
-                  {#if handOpen}
-                    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-                    <ul
-                      class="choices"
-                      id="hand-choices"
-                      aria-label="渡す先"
-                      onkeydown={onchoicekey}
-                    >
-                      {#each handings as handing (handing.mark)}
-                        <li>
-                          <button
-                            type="button"
-                            {...{ [handing.mark]: true }}
-                            onclick={() => choose(handing.run)}
-                          >
-                            {handing.label}
-                          </button>
-                        </li>
-                      {/each}
-                    </ul>
-                  {/if}
-                </div>
+              {#if choices.length > 0}
+                <ActionMenu label="使う" id="use-choices" {choices} />
               {/if}
               {#if source !== null}
                 <button
@@ -521,6 +431,15 @@
             {bundling.told.text}
           </p>
         {/if}
+        {#if working.told?.from === "viewer"}
+          <p
+            class="state-line told"
+            class:error={working.told.failed}
+            role={working.told.failed ? "alert" : "status"}
+          >
+            {working.told.text}
+          </p>
+        {/if}
       </div>
       {#if final.state === "done"}
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -533,10 +452,11 @@
           role={whole ? "region" : undefined}
         >
           <img
+            class="checker"
             src={finalPicture(original && source !== null ? source : final.id)}
             alt={original && source !== null
               ? "描き直す前の絵"
-              : `${KIND_NAMES[kindOf(final)]} seed ${final.seed}`}
+              : `${nameOf(final)} seed ${final.seed}`}
             width={sizeOf(final).width}
             height={sizeOf(final).height}
           />
@@ -546,12 +466,17 @@
           {#if final.state === "running"}
             <span class="spinner" aria-hidden="true"></span>
           {/if}
-          {KIND_NAMES[kindOf(final)]}
+          {nameOf(final)}
           {stateName(final.state)}{#if final.error !== null}: {final.error}{/if}
         </p>
       {/if}
       <div class="recipe">
-        <Recipe recipe={final.recipe} seed={final.seed} {final} />
+        <Recipe
+          recipe={final.recipe}
+          seed={final.seed}
+          {final}
+          onopen={(source) => onmove(source)}
+        />
       </div>
     </div>
   </Modal>
@@ -624,52 +549,6 @@
 
   .group:not(:first-child)
     display: contents
-
-  .hand
-    position: relative
-
-    .btn
-      display: inline-flex
-      align-items: center
-      gap: var(--sp-1)
-
-    :global(.icon)
-      width: 16px
-      height: 16px
-
-  // the choices hang from their button, over the picture, as the menu does from its own
-  .choices
-    position: absolute
-    top: calc(100% + 4px)
-    left: 0
-    z-index: 2
-    min-width: 180px
-    margin: 0
-    padding: var(--sp-1) 0
-    list-style: none
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-lg)
-    background: var(--c-surface-raised)
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25)
-
-    button
-      display: block
-      width: 100%
-      padding: var(--sp-2) var(--sp-3)
-      border: none
-      background: transparent
-      color: var(--c-on-surface)
-      font: inherit
-      text-align: left
-      white-space: nowrap
-      cursor: pointer
-
-      &:hover
-        background: var(--c-hover-1)
-
-      // the ring of the keys within the list, not cut by its edge
-      &:focus-visible
-        outline-offset: -2px
 
   .confirm p
     flex-basis: 100%

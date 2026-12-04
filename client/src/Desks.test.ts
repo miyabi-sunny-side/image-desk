@@ -104,7 +104,7 @@ describe("the desks and their words", () => {
     await opened(desk);
     await fireEvent.click(cell(a.id));
     const viewer = await screen.findByRole("dialog", { name: /^本番/ });
-    const hand = within(viewer).getByRole("button", { name: "渡す" });
+    const hand = within(viewer).getByRole("button", { name: "使う" });
     expect(hand.getAttribute("aria-expanded")).toBe("false");
     expect(
       within(viewer).queryByRole("button", { name: "加工へ渡す" }),
@@ -113,12 +113,14 @@ describe("the desks and their words", () => {
     await fireEvent.keyDown(hand, { key: "ArrowDown" });
     expect(hand.getAttribute("aria-expanded")).toBe("true");
     const choices = () =>
-      [...viewer.querySelectorAll("#hand-choices button")].map((one) =>
+      [...viewer.querySelectorAll("#use-choices button")].map((one) =>
         one.textContent?.trim(),
       );
     expect(choices(), "video-desk only where it is set").toEqual([
       "加工へ渡す",
       "一部を描き直す",
+      "2倍化",
+      "背景を切り抜く",
       "キャラクターへ足す",
     ]);
     const on = () => document.activeElement?.textContent?.trim();
@@ -126,6 +128,8 @@ describe("the desks and their words", () => {
     await fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
     expect(on()).toBe("一部を描き直す");
     await fireEvent.keyDown(document.activeElement!, { key: "j" });
+    expect(on()).toBe("2倍化");
+    await fireEvent.keyDown(document.activeElement!, { key: "End" });
     expect(on()).toBe("キャラクターへ足す");
     await fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
     expect(on(), "no going round").toBe("キャラクターへ足す");

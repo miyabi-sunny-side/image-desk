@@ -146,7 +146,12 @@
         {#each sent as one, index (index)}
           {@const told = outcome(one)}
           <li data-sent={one.picture} class:failed={told.failed}>
-            <img src={finalSmall(one.picture)} alt="" loading="lazy" />
+            <img
+              class="checker"
+              src={finalSmall(one.picture)}
+              alt=""
+              loading="lazy"
+            />
             <span class="text">{index + 1}枚目: {told.text}</span>
           </li>
         {/each}
@@ -228,7 +233,6 @@
       height: 40px
       object-fit: cover
       border-radius: var(--radius-sm)
-      background: var(--c-wash-base)
 
   .text
     min-width: 0

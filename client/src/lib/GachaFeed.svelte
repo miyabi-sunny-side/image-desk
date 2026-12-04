@@ -5,6 +5,7 @@
   import ConfirmModal from "./ConfirmModal.svelte";
   import { feed } from "./feed.svelte";
   import GachaBlock from "./GachaBlock.svelte";
+  import HoldNotice from "./HoldNotice.svelte";
 
   let {
     now,
@@ -83,6 +84,7 @@
       </details>
     </div>
   {/if}
+  <HoldNotice />
   {#if feed.failure !== null}
     <p class="notice error" role="alert">できませんでした: {feed.failure}</p>
   {/if}

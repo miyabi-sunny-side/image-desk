@@ -1,5 +1,4 @@
-// What the jsdom tests do to the viewer of a finished picture: hand it on by one of the
-// choices of its button.
+// What the jsdom tests do with a finished picture: use it by one of the choices of 使う.
 import { fireEvent, within } from "@testing-library/svelte";
 
 /** Opens the choices of the viewer `viewer` and presses the one named `label`, the keys on
@@ -8,7 +7,7 @@ export async function handOn(
   viewer: HTMLElement,
   label: string,
 ): Promise<void> {
-  const button = within(viewer).getByRole("button", { name: "渡す" });
+  const button = within(viewer).getByRole("button", { name: "使う" });
   button.focus();
   await fireEvent.click(button);
   const choice = within(viewer).getByRole("button", { name: label });

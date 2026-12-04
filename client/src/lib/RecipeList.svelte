@@ -1,25 +1,78 @@
 <script lang="ts">
-  // How a picture was made: a gacha's recipe, an edit's with the pictures it was made from, or
-  // the name and size of a picture brought.
+  // How a picture was made: a gacha's recipe, an edit's with the pictures it was made from, the
+  // work of a tool on its picture, or the name and size of a picture brought. The pictures it was
+  // made from open on asking.
   import { finalSmall, type Final, type Recipe } from "./api";
   import { models } from "./models.svelte";
   import { sizeOf } from "./shelf";
+  import { WORKS } from "./tools";
 
   let {
     recipe,
     seed,
     final,
-  }: { recipe: Recipe | null; seed: number; final?: Final } = $props();
+    onopen,
+  }: {
+    recipe: Recipe | null;
+    seed: number;
+    final?: Final;
+    /** Opens a picture it was made from. */
+    onopen?: (id: number) => void;
+  } = $props();
 
   const model = $derived(
     recipe === null
       ? ""
-      : (models.list.find((one) => one.id === recipe.model)?.name ??
+      : recipe.tool !== undefined
+        ? (models.tools.find((one) => one.id === recipe.model)?.name ??
+          recipe.model)
+        : (models.list.find((one) => one.id === recipe.model)?.name ??
           recipe.model),
   );
 </script>
 
-{#if recipe === null}
+{#snippet source(input: number, label: string, number: number | null)}
+  {#if onopen === undefined}
+    <img src={finalSmall(input)} alt={label} loading="lazy" class="checker" />
+  {:else}
+    <button
+      type="button"
+      class="source"
+      aria-label="{label}を開く"
+      title="{label}を開く"
+      onclick={() => onopen?.(input)}
+    >
+      <img src={finalSmall(input)} alt="" loading="lazy" class="checker" />
+    </button>
+  {/if}
+  {#if number !== null}<span class="number">{number}</span>{/if}
+{/snippet}
+
+{#if recipe !== null && recipe.tool !== undefined}
+  <!-- the work of a tool: what it did, by which tool, to which picture; no prompt, no steps -->
+  <dl class="recipe">
+    <dt>作業</dt>
+    <dd>{WORKS[recipe.tool].made}</dd>
+    <dt>道具</dt>
+    <dd>{model}</dd>
+    {#if recipe.inputs !== undefined && recipe.inputs.length > 0}
+      <dt>元の絵</dt>
+      <dd>
+        <ol class="inputs" aria-label="元の絵">
+          <li>{@render source(recipe.inputs[0], "元の絵", null)}</li>
+        </ol>
+      </dd>
+    {/if}
+    <dt>サイズ</dt>
+    <dd>
+      {final === undefined
+        ? recipe.settings.width
+        : sizeOf(final).width}×{final === undefined
+        ? recipe.settings.height
+        : sizeOf(final).height}
+    </dd>
+  </dl>
+{:else if recipe === null}
   <dl class="recipe">
     <dt>取り込み</dt>
     <dd>{final?.name ?? "名前なし"}</dd>
@@ -37,12 +90,7 @@
         <ol class="inputs" aria-label="元にした絵">
           {#each recipe.inputs as input, index (index)}
             <li>
-              <span class="number">{index + 1}</span>
-              <img
-                src={finalSmall(input)}
-                alt="入力 {index + 1}"
-                loading="lazy"
-              />
+              {@render source(input, `入力 ${index + 1}`, index + 1)}
             </li>
           {/each}
         </ol>
@@ -121,7 +169,18 @@
       height: 64px
       object-fit: cover
       border-radius: var(--radius-sm)
-      background: var(--c-wash-base)
+
+  // a picture it was made from, pressed to open it
+  .source
+    display: block
+    padding: 0
+    border: none
+    border-radius: var(--radius-sm)
+    background: none
+    cursor: pointer
+
+    &:hover img
+      outline: 1px solid var(--c-muted)
 
   .number
     position: absolute

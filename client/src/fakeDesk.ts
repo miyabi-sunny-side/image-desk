@@ -6,6 +6,9 @@ import type {
   Asked,
   Candidate,
   Character,
+  Hold,
+  Tool,
+  ToolWork,
   Final,
   Gacha,
   HistoryEntry,
@@ -211,6 +214,29 @@ export class FakeDesk {
   inpaint = true;
   /** The characters, the last changed first. */
   characters: Character[] = [];
+  /** The tools that do one thing with a picture of the shelf. */
+  tools: Tool[] = [
+    {
+      id: "sample-sr",
+      kind: "kandinsky-imagesr",
+      does: "upscale",
+      name: "Sample SR",
+      available: true,
+      missing: [],
+      nodes: true,
+    },
+    {
+      id: "sample-cut",
+      kind: "ben3",
+      does: "cutout",
+      name: "Sample Cut",
+      available: true,
+      missing: [],
+      nodes: true,
+    },
+  ];
+  /** Who holds the queue. */
+  holds: Hold[] = [];
   /** Whether pictures are handed on to a video-desk, and why it cannot be asked when it cannot. */
   videoDesk = false;
   videoDeskDown: string | null = null;
@@ -412,6 +438,119 @@ export class FakeDesk {
       case "DELETE /api/characters/:id":
         this.characters = this.characters.filter((one) => one.id !== id);
         return new Response(null, { status: 204 });
+      default:
+        return null;
+    }
+  }
+
+  /** The routes of the tools and of the holds of the queue. */
+  #tooling(route: string, body: unknown, url: URL): Response | null {
+    const standing = () =>
+      json({
+        held: this.holds.length > 0,
+        holds: structuredClone(this.holds),
+        making: 0,
+        queued: 0,
+        idle: true,
+      });
+    switch (route) {
+      case "POST /api/upscales":
+      case "POST /api/cutouts": {
+        const work: ToolWork = route.endsWith("upscales")
+          ? "upscale"
+          : "cutout";
+        const asked = body as { picture: number; tool?: string };
+        const tool = this.tools.find(
+          (one) => one.does === work && (asked.tool ?? one.id) === one.id,
+        );
+        if (tool === undefined) {
+          return json(
+            {
+              error: `tool: there is no tool in the catalogs that does the ${work}`,
+            },
+            400,
+          );
+        }
+        if (!tool.available) {
+          return json(
+            { error: `tool: ComfyUI lacks ${tool.missing.join(", ")}` },
+            400,
+          );
+        }
+        const source = this.finals.find((one) => one.id === asked.picture);
+        if (source === undefined) {
+          return json(
+            { error: `picture: no picture ${asked.picture} is on the shelf` },
+            404,
+          );
+        }
+        const [width, height] = [source.width ?? 1024, source.height ?? 1024];
+        const scale = work === "upscale" ? 2 : 1;
+        if (width * scale > 8192 || height * scale > 8192) {
+          return json(
+            {
+              error: `picture: it is ${width}x${height}, which the ${work} makes ${width * scale}x${height * scale}, larger than a picture of the shelf: 8192 a side and 40000000 pixels at most`,
+            },
+            400,
+          );
+        }
+        const recipe = {
+          model: tool.id,
+          family: null,
+          positive: "",
+          negative: "",
+          settings: {
+            width: width * scale,
+            height: height * scale,
+            steps: 0,
+            cfg: 0,
+            sampler: "",
+            scheduler: "",
+          },
+          gacha: null,
+          inputs: [asked.picture],
+          tool: work,
+        };
+        const made = this.shelved("edit", {
+          state: "waiting",
+          width: width * scale,
+          height: height * scale,
+          recipe,
+        });
+        this.bump();
+        return json(
+          { id: (this.#id += 1), created: Date.now(), recipe, finals: [made] },
+          201,
+        );
+      }
+      case "PUT /api/hold": {
+        const asked = body as {
+          by: string;
+          reason: string;
+          minutes: number | null;
+        };
+        if (asked.reason.trim() === "") {
+          return json({ error: "reason: it is empty" }, 400);
+        }
+        const now = Math.floor(Date.now() / 1000);
+        const before = this.holds.find((one) => one.by === asked.by);
+        const hold = {
+          by: asked.by,
+          reason: asked.reason,
+          since_unix: before?.since_unix ?? now,
+          until_unix: asked.minutes === null ? null : now + asked.minutes * 60,
+        };
+        this.holds = [...this.holds.filter((one) => one.by !== asked.by), hold];
+        this.bump();
+        return standing();
+      }
+      case "DELETE /api/hold": {
+        const by = url.searchParams.get("by");
+        this.holds =
+          by === null ? [] : this.holds.filter((one) => one.by !== by);
+        this.bump();
+        return standing();
+      }
       default:
         return null;
     }
@@ -1060,6 +1199,10 @@ export class FakeDesk {
     if (handing !== null) {
       return handing;
     }
+    const tooling = this.#tooling(route, body, new URL(url, "http://desk"));
+    if (tooling !== null) {
+      return tooling;
+    }
     switch (route) {
       case "GET /api/info":
         return this.infoDown
@@ -1074,6 +1217,7 @@ export class FakeDesk {
         return json({
           comfyui_error: null,
           inpaint: this.inpaint,
+          tools: structuredClone(this.tools),
           models: MODELS.map((model) =>
             (model.pictures ?? 0) > 0 && !this.editsAvailable
               ? {
@@ -1298,6 +1442,8 @@ export class FakeDesk {
       running: null,
       waiting: 0,
       comfyui_error: this.comfyuiError,
+      held: this.holds.length > 0,
+      holds: structuredClone(this.holds),
     });
   }
 

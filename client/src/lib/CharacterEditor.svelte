@@ -267,6 +267,7 @@
               <!-- one stop for each picture: its keys move it and take it off -->
               <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
               <img
+                class="checker"
                 src={finalSmall(picture.id)}
                 alt="{n}枚目の絵"
                 loading="lazy"
@@ -472,7 +473,6 @@
       height: 56px
       object-fit: cover
       border-radius: var(--radius-sm)
-      background: var(--c-wash-base)
       cursor: default
 
     input

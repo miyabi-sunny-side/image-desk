@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Final, Recipe } from "./api";
-import { kindOf, sizeOf, toggled } from "./shelf";
+import { kindOf, nameOf, sizeOf, toggled } from "./shelf";
 
 const recipe = (gacha: Recipe["gacha"]): Recipe => ({
   model: "m",
@@ -58,5 +58,19 @@ describe("the pictures chosen on the shelf", () => {
     expect(toggled([], 4)).toEqual([4]);
     expect(toggled([4], 9)).toEqual([4, 9]);
     expect(toggled([4, 9, 2], 9)).toEqual([4, 2]);
+  });
+});
+
+describe("the name of a picture of the shelf", () => {
+  it("is what a tool did, for a picture a tool made, else its kind", () => {
+    const made = (tool: "upscale" | "cutout") =>
+      final({
+        kind: "edit",
+        recipe: { ...recipe(null), family: null, positive: "", tool },
+      });
+    expect(nameOf(made("upscale"))).toBe("2倍");
+    expect(nameOf(made("cutout"))).toBe("切り抜き");
+    expect(nameOf(final({ kind: "edit", recipe: recipe(null) }))).toBe("加工");
+    expect(nameOf(final({ kind: "import", recipe: null }))).toBe("取り込み");
   });
 });

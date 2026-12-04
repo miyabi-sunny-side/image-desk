@@ -8,7 +8,7 @@
   import { moved } from "./grid";
   import { action } from "./keys";
   import Modal from "./Modal.svelte";
-  import { kindOf, KIND_NAMES } from "./shelf";
+  import { kindOf, nameOf } from "./shelf";
 
   let {
     lead,
@@ -81,7 +81,7 @@
             <button
               type="button"
               aria-pressed={place >= 0}
-              aria-label="{KIND_NAMES[kindOf(final)]} {final.id}{place >= 0
+              aria-label="{nameOf(final)} {final.id}{place >= 0
                 ? `（${place + 1}枚目）`
                 : ''}"
               tabindex={index === Math.min(at, drawn.length - 1) ? 0 : -1}
@@ -95,10 +95,15 @@
                 }
               }}
             >
-              <img src={finalSmall(final.id)} alt="" loading="lazy" />
+              <img
+                class="checker"
+                src={finalSmall(final.id)}
+                alt=""
+                loading="lazy"
+              />
               {#if place >= 0}<span class="number">{place + 1}</span>{/if}
               {#if kindOf(final) !== "gacha"}<span class="kind"
-                  >{KIND_NAMES[kindOf(final)]}</span
+                  >{nameOf(final)}</span
                 >{/if}
             </button>
           </li>

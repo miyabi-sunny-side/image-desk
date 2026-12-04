@@ -1,4 +1,4 @@
-import { fetchModels, type Model } from "./api";
+import { fetchModels, type Model, type Tool } from "./api";
 
 export const MODEL_STORAGE_KEY = "image-desk:model";
 
@@ -86,12 +86,14 @@ const current = $state<{
   comfyuiError: string | null;
   chosen: string | null;
   inpaint: boolean;
+  tools: Tool[];
 }>({
   state: "loading",
   list: [],
   comfyuiError: null,
   chosen: null,
   inpaint: false,
+  tools: [],
 });
 
 /** The models the desk offers and the one chosen to draw with. */
@@ -113,6 +115,10 @@ export const models = {
   /** Whether ComfyUI has the nodes an inpaint is drawn with. */
   get inpaint(): boolean {
     return current.inpaint;
+  },
+  /** The tools that do one thing with a picture of the shelf. */
+  get tools(): Tool[] {
+    return current.tools;
   },
 };
 
@@ -140,6 +146,7 @@ export async function loadModels(quietly = false): Promise<void> {
     current.list = answer.models;
     current.comfyuiError = answer.comfyui_error;
     current.inpaint = answer.inpaint === true;
+    current.tools = answer.tools ?? [];
     current.chosen = pick(answer.models, current.chosen ?? kept());
     current.state = "ready";
   } catch {

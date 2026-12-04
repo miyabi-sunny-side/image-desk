@@ -3,6 +3,7 @@
   import CivitaiSection from "./CivitaiSection.svelte";
   import DictionarySection from "./DictionarySection.svelte";
   import { dictionary } from "./dictionary.svelte";
+  import HoldSection from "./HoldSection.svelte";
   import OverridesSection from "./OverridesSection.svelte";
 
   let title = $state<HTMLElement | undefined>();
@@ -19,6 +20,7 @@
   <DictionarySection />
   <OverridesSection />
   <CivitaiSection />
+  <HoldSection />
 </div>
 
 <style lang="sass">

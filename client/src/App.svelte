@@ -607,6 +607,7 @@
   onkeys={(back) => openKeys(back)}
   onhome={home}
   {activity}
+  standing={feed.holds.length > 0 ? "待機列を停止中" : null}
   screens={[
     {
       label: "ガチャ",

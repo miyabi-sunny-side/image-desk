@@ -275,7 +275,7 @@
     <!-- the picture as large as what is left of the dialog lets it be -->
     <div class="room">
       <div class="stage" style:--ratio={size.width / size.height}>
-        <img src={finalPicture(picture.id)} alt="描き直す絵" />
+        <img class="checker" src={finalPicture(picture.id)} alt="描き直す絵" />
         <!-- the keys begin on it: the brush's keys work from it at once -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <canvas

@@ -121,7 +121,7 @@ describe("handing pictures on to video-desk", () => {
     await fireEvent.click(shelfCell(a.id));
     const viewer = await screen.findByRole("dialog", { name: /^本番/ });
     await handOn(viewer, "video-desk へ送る");
-    const opener = within(viewer).getByRole("button", { name: "渡す" });
+    const opener = within(viewer).getByRole("button", { name: "使う" });
     const dialog = await screen.findByRole("dialog", {
       name: "video-desk へ送る",
     });
@@ -185,9 +185,9 @@ describe("handing pictures on to video-desk", () => {
     for (const one of [c, b, a]) {
       await fireEvent.click(shelfCell(one.id));
     }
-    const chosen = screen.getByRole("group", { name: "選んだ絵" });
-    await fireEvent.click(
-      within(chosen).getByRole("button", { name: "video-desk へ送る" }),
+    await handOn(
+      screen.getByRole("group", { name: "選んだ絵" }),
+      "video-desk へ送る",
     );
     const dialog = await screen.findByRole("dialog", {
       name: "video-desk へ送る",

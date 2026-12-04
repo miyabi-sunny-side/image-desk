@@ -461,7 +461,7 @@ describe("the characters", () => {
     expect(
       document.activeElement?.textContent?.trim(),
       "the keys go back to the viewer",
-    ).toBe("渡す");
+    ).toBe("使う");
 
     // or to a new one, from the chooser
     await handOn(viewer, "キャラクターへ足す");

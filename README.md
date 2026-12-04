@@ -72,9 +72,18 @@ the shape of the size drawn, and fill in as each is drawn. Open one to see its d
 size with the settings and seed it was drawn with, and ask for its finished picture (本番出力).
 A candidate whose finished picture was asked for shows where it stands. A finished picture
 opens fitted to the window or at its own size, and 保存 downloads the PNG.
-What hands a finished picture on elsewhere (to an edit, to be drawn again in part, to a
-character, to video-desk) is gathered under 渡す in its viewer, whose choices open below it and
-are gone through with the arrows; <kbd>Esc</kbd> closes them.
+What uses a finished picture (handing it on to an edit, drawing a part of it again, making it
+twice as large (2倍化) or cutting its background out (背景を切り抜く) by a
+[tool](#upscales-and-cutouts), adding it to a character, handing it on to video-desk) is gathered
+under 使う in its viewer, and in the bar of the pictures chosen on the shelf; its choices open
+below it and are gone through with the arrows, a tool that cannot be run shown with why, and
+<kbd>Esc</kbd> closes them. What a tool made waits on the shelf as an edit does, named by what was
+done; its viewer tells the work, the tool and the picture it was made from, which opens on a
+press. Where a picture is transparent, a check shows through.
+
+While the queue is [held](#holding-the-queue), the header says so wherever the page is, and the
+desks and the shelf tell who holds it, why and until when, each hold lifted there; the settings
+hold it from the page, with why and for how long.
 
 Each gacha can be cancelled, deleted (its finished pictures stay), or put back into the form to
 draw again. The page follows the server, so what it shows stays as it is after a reload.

@@ -758,7 +758,7 @@ return {
   pageWidth: document.documentElement.scrollWidth,
   // the rows the controls above the picture take
   rows: new Set([...document.querySelectorAll('[role=dialog] .actions :is(button, a)')]
-    .filter((one) => one.offsetParent !== null && !one.closest('#hand-choices'))
+    .filter((one) => one.offsetParent !== null && !one.closest('#use-choices'))
     .map((one) => Math.round(box(one).top))).size,
 };";
 
@@ -1333,12 +1333,12 @@ async fn mask_painted(page: Arc<Page>, server: Arc<Server>) {
 async fn draw_again(page: &Page) {
     page.until(
         "the viewer opens",
-        "return document.querySelector('[data-hand]') !== null;",
+        "return document.querySelector('[role=dialog] [data-menu]') !== null;",
         Value::Null,
     )
     .await;
     page.js(
-        "document.querySelector('[data-hand]').click();",
+        "document.querySelector('[role=dialog] [data-menu]').click();",
         Value::Null,
     )
     .await;

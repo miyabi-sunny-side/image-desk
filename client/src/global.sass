@@ -64,6 +64,11 @@
 *, *::before, *::after
   box-sizing: border-box
 
+// behind a picture: where it is transparent, a check of two quiet tones tells so (DESIGN.md,
+// 棚). An opaque picture covers it whole.
+.checker
+  background: repeating-conic-gradient(var(--c-wash-base) 0 25%, var(--c-border) 0 50%) 0 0 / 16px 16px
+
 // what the keys or the page bring into view is not left under the sticky header; a text field
 // is brought in by its caret, its padding above it
 html

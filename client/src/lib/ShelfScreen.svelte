@@ -4,7 +4,7 @@
   // Some of them are chosen, in order, to do one thing with them all.
   import { tick } from "svelte";
 
-  import { finalSmall, type FinalKind } from "./api";
+  import { finalSmall, type FinalKind, type ToolWork } from "./api";
   import { bundling } from "./bundling.svelte";
   import { feed } from "./feed.svelte";
   import Icon from "./Icon.svelte";
@@ -13,7 +13,12 @@
   import { loadModels } from "./models.svelte";
   import { selection } from "./selection.svelte";
   import { sending } from "./sending.svelte";
-  import { kindOf, KIND_NAMES } from "./shelf";
+  import ActionMenu, { type Choice } from "./ActionMenu.svelte";
+  import HoldNotice from "./HoldNotice.svelte";
+  import { models } from "./models.svelte";
+  import { toolFor, unusable, WORKS } from "./tools";
+  import { working } from "./working.svelte";
+  import { kindOf, KIND_NAMES, nameOf } from "./shelf";
   import { stateName } from "./words";
 
   let { onopen }: { onopen: (id: number) => void } = $props();
@@ -27,6 +32,49 @@
       onopen(id);
     } else if (drawn) {
       selection.toggle(id);
+    }
+  }
+
+  /** What else is done with the pictures chosen: a tool on each, or video-desk while it is
+   * set. Nothing is done with none chosen. */
+  const others = $derived.by((): Choice[] => {
+    const none = selection.ids.length === 0 ? "絵を選んでください" : null;
+    const work = (does: ToolWork): Choice => ({
+      label: WORKS[does].ask,
+      mark: `data-${does}`,
+      run: () => void toolOn(does),
+      why:
+        none ??
+        (working.sending
+          ? "頼んでいます…"
+          : unusable(toolFor(models.tools, does))),
+    });
+    return [
+      ...(models.tools.length === 0 ? [] : [work("upscale"), work("cutout")]),
+      ...(sending.on
+        ? [
+            {
+              label: "video-desk へ送る",
+              mark: "data-send",
+              run: () => sending.open({ pictures: [...selection.ids] }),
+              why: none,
+              apart: models.tools.length > 0,
+            },
+          ]
+        : []),
+    ];
+  });
+
+  /** Has the tool that does `does` work on each picture chosen; once all are asked for, the
+   * choosing is over. */
+  async function toolOn(does: ToolWork) {
+    await working.ask(does, [...selection.ids], "shelf");
+    if (working.told?.failed === false) {
+      selection.stop();
+      await tick();
+      document
+        .querySelector<HTMLElement>('.shelf-screen [data-cell][tabindex="0"]')
+        ?.focus();
     }
   }
 
@@ -109,9 +157,18 @@
       選ぶ
     </button>
   </div>
+  <HoldNotice />
   {#each imports.failures as why (why)}
     <p class="error" role="alert">取り込めませんでした: {why}</p>
   {/each}
+  {#if working.told?.from === "shelf"}
+    <p
+      class={working.told.failed ? "error" : "told"}
+      role={working.told.failed ? "alert" : "status"}
+    >
+      {working.told.text}
+    </p>
+  {/if}
   {#if bundling.told?.from === "shelf"}
     <p
       class={bundling.told.failed ? "error" : "told"}
@@ -140,14 +197,19 @@
             data-kind={kindOf(final)}
             tabindex={final.id === current ? 0 : -1}
             aria-pressed={selection.on ? at >= 0 : undefined}
-            aria-label="{KIND_NAMES[kindOf(final)]} {final.id} {stateName(
+            aria-label="{nameOf(final)} {final.id} {stateName(
               final.state,
             )}{at >= 0 ? `（${at + 1}番目に選択）` : ''}"
             onclick={() => press(final.id, final.state === "done")}
             onfocus={() => (feed.currentFinal = final.id)}
           >
             {#if final.state === "done"}
-              <img src={finalSmall(final.id)} alt="" loading="lazy" />
+              <img
+                class="checker"
+                src={finalSmall(final.id)}
+                alt=""
+                loading="lazy"
+              />
             {:else if final.state === "running"}
               <span class="spinner" aria-hidden="true"></span>
             {:else if final.state === "waiting"}
@@ -158,9 +220,7 @@
               >
             {/if}
             {#if kindOf(final) !== "gacha"}
-              <span class="mark" aria-hidden="true"
-                >{KIND_NAMES[kindOf(final)]}</span
-              >
+              <span class="mark" aria-hidden="true">{nameOf(final)}</span>
             {/if}
             {#if at >= 0}
               <span class="order" aria-hidden="true">{at + 1}</span>
@@ -205,16 +265,8 @@
       >
         キャラクターへ足す
       </button>
-      {#if sending.on}
-        <button
-          class="btn"
-          type="button"
-          data-send
-          disabled={selection.ids.length === 0}
-          onclick={() => sending.open({ pictures: [...selection.ids] })}
-        >
-          video-desk へ送る
-        </button>
+      {#if others.length > 0}
+        <ActionMenu label="使う" id="chosen-choices" choices={others} />
       {/if}
       <button
         class="icon-btn"
@@ -286,10 +338,12 @@
     width: 128px
     height: 128px
 
+    // the picture whole in its square, the check behind it alone (not around it)
     img
-      width: 100%
-      height: 100%
-      object-fit: contain
+      width: auto
+      height: auto
+      max-width: 100%
+      max-height: 100%
 
   .mark
     position: absolute

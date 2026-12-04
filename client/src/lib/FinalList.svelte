@@ -3,7 +3,7 @@
   import { feed } from "./feed.svelte";
   import { imports } from "./imports.svelte";
   import { go } from "./router.svelte";
-  import { kindOf, KIND_NAMES } from "./shelf";
+  import { kindOf, KIND_NAMES, nameOf } from "./shelf";
   import Icon from "./Icon.svelte";
   import ImportButton from "./ImportButton.svelte";
   import { sizeOf } from "./shelf";
@@ -102,7 +102,7 @@
             style:width="{wide(final)}px"
             tabindex={final.id === current ? 0 : -1}
             data-kind={kindOf(final)}
-            aria-label="{KIND_NAMES[kindOf(final)]} {kindOf(final) === 'import'
+            aria-label="{nameOf(final)} {kindOf(final) === 'import'
               ? (final.name ?? '')
               : `seed ${final.seed}`} {stateName(final.state)}"
             onclick={() => onopen(final.id)}
@@ -110,6 +110,7 @@
           >
             {#if final.state === "done"}
               <img
+                class="checker"
                 src={finalSmall(final.id)}
                 alt=""
                 width={wide(final)}
@@ -130,9 +131,7 @@
               <span class="note" aria-hidden="true">取り消し</span>
             {/if}
             {#if kindOf(final) !== "gacha"}
-              <span class="mark" aria-hidden="true"
-                >{KIND_NAMES[kindOf(final)]}</span
-              >
+              <span class="mark" aria-hidden="true">{nameOf(final)}</span>
             {/if}
           </button>
         </li>

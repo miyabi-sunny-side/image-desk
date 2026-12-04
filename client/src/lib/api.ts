@@ -45,6 +45,25 @@ export interface Models {
   models: Model[];
   /** Whether ComfyUI has the nodes an inpaint is drawn with. */
   inpaint?: boolean;
+  /** The tools that do one thing with a picture of the shelf. */
+  tools?: Tool[];
+}
+
+/** What a tool does with a picture of the shelf. */
+export type ToolWork = "upscale" | "cutout";
+
+/** A tool that does one thing with a picture of the shelf, without a prompt. */
+export interface Tool {
+  id: string;
+  kind: string;
+  does: ToolWork;
+  name: string;
+  /** Whether ComfyUI has its files and its nodes. */
+  available: boolean;
+  /** The files ComfyUI lacks of it. */
+  missing: string[];
+  /** Whether ComfyUI has its nodes. */
+  nodes: boolean;
 }
 
 /** Where a job stands: a candidate or a finished picture. */
@@ -52,8 +71,10 @@ export type JobState = "waiting" | "running" | "done" | "failed" | "cancelled";
 
 /** What the pictures of a gacha are drawn from, as it was asked for. */
 export interface Recipe {
+  /** The id of the model, or of the tool. */
   model: string;
-  family: string;
+  /** The family of the model: a tool has none. */
+  family: string | null;
   positive: string;
   negative: string;
   settings: Settings;
@@ -63,6 +84,9 @@ export interface Recipe {
   inputs?: number[];
   /** How strongly an inpaint draws again what its mask paints. */
   strength?: number;
+  /** What a tool did to its one input: the work of a tool has no prompt, and of the settings
+   * its size alone. */
+  tool?: ToolWork;
 }
 
 /** A finished picture, by its id, and where it stands. */
@@ -125,6 +149,18 @@ export interface QueueStatus {
   waiting: number;
   /** Why ComfyUI could not be reached, while it cannot. */
   comfyui_error: string | null;
+  /** Whether anyone holds the queue, and who, why and until when. */
+  held?: boolean;
+  holds?: Hold[];
+}
+
+/** Someone holding the queue: no job is begun while anyone does. */
+export interface Hold {
+  by: string;
+  reason: string;
+  since_unix: number;
+  /** When it runs out, null for one until it is lifted. */
+  until_unix: number | null;
 }
 
 /** A gacha as it is asked for (`POST /api/gachas`). */
@@ -867,4 +903,40 @@ export function sendToVideoDesk(asked: {
   character?: number;
 }): Promise<{ label: string; sent: Sent[] }> {
   return send("POST", "/api/video-desk/send", asked);
+}
+
+/** Has a tool do `work` with finished picture `picture`: one finished picture is made of it,
+ * as an edit is. */
+export function askTool(
+  work: ToolWork,
+  picture: number,
+  tool?: string,
+): Promise<Edit> {
+  return send("POST", work === "upscale" ? "/api/upscales" : "/api/cutouts", {
+    picture,
+    ...(tool === undefined ? {} : { tool }),
+  });
+}
+
+/** Where the hold of the queue stands. */
+export interface Standing {
+  held: boolean;
+  holds: Hold[];
+  making: number;
+  queued: number;
+  idle: boolean;
+}
+
+/** Holds the queue as `by`, for `minutes` (null until it is lifted). */
+export function holdQueue(
+  by: string,
+  reason: string,
+  minutes: number | null,
+): Promise<Standing> {
+  return send("PUT", "/api/hold", { by, reason, minutes });
+}
+
+/** Lifts the hold of `by`. */
+export function releaseQueue(by: string): Promise<Standing> {
+  return send("DELETE", `/api/hold?by=${encodeURIComponent(by)}`);
 }

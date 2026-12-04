@@ -5,11 +5,9 @@
   import Icon from "./Icon.svelte";
   import ModelPicker from "./ModelPicker.svelte";
   import { models } from "./models.svelte";
-  import { dictionary } from "./dictionary.svelte";
   import { fields, type FieldId } from "./fields.svelte";
   import { panels } from "./panels.svelte";
   import PromptField from "./PromptField.svelte";
-  import { go } from "./router.svelte";
   import SentPreview from "./SentPreview.svelte";
 
   // the size the chosen model recommends, once it is chosen
@@ -49,12 +47,17 @@
       <button
         class="icon-btn browse"
         type="button"
+        tabindex="-1"
         aria-label="分類から語を選ぶ"
         title="分類から語を選ぶ"
         aria-expanded={panels.tags}
         onclick={() => {
           fields.last = id;
-          panels.tags = !panels.tags;
+          if (panels.tags) {
+            panels.closeTags();
+          } else {
+            panels.openTags(fields.element(id));
+          }
         }}
       >
         <Icon name="book" />
@@ -62,6 +65,7 @@
       <button
         class="icon-btn browse"
         type="button"
+        tabindex="-1"
         aria-label="セットとして保存"
         title="セットとして保存"
         onclick={() => panels.save(id)}
@@ -87,17 +91,6 @@
     bind:value={form.draft.negative}
     aside={browse}
   />
-  {#if dictionary.state === "ready" && dictionary.status?.installed === null}
-    <p class="hint">
-      タグの補完は辞典を取得すると使えます。<a
-        href="/settings"
-        onclick={(event) => {
-          event.preventDefault();
-          go("settings");
-        }}>設定を開く</a
-      >
-    </p>
-  {/if}
   <SentPreview
     model={models.chosen}
     positive={form.draft.positive}
@@ -270,17 +263,19 @@
     color: var(--c-danger)
     font-size: var(--fs-sm)
 
-  // the ways to the words by their categories and to a set, beside the label of a prompt
+  // the ways to the words by their categories and to a set, beside the label of a prompt: out
+  // of the order of Tab (Ctrl+/ and Ctrl+S reach them), and clear of the field below
   .tools
     display: flex
-    margin: -9px -8px -9px 0
+    margin: -4px -5px -4px 0
 
   .browse
+    width: 26px
+    height: 26px
     color: var(--c-muted)
 
-  // told only while there is no dictionary, out of the way
-  .hint
-    margin: 0
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
+    :global(.icon)
+      width: 18px
+      height: 18px
+
 </style>

@@ -118,6 +118,7 @@
           <button
             class="icon-btn"
             type="button"
+            data-remove
             aria-label="「{set.label}」を消す"
             title="消す"
             onclick={() => (removing = set)}
@@ -143,8 +144,14 @@
     action="消す"
     onconfirm={() => void remove(set)}
     onclose={() => {
+      // read before the dialog goes, with what it holds
+      const id = set.id;
       removing = null;
-      void focusRow(set.id);
+      void tick().then(() =>
+        document
+          .querySelector<HTMLElement>(`[data-set="${id}"] [data-remove]`)
+          ?.focus(),
+      );
     }}
   />
 {/if}

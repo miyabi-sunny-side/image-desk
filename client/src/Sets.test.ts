@@ -192,6 +192,74 @@ describe("the prompt sets", () => {
     await waitFor(() => expect(listed()).toEqual(["Morning", "Dusk"]));
   });
 
+  it("puts the keys back on the button that would remove a set, however its asking is called off", async () => {
+    const desk = new FakeDesk();
+    desk.sets = [
+      { id: 1, label: "Seaside", reading: null, body: "sunset, ocean" },
+    ];
+    go("sets");
+    await opened(desk);
+    await waitFor(() => expect(listed()).toEqual(["Seaside"]));
+    const remove = () =>
+      screen.getByRole("button", { name: "「Seaside」を消す" });
+    for (const how of ["cancel", "escape", "scrim"] as const) {
+      await fireEvent.click(remove());
+      const confirm = await screen.findByRole("dialog", {
+        name: "セットを消す",
+      });
+      if (how === "cancel") {
+        await fireEvent.click(
+          within(confirm).getByRole("button", { name: "キャンセル" }),
+        );
+      } else if (how === "escape") {
+        await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      } else {
+        await fireEvent.click(document.querySelector(".scrim")!);
+      }
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(document.activeElement, how).toBe(remove()));
+    }
+    expect(desk.sets).toHaveLength(1);
+  });
+
+  it("are kept by Ctrl+Enter from the dialog, without the separators at the end, and not by the Enter of an IME", async () => {
+    const desk = new FakeDesk();
+    await opened(desk);
+    await screen.findByRole("combobox", { name: "モデル" });
+    await write("red kettle, red hair, ");
+    // from a cell, Ctrl+S keeps the prompt used last
+    field().blur();
+    expect(
+      await fireEvent.keyDown(document.body, { key: "s", ctrlKey: true }),
+      "the browser's save is stopped wherever the keys are",
+    ).toBe(false);
+    const dialog = await screen.findByRole("dialog", {
+      name: "セットとして保存",
+    });
+    expect((screen.getByLabelText("中身") as HTMLTextAreaElement).value).toBe(
+      "red kettle, red hair",
+    );
+    const label = screen.getByLabelText("ラベル");
+    await fireEvent.input(label, { target: { value: "Kettle" } });
+    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+      expect(
+        await fireEvent.keyDown(label, { key: "Enter", ...composing }),
+      ).toBe(false);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(desk.sets, "nothing kept by the IME's Enter").toEqual([]);
+    await fireEvent.input(screen.getByLabelText("中身"), {
+      target: { value: "red kettle, red hair,  " },
+    });
+    await fireEvent.keyDown(screen.getByLabelText("中身"), {
+      key: "Enter",
+      ctrlKey: true,
+    });
+    await waitFor(() => expect(desk.sets).toHaveLength(1));
+    expect(desk.sets[0].body).toBe("red kettle, red hair");
+    await waitFor(() => expect(dialog.isConnected).toBe(false));
+  });
+
   it("tells an empty list as a state of its own", async () => {
     const desk = new FakeDesk();
     go("sets");

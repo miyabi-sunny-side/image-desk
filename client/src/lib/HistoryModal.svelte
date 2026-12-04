@@ -37,6 +37,8 @@
   let typed = $state("");
   let entries = $state<HistoryEntry[]>([]);
   let reading = $state<"loading" | "ready" | "error">("loading");
+  /** Whether an answer is awaited. */
+  let pending = $state(false);
   /** Whether more of them may be there. */
   let more = $state(false);
   let at = $state(0);
@@ -59,6 +61,7 @@
     asking = mine;
     asked += 1;
     const turn = asked;
+    pending = true;
     try {
       const found = await fetchHistory(
         typed,
@@ -68,6 +71,7 @@
       if (turn !== asked) {
         return;
       }
+      pending = false;
       entries = next ? [...entries, ...found] : found;
       more = found.length === HISTORY_READ;
       if (!next) {
@@ -76,6 +80,7 @@
       reading = "ready";
     } catch {
       if (turn === asked && !mine.signal.aborted) {
+        pending = false;
         reading = "error";
       }
     }
@@ -162,7 +167,11 @@
     {#if failed !== null}
       <p class="error" role="alert">消せませんでした: {failed}</p>
     {/if}
-    {#if reading === "error"}
+    {#if pending}
+      <p class="state-line" role="status">
+        <span class="spinner" aria-hidden="true"></span>読み込み中…
+      </p>
+    {:else if reading === "error"}
       <p class="state-line">
         読み込めませんでした
         <button class="btn" type="button" onclick={() => void read(false)}
@@ -193,6 +202,9 @@
           </span>
           <span class="text">
             <span class="prompt">{entry.positive}</span>
+            {#if index === at && entry.negative !== ""}
+              <span class="negative">ネガティブ: {entry.negative}</span>
+            {/if}
             <span class="about">
               {modelName(entry.model)}・{entry.width}×{entry.height}・{when(
                 entry.last_used,
@@ -204,7 +216,7 @@
             <button
               class="icon-btn"
               type="button"
-              tabindex="-1"
+              tabindex={index === at ? 0 : -1}
               aria-label="モデルと条件ごと戻す"
               title="モデルと条件ごと戻す"
               onclick={(event) => {
@@ -217,7 +229,7 @@
             <button
               class="icon-btn"
               type="button"
-              tabindex="-1"
+              tabindex={index === at ? 0 : -1}
               aria-label="履歴から消す"
               title="履歴から消す"
               onclick={(event) => {
@@ -286,10 +298,14 @@
     &:hover
       background: var(--c-hover-1)
 
-    // the entry chosen: what Enter brings back
+    // the entry chosen: what Enter brings back, told whole
     &[aria-selected="true"]
       background: var(--c-hover-1)
       box-shadow: inset 2px 0 0 var(--c-accent)
+
+      .prompt
+        display: block
+        overflow: visible
 
       .about
         color: var(--c-on-surface)
@@ -326,6 +342,10 @@
   .about
     color: var(--c-muted)
     font-size: var(--fs-xs)
+
+  .negative
+    overflow-wrap: anywhere
+    font-size: var(--fs-sm)
 
   .actions
     display: flex

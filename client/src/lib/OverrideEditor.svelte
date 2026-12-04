@@ -75,6 +75,23 @@
     }
   }
 
+  /** Lets go of what the user said of the tag: the dictionary's values stand again. */
+  async function letGo() {
+    if (name === null || saving) {
+      return;
+    }
+    saving = true;
+    failed = null;
+    try {
+      await overrides.remove(name);
+      onclose(true);
+    } catch (error) {
+      failed = error instanceof Error ? error.message : String(error);
+    } finally {
+      saving = false;
+    }
+  }
+
   /** What the dictionary says of `field`, for the side of the field. */
   function said(field: "ja" | "reading" | "slot"): string {
     if (detail === null) {
@@ -156,6 +173,11 @@
         <p class="error" role="alert">保存できませんでした: {failed}</p>
       {/if}
       <div class="actions">
+        {#if detail?.override !== null && detail?.override !== undefined && name !== null}
+          <button class="btn letgo" type="button" onclick={() => void letGo()}>
+            上書きを外す
+          </button>
+        {/if}
         <button class="btn" type="button" onclick={() => onclose(false)}>
           キャンセル
         </button>
@@ -206,6 +228,10 @@
 
   .said
     overflow-wrap: anywhere
+
+  // letting go stands apart, at the start
+  .letgo
+    margin-right: auto
 
   .actions
     display: flex

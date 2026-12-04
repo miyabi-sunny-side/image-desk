@@ -7,6 +7,7 @@
   import { tick } from "svelte";
 
   import {
+    LISTED,
     findTags,
     listTags,
     type ListedTag,
@@ -46,6 +47,31 @@
 
   type Word = ListedTag | TagCompletion;
 
+  /** Where the panel was and how wide it looked, kept in the browser. */
+  const KEPT = "image-desk:tag-browser";
+  /** The slot the panel begins with the first time. */
+  const FIRST = "appearance:hair";
+
+  function remembered(): { place: string | null; everywhere: boolean } {
+    try {
+      const kept = JSON.parse(window.localStorage.getItem(KEPT) ?? "{}");
+      return {
+        place: typeof kept.place === "string" ? kept.place : null,
+        everywhere: kept.everywhere === true,
+      };
+    } catch {
+      return { place: null, everywhere: false };
+    }
+  }
+
+  function remember(kept: { place: string; everywhere: boolean }) {
+    try {
+      window.localStorage.setItem(KEPT, JSON.stringify(kept));
+    } catch {
+      // keeping it is best-effort
+    }
+  }
+
   /** How long typing rests before the words are read again, in milliseconds. */
   const REST = 120;
 
@@ -53,9 +79,11 @@
   let words = $state<Word[]>([]);
   let total = $state(0);
   let reading = $state<"loading" | "ready" | "error">("loading");
+  /** Whether more of the words are being read. */
+  let loadingMore = $state(false);
   let typed = $state("");
   /** Whether what is typed is looked for in the whole dictionary, not the place alone. */
-  let everywhere = $state(false);
+  let everywhere = $state(remembered().everywhere);
   /** The word the keys are on. */
   let cursor = $state(0);
   /** The tag whose override is open, null for a word of one's own to make. */
@@ -104,9 +132,22 @@
         place === null ||
         !places.some((one) => one.kind === place?.kind && one.id === place.id)
       ) {
-        place = places.find((one) => one.kind === "slot") ?? LORAS;
+        // where it was last, else the hair of the appearance to begin with
+        const was = remembered().place;
+        place =
+          places.find((one) => `${one.kind}:${one.id}` === was) ??
+          places.find((one) => one.id === FIRST) ??
+          places.find((one) => one.kind === "slot") ??
+          LORAS;
       }
     });
+  });
+
+  // where it is and how wide it looks, for the next time it opens
+  $effect(() => {
+    if (place !== null) {
+      remember({ place: `${place.kind}:${place.id}`, everywhere });
+    }
   });
 
   // the words of the place, narrowed by what is typed once typing rests
@@ -196,9 +237,9 @@
     }
   }
 
+  /** Closes the panel; the keys go back to what opened it, else to the field. */
   function close() {
-    panels.tags = false;
-    fields.element()?.focus();
+    panels.closeTags();
   }
 
   /** Puts `lora` into the prompt at its caret, with its trained words, or takes it out with
@@ -240,7 +281,9 @@
 
   async function loadMore() {
     const from = words.length;
+    loadingMore = true;
     await read(true);
+    loadingMore = false;
     cursor = Math.min(from, words.length - 1);
     await tick();
     wordButton(cursor)?.focus();
@@ -290,6 +333,18 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
+    // the scope of the filter, wherever the keys are in the panel (Option+S on macOS)
+    if (
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      event.code === "KeyS" &&
+      !event.isComposing
+    ) {
+      event.preventDefault();
+      everywhere = !everywhere;
+      return;
+    }
     if (event.isComposing || event.altKey || event.metaKey) {
       return;
     }
@@ -349,7 +404,8 @@
           return true;
         }
         if (key === "e" && target?.dataset.word !== undefined && !onLoras) {
-          editing = words[Number(target.dataset.word)]?.name ?? undefined;
+          cursor = Number(target.dataset.word);
+          editing = words[cursor]?.name ?? undefined;
           return true;
         }
       }
@@ -376,14 +432,18 @@
   ]);
 
   function edited() {
-    const back = editing === null ? null : cursor;
+    const name = editing;
     editing = undefined;
     void overrides.loadCategories();
     void read(false).then(async () => {
+      const at = words.findIndex((word) => word.name === name);
+      if (at >= 0) {
+        cursor = at;
+      }
       await tick();
-      (back === null
+      (name === null || at < 0
         ? panel?.querySelector<HTMLElement>("[data-make]")
-        : wordButton(back)
+        : wordButton(at)
       )?.focus();
     });
   }
@@ -584,7 +644,11 @@
           </li>
         {/each}
       </ul>
-      {#if !searching && words.length < total}
+      {#if loadingMore}
+        <p class="state-line" role="status">
+          <span class="spinner" aria-hidden="true"></span>読み込み中…
+        </p>
+      {:else if !searching && words.length < total}
         <button
           class="btn more"
           type="button"
@@ -593,6 +657,8 @@
         >
           続きを読み込む<span class="rest">あと{total - words.length}</span>
         </button>
+      {:else if !onLoras && !searching && total > LISTED && words.length >= total}
+        <p class="state-line end">ここまで（{total}語）</p>
       {/if}
     </div>
   </div>
@@ -607,7 +673,8 @@
   // narrow one
   .tag-browser
     position: fixed
-    z-index: 12
+    // under the header, so that its menu opens over the panel
+    z-index: 9
     display: flex
     flex-direction: column
     gap: var(--sp-2)
@@ -620,14 +687,14 @@
       top: var(--header-h)
       right: 0
       bottom: 0
-      width: min(640px, calc(100vw - 448px))
+      width: var(--panel-w)
       border-left: 1px solid var(--c-border)
 
     @media (max-width: 1023px)
       right: 0
       bottom: 0
       left: 0
-      height: min(60dvh, 560px)
+      height: var(--sheet-h)
       border-top: 1px solid var(--c-border)
       border-radius: 12px 12px 0 0
 
@@ -713,6 +780,11 @@
     min-height: 0
     overflow-y: auto
     padding: var(--sp-1) 0 var(--sp-3)
+
+  // the rings of the keys inside the buttons: the scrolling lists would cut them outside
+  .places button, .word
+    &:focus-visible
+      outline-offset: -2px
 
   .places
     border-right: 1px solid var(--c-border)

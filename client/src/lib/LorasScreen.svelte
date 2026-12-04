@@ -324,6 +324,7 @@
             <button
               class="icon-btn"
               type="button"
+              data-remove
               aria-label="「{lora.name}」を消す"
               title="消す"
               onclick={() => (removing = lora)}
@@ -342,8 +343,10 @@
   <LoraEditor
     {lora}
     onclose={() => {
+      // read before the dialog goes, with what it holds
+      const id = lora.id;
       editing = null;
-      void tick().then(() => settle(editOf(lora.id)));
+      void tick().then(() => settle(editOf(id)));
     }}
     onsaved={edited}
   />
@@ -357,8 +360,15 @@
     action="消す"
     onconfirm={() => void remove(lora)}
     onclose={() => {
+      const id = lora.id;
       removing = null;
-      void tick().then(() => settle(editOf(lora.id)));
+      void tick().then(() =>
+        settle(
+          document.querySelector<HTMLElement>(
+            `[data-lora="${id}"] [data-remove]`,
+          ),
+        ),
+      );
     }}
   />
 {/if}

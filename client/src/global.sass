@@ -36,6 +36,10 @@
   --radius-lg: 12px
   --radius-full: 9999px
   --header-h: 48px
+  // the panel of the words by their categories: beside the form in a wide window, leaving the
+  // pictures a column of 128px at least; at the bottom of a narrow one
+  --panel-w: clamp(360px, calc(100vw - 600px), 480px)
+  --sheet-h: min(60dvh, 560px)
   --subheader-h: 40px
   --c-surface: #191919
   --c-surface-raised: #232323
@@ -76,6 +80,16 @@ body
 
 a
   color: var(--c-link)
+
+// a placeholder is read as the muted text is, at 4.5:1 or more
+::placeholder
+  color: var(--c-muted)
+  opacity: 1
+
+// while the panel is open at the bottom, what the keys bring into view comes above it
+@media (max-width: 1023px)
+  html.sheet-open
+    scroll-padding-bottom: calc(var(--sheet-h) + var(--sp-2))
 
 // Focus ring: defined once, replaces the UA default everywhere.
 :focus-visible

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   added,
   confirmed,
+  kept,
   items,
   loraOf,
   lorasIn,
@@ -295,7 +296,15 @@ describe("a tag taken out", () => {
     expect(take("red hair, smile", "smile")).toBe("red hair|");
     expect(take("red hair, smile, ", "smile")).toBe("red hair, |");
     expect(take("a, (red hair:1.2), b", "red_hair")).toBe("a, |b");
-    expect(take("a\nred hair", "red_hair")).toBe("a\n|");
+  });
+
+  it("takes the line it was alone on with it, leaving no empty line", () => {
+    expect(take("a\nred hair\nb", "red_hair")).toBe("a\n|b");
+    expect(take("a\nred hair", "red_hair")).toBe("a|");
+    expect(take("red hair\nb", "red_hair")).toBe("|b");
+    expect(take("a\nred hair, \nb", "red_hair")).toBe("a\n|b");
+    // not alone: the line stays
+    expect(take("a\nred hair, sky\nb", "red_hair")).toBe("a\n|sky\nb");
   });
 
   it("is nothing where the tag is not", () => {
@@ -360,5 +369,15 @@ describe("the LoRAs of a prompt", () => {
       "|(soft light:1.2), calm sea",
     );
     expect(take("sky, sea")).toBeNull();
+  });
+});
+
+describe("the prompt of a set kept", () => {
+  it("leaves the separators and spaces at its ends, but an escaped comma", () => {
+    expect(kept("red kettle, red hair, ")).toBe("red kettle, red hair");
+    expect(kept("  sky,\n")).toBe("sky");
+    expect(kept(", sky")).toBe("sky");
+    expect(kept("a\\,")).toBe("a\\,");
+    expect(kept(" , \n ")).toBe("");
   });
 });

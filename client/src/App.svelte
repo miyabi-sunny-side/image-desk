@@ -204,10 +204,27 @@
       return;
     }
     const target = event.target instanceof Element ? event.target : null;
+    const everywhere = action(event, editable(target) ? "field" : "list");
     // the history opens wherever the keys are, and the page is not loaded again
-    if (action(event, editable(target) ? "field" : "list") === "history") {
+    if (everywhere === "history") {
       event.preventDefault();
       openHistory();
+      return;
+    }
+    // the browser's save is never the page's: on the gachas, the prompt the keys are in, else
+    // the one used last, is kept as a set
+    if (everywhere === "save") {
+      event.preventDefault();
+      if (
+        router.screen === "gacha" &&
+        document.querySelector('[aria-modal="true"]') === null
+      ) {
+        panels.save(
+          target?.id === "positive" || target?.id === "negative"
+            ? target.id
+            : fields.last,
+        );
+      }
       return;
     }
     // the list of the keys opens over a viewer as well
@@ -238,12 +255,7 @@
         return;
       }
       const act = action(event, "field");
-      if (act === "save") {
-        event.preventDefault();
-        if (target?.id === "positive" || target?.id === "negative") {
-          panels.save(target.id);
-        }
-      } else if (act === "submit") {
+      if (act === "submit") {
         event.preventDefault();
         void form.submit(models.chosen);
       } else if (act === "leave") {
@@ -292,20 +304,17 @@
     }
   }
 
-  /** Opens the words by their categories, or closes them; `into` only opens them, or puts the
-   * keys in them when they are open. The keys go back to the field when they leave the panel. */
+  /** Opens the words by their categories; when they are open, puts the keys in them from
+   * outside, and closes them from inside (`into`, the t of the gachas, only puts them in). */
   function toggleTags(into: boolean, target: Element | null) {
     if (!panels.tags) {
-      panels.tags = true;
-    } else if (into) {
+      panels.openTags(target instanceof HTMLElement ? target : null);
+    } else if (into || target?.closest(".tag-browser") == null) {
       document
         .querySelector<HTMLElement>('.tag-browser [data-place][tabindex="0"]')
         ?.focus();
     } else {
-      panels.tags = false;
-      if (target?.closest(".tag-browser") != null) {
-        fields.element()?.focus();
-      }
+      panels.closeTags();
     }
   }
 
@@ -348,6 +357,14 @@
     panels.saving = null;
     void tick().then(() => fields.element(from)?.focus());
   }
+
+  // the panel at the bottom of a narrow window keeps what the keys bring into view above it
+  $effect(() => {
+    document.documentElement.classList.toggle(
+      "sheet-open",
+      panels.tags && router.screen === "gacha",
+    );
+  });
 
   // the panel is of the gachas
   $effect(() => {
@@ -412,6 +429,7 @@
 <main
   class="content desk"
   class:gacha={router.screen === "gacha"}
+  class:beside={router.screen === "gacha" && panels.tags}
   data-state={desk.state}
   data-screen={router.screen}
 >
@@ -492,4 +510,14 @@
       grid-template-columns: 400px minmax(0, 1fr)
       align-items: start
       max-width: 1600px
+
+    // the panel of the words takes the right of the window: the pictures go left of it, in
+    // fewer columns, and nothing lies under it
+    .desk.gacha.beside
+      margin-right: var(--panel-w)
+
+  // a narrow window lets the end of the page come above the panel at the bottom
+  @media (max-width: 1023px)
+    .desk.gacha.beside
+      padding-bottom: calc(var(--sheet-h) + var(--sp-4))
 </style>

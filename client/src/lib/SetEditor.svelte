@@ -6,6 +6,7 @@
   import { Refused, createSet, updateSet, type PromptSet } from "./api";
   import Modal from "./Modal.svelte";
   import PromptField from "./PromptField.svelte";
+  import { kept } from "./prompting";
 
   let {
     set = null,
@@ -33,6 +34,28 @@
     void tick().then(() => document.getElementById("set-label")?.focus());
   });
 
+  let form = $state<HTMLFormElement | undefined>();
+
+  /** Ctrl+Enter keeps it from any field, and Enter from a line field; the Enter of an IME
+   * that composes (told by either sign a browser gives) keeps nothing. */
+  function onkeydown(event: KeyboardEvent) {
+    if (event.key !== "Enter") {
+      return;
+    }
+    const line =
+      event.target instanceof HTMLElement && event.target.tagName === "INPUT";
+    if (event.isComposing || event.keyCode === 229) {
+      if (line) {
+        event.preventDefault();
+      }
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || line) {
+      event.preventDefault();
+      form?.requestSubmit();
+    }
+  }
+
   async function onsubmit(event: SubmitEvent) {
     event.preventDefault();
     if (saving) {
@@ -42,7 +65,7 @@
     failed = null;
     if (label.trim() === "") {
       errors = { label: "ラベルを書いてください" };
-    } else if (body.trim() === "") {
+    } else if (kept(body) === "") {
       errors = { body: "中身を書いてください" };
     }
     if (Object.keys(errors).length > 0) {
@@ -51,7 +74,7 @@
     saving = true;
     const asked = {
       label: label.trim(),
-      body,
+      body: kept(body),
       ...(reading.trim() === "" ? {} : { reading: reading.trim() }),
     };
     try {
@@ -85,7 +108,8 @@
   size="wide"
   onclose={() => onclose(null)}
 >
-  <form class="set-editor" {onsubmit} novalidate>
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <form class="set-editor" {onsubmit} {onkeydown} novalidate bind:this={form}>
     <div class="field">
       <label class="label" for="set-label">ラベル</label>
       <input

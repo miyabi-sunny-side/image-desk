@@ -237,6 +237,11 @@ describe("the words by their categories", () => {
       within(browser()).queryByRole("button", { name: /続きを読み込む/ }),
     ).toBeNull();
     await waitFor(() =>
+      expect(browser().textContent, "the end is told").toContain(
+        "ここまで（62語）",
+      ),
+    );
+    await waitFor(() =>
       expect(document.activeElement, "the keys go on from the first read").toBe(
         browser().querySelector('[data-word="50"]'),
       ),
@@ -281,6 +286,114 @@ describe("the words by their categories", () => {
       name: "sea_glass",
       values: { ja: "シーグラス", reading: null, slot: null },
     });
+  });
+
+  it("opens where it was last, in the scope it had, the hair of the appearance the first time, and switches the scope by Alt+S", async () => {
+    const desk = new FakeDesk();
+    desk.installed(true);
+    await opened(desk);
+    await openBrowser();
+    const current = () =>
+      browser().querySelector("[aria-current=true]")?.textContent;
+    expect(current()).toBe("髪");
+    await fireEvent.click(
+      within(browser()).getByRole("button", { name: "表情" }),
+    );
+    expect(
+      await fireEvent.keyDown(document.activeElement!, {
+        key: "ß",
+        code: "KeyS",
+        altKey: true,
+      }),
+    ).toBe(false);
+    expect(
+      within(browser())
+        .getByRole("button", { name: "辞典全体" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // again, and after a reload: where it was
+    cleanup();
+    panels.tags = false;
+    render(App);
+    await waitFor(() =>
+      expect(screen.getByRole("main").dataset.state).toBe("ready"),
+    );
+    await screen.findByRole("combobox", { name: "モデル" });
+    await fireEvent.click(
+      screen.getAllByRole("button", { name: "分類から語を選ぶ" })[0],
+    );
+    await waitFor(() => expect(current()).toBe("表情"));
+    expect(
+      within(browser())
+        .getByRole("button", { name: "辞典全体" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("gives the keys back to what opened it, and Ctrl+/ from outside puts them in it", async () => {
+    const desk = new FakeDesk();
+    desk.installed(true);
+    await opened(desk);
+    const menu = screen.getByRole("button", { name: "メニュー" });
+    menu.focus();
+    await fireEvent.keyDown(menu, { key: "t" });
+    await waitFor(() => expect(words().length).toBeGreaterThan(0));
+    await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement, "back to what opened it").toBe(menu);
+
+    await fireEvent.keyDown(menu, { key: "t" });
+    await waitFor(() => expect(words().length).toBeGreaterThan(0));
+    field().focus();
+    expect(await fireEvent.keyDown(field(), { key: "/", ctrlKey: true })).toBe(
+      false,
+    );
+    expect(screen.getByRole("dialog"), "still open").toBeTruthy();
+    expect(browser().contains(document.activeElement), "the keys in it").toBe(
+      true,
+    );
+    await fireEvent.keyDown(document.activeElement!, {
+      key: "/",
+      ctrlKey: true,
+    });
+    expect(screen.queryByRole("dialog"), "closed from inside").toBeNull();
+  });
+
+  it("takes a word out with the line it was alone on", async () => {
+    const desk = new FakeDesk();
+    desk.installed(true);
+    await opened(desk);
+    await write("sky\nred hair\nsmile");
+    await openBrowser();
+    await fireEvent.click(word("red hair"));
+    expect(field().value).toBe("sky\nsmile");
+  });
+
+  it("goes back to the word whose override was kept or let go, from its editor", async () => {
+    const desk = new FakeDesk();
+    desk.installed(true);
+    desk.own = [
+      {
+        name: "long_hair",
+        values: { ja: "ながいかみ", reading: null, slot: null },
+      },
+    ];
+    await opened(desk);
+    await openBrowser();
+    await fireEvent.keyDown(document.activeElement!, { key: "l" });
+    await fireEvent.keyDown(document.activeElement!, { key: "j" });
+    await fireEvent.keyDown(document.activeElement!, { key: "e" });
+    const editor = await screen.findByRole("dialog", { name: "long_hair" });
+    await fireEvent.click(
+      await within(editor).findByRole("button", { name: "上書きを外す" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "long_hair" })).toBeNull(),
+    );
+    expect(desk.own).toEqual([]);
+    await waitFor(() => expect(document.activeElement).toBe(word("long hair")));
   });
 
   it("tells, without a dictionary, where to fetch one", async () => {

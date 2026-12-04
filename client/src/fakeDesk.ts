@@ -232,6 +232,12 @@ export class FakeDesk {
   /** Lookups held until they are let go, by what was typed. */
   #waits = new Map<string, Promise<void>>();
 
+  /** Holds the answer to a search of the history for `typed` until what this returns is
+   * called. */
+  holdHistory(typed: string): () => void {
+    return this.hold(`history:${typed}`);
+  }
+
   /** Holds the answer to a lookup of `typed` until what this returns is called. */
   hold(typed: string): () => void {
     let release!: () => void;
@@ -725,7 +731,9 @@ export class FakeDesk {
     const waiting =
       route === "GET /api/tags/suggest"
         ? this.#waits.get(searchParams.get("q") ?? "")
-        : undefined;
+        : route === "GET /api/history"
+          ? this.#waits.get(`history:${searchParams.get("q") ?? ""}`)
+          : undefined;
     if (waiting !== undefined) {
       await waiting;
     }

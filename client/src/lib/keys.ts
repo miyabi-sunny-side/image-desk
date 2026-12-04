@@ -71,14 +71,9 @@ export function action(event: KeyLike, where: Where): Action | null {
   if (event.key === "r" && event.ctrlKey && !event.metaKey && !event.shiftKey) {
     return event.repeat ? null : "history";
   }
-  // what is chosen in a prompt is kept as a set, in place of the browser's save
-  if (
-    where === "field" &&
-    event.key === "s" &&
-    event.ctrlKey &&
-    !event.metaKey &&
-    !event.shiftKey
-  ) {
+  // what is chosen in a prompt is kept as a set, in place of the browser's save, wherever
+  // the keys are
+  if (event.key === "s" && event.ctrlKey && !event.metaKey && !event.shiftKey) {
     return event.repeat ? null : "save";
   }
   // the words by their categories open and close from a field too
@@ -323,7 +318,8 @@ export function shortcuts(mac: boolean): Shortcut[] {
     { keys: ["Esc"], description: "一覧を閉じる", group: "補完の候補" },
     {
       keys: [`${control}+S`],
-      description: "選んだ範囲（無ければ欄の全体）をセットとして保存",
+      description:
+        "選んだ範囲（無ければ欄の全体）をセットとして保存（欄の外からは最後に使った欄）",
       group: "入力",
     },
     {
@@ -354,7 +350,8 @@ export function shortcuts(mac: boolean): Shortcut[] {
     { keys: ["Esc"], description: "閉じる", group: "履歴" },
     {
       keys: [`${control}+/`, "t"],
-      description: "分類から語を選ぶ面を開く・閉じる（tは一覧から）",
+      description:
+        "分類から語を選ぶ面を開く。開いていれば面の外からは面へ、面の中からは閉じる（tは一覧から開く）",
       group: "語を選ぶ",
     },
     {
@@ -373,6 +370,11 @@ export function shortcuts(mac: boolean): Shortcut[] {
       group: "語を選ぶ",
     },
     { keys: ["e"], description: "語の上書きを開く", group: "語を選ぶ" },
+    {
+      keys: [mac ? "⌥S" : "Alt+S"],
+      description: "絞り込みの範囲（この区分・辞典全体）を切り替える",
+      group: "語を選ぶ",
+    },
     { keys: ["/"], description: "絞り込みへ", group: "語を選ぶ" },
     { keys: ["Esc"], description: "面を閉じる", group: "語を選ぶ" },
     {

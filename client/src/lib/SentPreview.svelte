@@ -1,8 +1,8 @@
 <script lang="ts">
   // What the model chosen is sent, as the server reads the prompts (`POST /api/prompts/preview`):
   // the items it read as tags apart from the text sent as written, and whether it reads weights.
-  // The box keeps its height whatever is written, so that what lies below does not move: three
-  // lines, the rest cut, the whole shown by its button.
+  // The box keeps its height whatever is written, so that what lies below does not move: a
+  // line, the rest cut, the whole shown by its button.
   import { tick } from "svelte";
 
   import {
@@ -12,7 +12,9 @@
     type PromptItem,
   } from "./api";
   import Icon from "./Icon.svelte";
+  import { dictionary } from "./dictionary.svelte";
   import { familyLabel } from "./models.svelte";
+  import { go } from "./router.svelte";
   import { pieces } from "./prompting";
 
   let {
@@ -180,7 +182,18 @@
     {/if}
     {#if lines.length === 0 && named.length === 0}
       <p class="empty">
-        プロンプトを書くと、選んだモデルへ送る文がここに出ます
+        {#if dictionary.state === "ready" && dictionary.status?.installed === null}
+          <!-- told while nothing is written, in the place of what is sent: it takes no height of its own -->
+          タグの補完は辞典を取得すると使えます。<a
+            href="/settings"
+            onclick={(event) => {
+              event.preventDefault();
+              go("settings");
+            }}>設定を開く</a
+          >
+        {:else}
+          プロンプトを書くと、選んだモデルへ送る文がここに出ます
+        {/if}
       </p>
     {/if}
     {#each lines as line (line.name ?? "positive")}
@@ -212,8 +225,12 @@
     display: flex
     align-items: center
     gap: var(--sp-2)
-    height: 36px
+    height: 28px
     white-space: nowrap
+
+    .icon-btn
+      width: 28px
+      height: 28px
 
   .title
     flex-shrink: 0
@@ -231,9 +248,10 @@
     color: var(--c-muted)
     font-size: var(--fs-xs)
 
-  // three lines whatever is written; the whole on asking
+  // a line whatever is written, so that the draw button stays in a low window; the whole on
+  // asking
   .body
-    height: 4.5em
+    height: 1.5em
     padding-right: var(--sp-2)
     overflow: hidden
 
@@ -243,7 +261,7 @@
       overflow-y: auto
 
     &.cut
-      mask-image: linear-gradient(to bottom, #000 66%, transparent)
+      mask-image: linear-gradient(to right, #000 85%, transparent)
 
   .empty
     margin: 0

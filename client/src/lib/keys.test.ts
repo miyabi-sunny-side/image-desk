@@ -231,8 +231,10 @@ describe("the keys of the history", () => {
     for (const where of ["list", "viewer", "field"] as const) {
       expect(action(key("r", { ctrlKey: true }), where), where).toBe("history");
     }
-    expect(action(key("s", { ctrlKey: true }), "field")).toBe("save");
-    expect(action(key("s", { ctrlKey: true }), "list")).toBeNull();
+    // the browser's save is never the page's: a set is kept from wherever the keys are
+    for (const where of ["list", "viewer", "field"] as const) {
+      expect(action(key("s", { ctrlKey: true }), where), where).toBe("save");
+    }
     expect(action(key("r"), "list")).toBeNull();
     expect(
       action(key("r", { ctrlKey: true, shiftKey: true }), "list"),

@@ -544,5 +544,38 @@ function cut(text: string, start: number, end: number): Edit {
       from = before - 1;
     }
   }
+  // a line it was alone on goes with it, and no empty line is left
+  const lineStart = text.lastIndexOf("\n", from - 1) + 1;
+  const next = text.indexOf("\n", to);
+  const lineEnd = next < 0 ? text.length : next;
+  if (
+    text.slice(lineStart, from).trim() === "" &&
+    text.slice(to, lineEnd).trim() === ""
+  ) {
+    if (lineEnd < text.length) {
+      from = lineStart;
+      to = lineEnd + 1;
+    } else if (lineStart > 0) {
+      from = lineStart - 1;
+      to = lineEnd;
+    }
+  }
   return { from, to, insert: "", caret: from };
+}
+
+/** `text` as a set keeps it: without the separators and spaces at its ends, but an escaped
+ * comma. */
+export function kept(text: string): string {
+  const escaped = escapes(text);
+  const loose = (at: number) =>
+    /\s/.test(text[at]) || (text[at] === "," && !escaped[at]);
+  let start = 0;
+  let end = text.length;
+  while (start < end && loose(start)) {
+    start += 1;
+  }
+  while (end > start && loose(end - 1)) {
+    end -= 1;
+  }
+  return text.slice(start, end);
 }

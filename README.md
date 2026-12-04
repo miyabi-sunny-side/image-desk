@@ -83,7 +83,8 @@ read as tags underlined, and tells when the model reads no weights; its button s
 
 For the words you do not remember, the book button beside a prompt's label (or
 <kbd>Ctrl</kbd>+<kbd>/</kbd>, or <kbd>t</kbd> from the gachas) opens the tags by their categories
-and slots, beside the form: over the pictures in a wide window, at the bottom of a narrow one.
+and slots, beside the form: at the right of a wide window, the pictures in fewer columns left of
+them, and at the bottom of a narrow one. They open where they were last.
 A word chosen goes into the prompt used last at its caret, a word already there is checked, and
 choosing it again takes it out. The words can be narrowed within the slot or looked for in the
 whole dictionary, each opens its override, and a word of your own can be made there.
@@ -131,10 +132,11 @@ to the dictionary. The page works the same without a dictionary.
 | <kbd>Tab</kbd> / <kbd>Enter</kbd> | Put in the candidate chosen; Tab takes the first while none is, Enter is a line break |
 | <kbd>Esc</kbd> | Close the candidates |
 | <kbd>Ctrl</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> (<kbd>⌥</kbd><kbd>⌘</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> on macOS) | With no candidates open, raise or lower the weight of the item at the caret by 0.1 |
-| <kbd>Ctrl</kbd>+<kbd>/</kbd>, or <kbd>t</kbd> from the gachas | Open or close the tags by their categories |
+| <kbd>Ctrl</kbd>+<kbd>/</kbd>, or <kbd>t</kbd> from the gachas | Open the tags by their categories; while they are open, go into them from outside, or close them from inside |
+| <kbd>Alt</kbd>+<kbd>S</kbd> (<kbd>⌥</kbd>+<kbd>S</kbd> on macOS) | In them: narrow within the slot or the whole dictionary |
 | <kbd>j</kbd> <kbd>k</kbd> (<kbd>↓</kbd> <kbd>↑</kbd>), <kbd>l</kbd> <kbd>h</kbd> (<kbd>→</kbd> <kbd>←</kbd>) | In them: move among the slots or the words, into the words and back |
 | <kbd>Enter</kbd> or <kbd>Space</kbd>, <kbd>e</kbd>, <kbd>/</kbd>, <kbd>Esc</kbd> | In them: put a word in or take it out, open its override, go to the filter, close them |
-| <kbd>Ctrl</kbd>+<kbd>S</kbd> | In a prompt: keep what is chosen, or the whole of it, as a prompt set |
+| <kbd>Ctrl</kbd>+<kbd>S</kbd> | Keep what is chosen in a prompt, or the whole of it (from outside the prompts, the one used last), as a prompt set |
 | <kbd>Ctrl</kbd>+<kbd>R</kbd> | Open the history of the prompts, from anywhere |
 | <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>Ctrl</kbd>+<kbd>J</kbd> <kbd>K</kbd>, <kbd>Enter</kbd>, <kbd>Shift</kbd>+<kbd>Enter</kbd>, <kbd>Ctrl</kbd>+<kbd>D</kbd> (<kbd>⌘</kbd>+<kbd>D</kbd> on macOS) | In the history: move, bring the prompts back, bring them back with the model and size, remove one |
 | <kbd>Esc</kbd> | Close, or leave the form for the candidates |

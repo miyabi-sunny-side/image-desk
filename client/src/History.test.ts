@@ -135,6 +135,39 @@ describe("the history of the prompts", () => {
     expect(models.chosen).toBe("square-turbo");
   });
 
+  it("tells while it reads, shows the entry chosen whole with its buttons in reach of Tab, and keeps Tab within", async () => {
+    const desk = new FakeDesk();
+    desk.remembered();
+    desk.history[1].negative = "blurry";
+    await opened(desk);
+    await openHistory();
+    const release = desk.holdHistory("lamps");
+    await fireEvent.input(search(), { target: { value: "lamps" } });
+    expect(
+      await screen.findByText("読み込み中…"),
+      "told while the answer is awaited",
+    ).toBeTruthy();
+    release();
+    await waitFor(() =>
+      expect(shown()).toEqual(["a quiet street at dusk, lamps"]),
+    );
+    expect(screen.queryByText("読み込み中…")).toBeNull();
+    const chosen = within(
+      screen.getByRole("listbox", { name: "履歴" }),
+    ).getAllByRole("option")[0];
+    expect(chosen.textContent).toContain("ネガティブ: blurry");
+    const buttons = within(chosen).getAllByRole("button");
+    expect(buttons.map((button) => button.tabIndex)).toEqual([0, 0]);
+
+    // Tab goes round within, from the last that Tab stops on
+    buttons[1].focus();
+    expect(await fireEvent.keyDown(buttons[1], { key: "Tab" })).toBe(false);
+    expect(
+      screen.getByRole("dialog").contains(document.activeElement),
+      "not out to the page",
+    ).toBe(true);
+  });
+
   it("brings the model and the size and count back too by Shift+Enter", async () => {
     const desk = new FakeDesk();
     desk.remembered();

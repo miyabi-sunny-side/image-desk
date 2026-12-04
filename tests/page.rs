@@ -93,6 +93,14 @@ const TESTS: &[Test] = &[
         candidates_in_a_dialog
     ),
     test!(
+        "the draw button of an empty form is in a window of 1280 by 720 without scrolling",
+        draw_button_in_a_low_window
+    ),
+    test!(
+        "the panel of the words leaves nothing under it, lets the menu open over it, and at 375 lets the end of the page and a cell the keys are on come above it",
+        nothing_under_the_panel
+    ),
+    test!(
         "a gacha drawn from a narrow window is brought into view, with the keys on its first cell",
         drawn_in_a_narrow_window
     ),
@@ -1140,6 +1148,127 @@ async fn candidates_in_a_dialog(page: Arc<Page>, server: Arc<Server>) {
         assert_eq!(over, true, "{look}: the list is under the dialog");
         page.keys(&["\u{E00C}", "\u{E00C}"]).await;
     }
+}
+
+async fn draw_button_in_a_low_window(page: Arc<Page>, server: Arc<Server>) {
+    page.look("light", 1280, 720).await;
+    open(&page, &server).await;
+    let at = page
+        .js(
+            "const draw = document.querySelector('form button[type=submit]').getBoundingClientRect(); \
+             return [draw.top, draw.bottom, innerHeight, scrollY];",
+            Value::Null,
+        )
+        .await;
+    let at = numbers(&at);
+    assert!(
+        at[3] == 0.0 && at[0] >= 0.0 && at[1] <= at[2],
+        "the draw button is out of the window: {at:?}"
+    );
+}
+
+/// What lies under the panel of the words: the cells and the buttons of the pictures whose
+/// boxes meet it.
+const UNDER_JS: &str = "
+const panel = document.querySelector('.tag-browser')?.getBoundingClientRect();
+if (!panel || panel.width === 0) return null;
+const meets = (box) => box.width > 0 && box.left < panel.right && box.right > panel.left
+  && box.top < panel.bottom && box.bottom > panel.top;
+// what is seen of an element: its box, within what of it a list that scrolls shows
+const seen = (element) => {
+  let box = element.getBoundingClientRect();
+  for (let up = element.parentElement; up; up = up.parentElement) {
+    if (getComputedStyle(up).overflowX !== 'visible') {
+      const clip = up.getBoundingClientRect();
+      box = new DOMRect(Math.max(box.left, clip.left), box.top,
+        Math.max(0, Math.min(box.right, clip.right) - Math.max(box.left, clip.left)), box.height);
+    }
+  }
+  return box;
+};
+const under = [...document.querySelectorAll('main [data-cell], main .pictures button')]
+  .filter((element) => meets(seen(element)))
+  .map((element) => element.getAttribute('aria-label') ?? element.dataset.id ?? element.tagName);
+return { under, panel: [panel.left, panel.top, panel.right, panel.bottom],
+  pageWidth: document.documentElement.scrollWidth };";
+
+async fn nothing_under_the_panel(page: Arc<Page>, server: Arc<Server>) {
+    for (width, height) in [(1280, 720), (1024, 768)] {
+        let look = format!("{width}x{height}");
+        page.look("light", width, height).await;
+        open(&page, &server).await;
+        page.js("document.activeElement?.blur();", Value::Null)
+            .await;
+        page.chord(&[CONTROL, "/"]).await;
+        let at = page
+            .until(
+                "the panel opens and the pictures move aside",
+                &format!("const now = (() => {{ {UNDER_JS} }})(); return now && now.under.length === 0 ? now : (window.lastUnder = now, null);"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(at["pageWidth"], width, "{look}: the page widens: {at}");
+        // the menu opens over it
+        page.js(
+            "document.querySelector('header .icon-btn').click();",
+            Value::Null,
+        )
+        .await;
+        let over = page
+            .until(
+                "the menu opens",
+                "const item = document.querySelector('nav.menu button'); if (!item) return null; \
+                 const box = item.getBoundingClientRect(); \
+                 const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2); \
+                 return [item.contains(top) || top === item];",
+                Value::Null,
+            )
+            .await;
+        assert_eq!(over, json!([true]), "{look}: the menu is under the panel");
+        page.keys(&["\u{E00C}"]).await;
+    }
+
+    // at the bottom of a narrow window: the end of the page, and a cell the keys are on, above it
+    page.look("light", 375, 812).await;
+    open(&page, &server).await;
+    page.js("document.activeElement?.blur();", Value::Null)
+        .await;
+    page.chord(&[CONTROL, "/"]).await;
+    page.until(
+        "the panel opens",
+        "return document.querySelector('.tag-browser [data-place][tabindex=\"0\"]') !== null;",
+        Value::Null,
+    )
+    .await;
+    let end = page
+        .js(
+            "scrollTo(0, document.documentElement.scrollHeight); \
+             const cells = [...document.querySelectorAll('main [data-cell]')]; \
+             const last = cells[cells.length - 1].getBoundingClientRect(); \
+             const sheet = document.querySelector('.tag-browser').getBoundingClientRect(); \
+             return [last.bottom, sheet.top];",
+            Value::Null,
+        )
+        .await;
+    let end = numbers(&end);
+    assert!(
+        end[0] <= end[1],
+        "the end of the page stays under the panel: {end:?}"
+    );
+    let kept = page
+        .js(
+            "scrollTo(0, 0); const cell = document.querySelector('main [data-cell]'); cell.focus(); \
+             const box = cell.getBoundingClientRect(); \
+             const sheet = document.querySelector('.tag-browser').getBoundingClientRect(); \
+             return [box.bottom, sheet.top];",
+            Value::Null,
+        )
+        .await;
+    let kept = numbers(&kept);
+    assert!(
+        kept[0] <= kept[1] + 0.5,
+        "a cell the keys are on is under the panel: {kept:?}"
+    );
 }
 
 /// The prompts of the entries the history lists, once it shows them.

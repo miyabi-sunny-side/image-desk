@@ -27,7 +27,10 @@
           ...dialog.querySelectorAll<HTMLElement>(
             "button, a[href], input, select, textarea, summary, [tabindex='0']",
           ),
-        ].filter((element) => !element.matches(":disabled"));
+        ].filter(
+          // what Tab does not stop on is not where it goes round
+          (element) => !element.matches(":disabled") && element.tabIndex >= 0,
+        );
   }
 
   // the keys begin on the control marked for them, else on the first: one that shows it

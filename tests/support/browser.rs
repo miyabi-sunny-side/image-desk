@@ -71,15 +71,17 @@ impl Page {
         // chromedriver takes a port the system gives it, and tells which: a port found free
         // beforehand may be taken by another test's program by the time it is bound, which
         // would then answer in its place
-        let mut driver = Command::new(place.join("chromedriver-linux64/chromedriver"))
-            .arg("--port=0")
-            .env("TMPDIR", scratch.path())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            // its own group, so that what it started ends with it
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        let mut driver = crate::server::ends_with_its_starter(&mut Command::new(
+            place.join("chromedriver-linux64/chromedriver"),
+        ))
+        .arg("--port=0")
+        .env("TMPDIR", scratch.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        // its own group, so that what it started ends with it
+        .process_group(0)
+        .spawn()
+        .unwrap();
         let port = Self::port_told(driver.stdout.take().unwrap());
         let base = format!("http://127.0.0.1:{port}");
         assert!(

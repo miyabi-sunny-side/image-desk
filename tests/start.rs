@@ -105,6 +105,29 @@ async fn the_places_and_the_switches_given_are_the_ones_used() {
 }
 
 #[test]
+fn a_server_ends_with_what_started_it_though_it_is_never_dropped() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().to_owned();
+    // a test that is killed, or aborts, drops nothing: its thread ends all the same
+    let port = thread::spawn(move || {
+        let server = Server::start(&path, |_| {});
+        let port = server.port;
+        std::mem::forget(server);
+        port
+    })
+    .join()
+    .unwrap();
+    let deadline = Instant::now() + server::PATIENCE;
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        assert!(
+            Instant::now() < deadline,
+            "the server on {port} outlived its starter"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn version_names_the_package() {
     let home = tempfile::tempdir().unwrap();
     let ran = command(home.path()).arg("--version").output().unwrap();

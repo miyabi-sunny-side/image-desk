@@ -42,10 +42,36 @@ pub fn command(home: &Path) -> Command {
     command
 }
 
-/// Starts `command`, with what it says on stdout and on stderr going to the file `log`.
+/// Has the program `command` starts be killed once the thread that starts it ends: a test that
+/// is killed, aborts or hangs and is stopped drops nothing, and would leave it running.
+pub fn ends_with_its_starter(command: &mut Command) -> &mut Command {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let starter = std::process::id();
+        // SAFETY: between the fork and the exec, the closure calls prctl and getppid alone,
+        // both async-signal-safe, and touches no memory the parent shares.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // the starter ended before the death signal was asked for
+                if libc::getppid().cast_unsigned() != starter {
+                    return Err(std::io::Error::other("the test that started it is gone"));
+                }
+                Ok(())
+            });
+        }
+    }
+    command
+}
+
+/// Starts `command`, with what it says on stdout and on stderr going to the file `log`, to be
+/// ended with the thread that starts it.
 pub fn spawn(command: &mut Command, log: &Path) -> Child {
     let said = File::create(log).expect("the log of the binary can be made");
-    command
+    ends_with_its_starter(command)
         .stderr(said.try_clone().expect("the log can be shared"))
         .stdout(said)
         .spawn()
@@ -83,7 +109,11 @@ impl Server {
                 {
                     break true;
                 }
-                assert!(Instant::now() < deadline, "the server did not come up");
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("the server did not come up");
+                }
                 thread::sleep(Duration::from_millis(20));
             };
             if !ended {

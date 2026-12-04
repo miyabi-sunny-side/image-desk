@@ -3180,6 +3180,7 @@ dependencies = [
  "image-desk-paths",
  "image-webp",
  "include_dir",
+ "libc",
  "lindera",
  "mime_guess",
  "png 0.18.1",

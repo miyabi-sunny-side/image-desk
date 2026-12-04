@@ -65,6 +65,10 @@ tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["time"] }
 tower = { version = "0.5.3", features = ["util"] }
 
+# What a test starts is ended by the kernel when the test is: the version the lock has already.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2.191"
+
 # The page in a real browser: its own runner runs the tests one after another (tests/page.rs).
 [[test]]
 name = "page"

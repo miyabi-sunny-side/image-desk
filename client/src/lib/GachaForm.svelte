@@ -5,7 +5,10 @@
   import Icon from "./Icon.svelte";
   import ModelPicker from "./ModelPicker.svelte";
   import { models } from "./models.svelte";
+  import { dictionary } from "./dictionary.svelte";
   import PromptField from "./PromptField.svelte";
+  import { go } from "./router.svelte";
+  import SentPreview from "./SentPreview.svelte";
 
   // the size the chosen model recommends, once it is chosen
   $effect(() => {
@@ -45,6 +48,22 @@
     label="ネガティブ"
     rows={2}
     bind:value={form.draft.negative}
+  />
+  {#if dictionary.state === "ready" && dictionary.status?.installed === null}
+    <p class="hint">
+      タグの補完は辞典を取得すると使えます。<a
+        href="/settings"
+        onclick={(event) => {
+          event.preventDefault();
+          go("settings");
+        }}>設定を開く</a
+      >
+    </p>
+  {/if}
+  <SentPreview
+    model={models.chosen}
+    positive={form.draft.positive}
+    negative={form.draft.negative}
   />
   <div class="size">
     <div class="field">
@@ -211,5 +230,11 @@
   .error
     margin: 0
     color: var(--c-danger)
+    font-size: var(--fs-sm)
+
+  // told only while there is no dictionary, out of the way
+  .hint
+    margin: 0
+    color: var(--c-muted)
     font-size: var(--fs-sm)
 </style>

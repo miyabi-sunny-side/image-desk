@@ -45,7 +45,10 @@
     const mine = new AbortController();
     asking = mine;
     try {
-      found = await suggestTags(text, mine.signal);
+      // the overrides are of tags: the prompt sets a search finds are left out
+      found = (await suggestTags(text, mine.signal)).filter(
+        (one) => one.kind === "tag",
+      );
       failed = null;
       at = found.length > 0 ? 0 : -1;
       open = true;

@@ -1,17 +1,19 @@
 <script lang="ts">
-  import { GROUPS, SHORTCUTS } from "./keys";
+  import { GROUPS, shortcuts } from "./keys";
   import Modal from "./Modal.svelte";
+  import { onMac } from "./platform";
 
   let {
     screen = "gacha",
     onclose,
   }: { screen?: keyof typeof GROUPS; onclose: () => void } = $props();
 
-  // the keys of the screen shown
+  // the keys of the screen shown, of the system the page runs on
+  const all = shortcuts(onMac());
   const groups = $derived(
     GROUPS[screen].map((group) => ({
       group,
-      shortcuts: SHORTCUTS.filter((shortcut) => shortcut.group === group),
+      shortcuts: all.filter((shortcut) => shortcut.group === group),
     })),
   );
 </script>

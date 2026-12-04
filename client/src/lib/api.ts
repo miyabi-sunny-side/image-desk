@@ -388,3 +388,76 @@ export function putOverride(
 export async function deleteOverride(name: string): Promise<void> {
   await send("DELETE", `/api/tags/overrides?${new URLSearchParams({ name })}`);
 }
+
+/** A tag a completion found, and what is written when it is chosen. */
+export interface TagCompletion extends Tag {
+  matched: "name" | "alias" | "ja" | "reading";
+  insert: string;
+}
+
+/** A prompt set a completion found: its prompt is written when it is chosen. */
+export interface SetCompletion {
+  kind: "set";
+  id: number;
+  label: string;
+  reading: string | null;
+  matched: "label" | "reading";
+  insert: string;
+}
+
+export type Completion = TagCompletion | SetCompletion;
+
+/** The candidates for what is typed in a prompt: tags and prompt sets. */
+export async function completions(
+  typed: string,
+  signal?: AbortSignal,
+): Promise<Completion[]> {
+  const query = new URLSearchParams({ q: typed, limit: "8" });
+  const answer = await requestJson<{ suggestions: Completion[] }>(
+    `/api/tags/suggest?${query}`,
+    signal,
+  );
+  return answer.suggestions;
+}
+
+/** An item of a prompt as the server reads it. */
+export interface PromptItem {
+  kind: "tag" | "text";
+  /** What was written. */
+  text: string;
+  /** The tag's name and type, for a tag. */
+  name?: string;
+  type?: string;
+  /** As it comes, unrounded (1.2100000000000002). */
+  weight: number;
+  break: boolean;
+}
+
+/** A prompt as it is read and sent. */
+export interface ReadPrompt {
+  items: PromptItem[];
+  sent: string;
+  weights_left_out: boolean;
+}
+
+/** How the prompts are read and what the model is sent (`POST /api/prompts/preview`). */
+export interface Preview {
+  model: string;
+  family: string;
+  /** Whether the family reads weights. */
+  weights: boolean;
+  positive: ReadPrompt;
+  negative: ReadPrompt;
+}
+
+export async function previewPrompts(
+  asked: { model: string; positive: string; negative: string },
+  signal?: AbortSignal,
+): Promise<Preview> {
+  return (await request<Preview>("/api/prompts/preview", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(asked),
+    signal,
+  })) as Preview;
+}

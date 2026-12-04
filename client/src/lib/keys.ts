@@ -115,20 +115,86 @@ export function editable(element: Element | null): boolean {
   );
 }
 
+/** What a key does in a prompt field: in the list of the candidates, or to the weight. */
+export type Completing =
+  "next" | "previous" | "choose" | "close" | "heavier" | "lighter";
+
+/** What `event` does in a prompt field whose list of candidates is `open`, on macOS when `mac`.
+ * An IME that composes keeps every key. */
+export function completing(
+  event: KeyLike,
+  open: boolean,
+  mac: boolean,
+): Completing | null {
+  if (event.isComposing) {
+    return null;
+  }
+  const { key, ctrlKey, metaKey, altKey, shiftKey } = event;
+  if (open) {
+    if (metaKey || altKey) {
+      return null;
+    }
+    if (key === "ArrowDown" || (ctrlKey && key === "j")) {
+      return "next";
+    }
+    if (key === "ArrowUp" || (ctrlKey && key === "k")) {
+      return "previous";
+    }
+    if (!ctrlKey && !shiftKey && (key === "Enter" || key === "Tab")) {
+      return "choose";
+    }
+    if (key === "Escape") {
+      return "close";
+    }
+    return null;
+  }
+  if (key !== "ArrowUp" && key !== "ArrowDown") {
+    return null;
+  }
+  // macOS has Control and the arrows for its own; Option and Command move nothing there
+  const weighs = mac
+    ? altKey && metaKey && !ctrlKey && !shiftKey
+    : ctrlKey && !altKey && !metaKey && !shiftKey;
+  if (!weighs) {
+    return null;
+  }
+  return key === "ArrowUp" ? "heavier" : "lighter";
+}
+
 /** A line of the help: the keys, and what they do, on the screen they act on. */
 export interface Shortcut {
   keys: string[];
   description: string;
-  group: "一覧" | "拡大中" | "入力" | "語を探す" | "全般";
+  group: "一覧" | "拡大中" | "入力" | "補完" | "語を探す" | "全般";
 }
 
 /** The groups of the keys each screen has, in the order the help lists them. */
 export const GROUPS: Record<"gacha" | "settings", Shortcut["group"][]> = {
-  gacha: ["一覧", "拡大中", "入力", "全般"],
+  gacha: ["一覧", "拡大中", "入力", "補完", "全般"],
   settings: ["語を探す", "全般"],
 };
 
-export const SHORTCUTS: readonly Shortcut[] = [
+/** The lines of the help, with the keys of macOS when `mac`. */
+export function shortcuts(mac: boolean): Shortcut[] {
+  const control = mac ? "Control" : "Ctrl";
+  return [
+    ...SHORTCUTS,
+    {
+      keys: ["↑", "↓", `${control}+J`, `${control}+K`],
+      description: "候補を移る（一覧が出ている間）",
+      group: "補完",
+    },
+    { keys: ["Enter", "Tab"], description: "候補で置き換える", group: "補完" },
+    { keys: ["Esc"], description: "一覧を閉じる", group: "補完" },
+    {
+      keys: mac ? ["⌥⌘↑", "⌥⌘↓"] : ["Ctrl+↑", "Ctrl+↓"],
+      description: "カーソルの項目の重みを 0.1 上げる・下げる",
+      group: "補完",
+    },
+  ];
+}
+
+const SHORTCUTS: readonly Shortcut[] = [
   { keys: ["h", "←"], description: "左へ", group: "一覧" },
   { keys: ["l", "→"], description: "右へ", group: "一覧" },
   { keys: ["k", "↑"], description: "上へ", group: "一覧" },
@@ -147,7 +213,11 @@ export const SHORTCUTS: readonly Shortcut[] = [
     group: "拡大中",
   },
   { keys: ["i"], description: "プロンプトへ", group: "入力" },
-  { keys: ["Ctrl+Enter"], description: "回す", group: "入力" },
+  {
+    keys: ["Ctrl+Enter"],
+    description: "回す（一覧が出ていても）",
+    group: "入力",
+  },
   { keys: ["↑", "↓"], description: "候補を移る", group: "語を探す" },
   { keys: ["Enter"], description: "選んで直す", group: "語を探す" },
   { keys: ["Esc"], description: "候補を閉じる", group: "語を探す" },

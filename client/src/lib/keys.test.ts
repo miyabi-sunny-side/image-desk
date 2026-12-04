@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { SHORTCUTS, action, editable, type KeyLike } from "./keys";
+import { completing, shortcuts, action, editable, type KeyLike } from "./keys";
 
 function key(name: string, more: Partial<KeyLike> = {}): KeyLike {
   return {
@@ -102,16 +102,72 @@ describe("the keys of the page", () => {
   });
 
   it("lists every key it acts on for the help, each once where it acts", () => {
-    const groups = new Set(SHORTCUTS.map((shortcut) => shortcut.group));
-    for (const group of groups) {
-      const listed = SHORTCUTS.filter(
-        (shortcut) => shortcut.group === group,
-      ).flatMap((shortcut) => shortcut.keys);
-      expect(new Set(listed).size, group).toBe(listed.length);
+    for (const mac of [false, true]) {
+      const all = shortcuts(mac);
+      const groups = new Set(all.map((shortcut) => shortcut.group));
+      for (const group of groups) {
+        const listed = all
+          .filter((shortcut) => shortcut.group === group)
+          .flatMap((shortcut) => shortcut.keys);
+        expect(new Set(listed).size, group).toBe(listed.length);
+      }
+      const keys = all.flatMap((shortcut) => shortcut.keys);
+      for (const name of ["h", "j", "k", "l", "f", "i", "?", "Esc", "Tab"]) {
+        expect(keys, name).toContain(name);
+      }
+      expect(keys).toContain(mac ? "⌥⌘↑" : "Ctrl+↑");
     }
-    const all = SHORTCUTS.flatMap((shortcut) => shortcut.keys);
-    for (const name of ["h", "j", "k", "l", "f", "i", "?", "Esc"]) {
-      expect(all, name).toContain(name);
+  });
+});
+
+describe("the keys of a prompt field", () => {
+  it("move among the candidates, choose and close while the list is open", () => {
+    const open = (name: string, more: Partial<KeyLike> = {}) =>
+      completing(key(name, more), true, false);
+    expect(open("ArrowDown")).toBe("next");
+    expect(open("ArrowUp")).toBe("previous");
+    expect(open("ArrowDown", { ctrlKey: true })).toBe("next");
+    expect(open("ArrowUp", { ctrlKey: true })).toBe("previous");
+    expect(open("j", { ctrlKey: true })).toBe("next");
+    expect(open("k", { ctrlKey: true })).toBe("previous");
+    expect(open("Enter")).toBe("choose");
+    expect(open("Tab")).toBe("choose");
+    expect(open("Escape")).toBe("close");
+    // Ctrl+Enter draws, a letter is typed, Shift+Tab leaves the field
+    expect(open("Enter", { ctrlKey: true })).toBeNull();
+    expect(open("j")).toBeNull();
+    expect(open("Tab", { shiftKey: true })).toBeNull();
+    // the Control of macOS moves as Ctrl does
+    expect(completing(key("j", { ctrlKey: true }), true, true)).toBe("next");
+  });
+
+  it("leave every key to an IME that composes", () => {
+    for (const name of ["Enter", "Tab", "ArrowDown", "Escape"]) {
+      expect(
+        completing(key(name, { isComposing: true }), true, false),
+        name,
+      ).toBeNull();
     }
+  });
+
+  it("weigh the item at the caret while no list is open, by keys of each system", () => {
+    const shut = (name: string, more: Partial<KeyLike>, mac: boolean) =>
+      completing(key(name, more), false, mac);
+    expect(shut("ArrowUp", { ctrlKey: true }, false)).toBe("heavier");
+    expect(shut("ArrowDown", { ctrlKey: true }, false)).toBe("lighter");
+    expect(shut("ArrowUp", { altKey: true, metaKey: true }, true)).toBe(
+      "heavier",
+    );
+    expect(shut("ArrowDown", { altKey: true, metaKey: true }, true)).toBe(
+      "lighter",
+    );
+    // the Control+arrows of macOS are the system's
+    expect(shut("ArrowUp", { ctrlKey: true }, true)).toBeNull();
+    expect(shut("ArrowUp", {}, false)).toBeNull();
+    expect(shut("Enter", {}, false)).toBeNull();
+    expect(
+      shut("ArrowUp", { ctrlKey: true, repeat: true }, false),
+      "held",
+    ).toBe("heavier");
   });
 });

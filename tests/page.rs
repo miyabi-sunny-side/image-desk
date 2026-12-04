@@ -75,6 +75,10 @@ const TESTS: &[Test] = &[
         settings_in_the_windows
     ),
     test!(
+        "the candidates open by the caret within the window, also at its right edge, in a field scrolled and near its bottom, and a candidate chosen is undone",
+        candidates_by_the_caret
+    ),
+    test!(
         "a gacha drawn from a narrow window is brought into view, with the keys on its first cell",
         drawn_in_a_narrow_window
     ),
@@ -880,6 +884,131 @@ async fn settings_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
     .await;
 }
 
+/// Where the list of the candidates lies against the prompt field and the window.
+const LIST_JS: &str = "
+const list = document.querySelector('#positive-candidates');
+if (!list || list.style.visibility === 'hidden') return null;
+const at = list.getBoundingClientRect();
+const field = document.querySelector('#positive').getBoundingClientRect();
+return {
+  list: [at.left, at.top, at.right, at.bottom],
+  field: [field.left, field.top, field.right, field.bottom],
+  window: [innerWidth, innerHeight],
+  pageWidth: document.documentElement.scrollWidth,
+  options: list.querySelectorAll('[role=option]').length,
+};";
+
+/// The keys that write `before` in a prompt field, then `sea` as an item of its own.
+fn typed_after(before: &str) -> Vec<String> {
+    let mut keys: Vec<String> = before
+        .chars()
+        .map(|c| {
+            if c == '\n' {
+                "\u{E007}".to_owned()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect();
+    if !before.is_empty() {
+        keys.push(if before.contains('\n') {
+            "\u{E007}".to_owned()
+        } else {
+            ",".to_owned()
+        });
+        keys.push(" ".to_owned());
+    }
+    keys.extend(["s", "e", "a"].map(str::to_owned));
+    keys
+}
+
+/// Asserts the list of the candidates, as `LIST_JS` tells it, lies within the window and where
+/// `case` has it against the field.
+fn assert_by_the_caret(at: &Value, width: u32, case: &str, look: &str) {
+    let (list, field, window) = (
+        numbers(&at["list"]),
+        numbers(&at["field"]),
+        numbers(&at["window"]),
+    );
+    assert!(
+        list[0] >= 8.0 - 0.5
+            && list[2] <= window[0] - 8.0 + 0.5
+            && list[1] >= 0.0
+            && list[3] <= window[1],
+        "{look}: the list leaves the window: {at}"
+    );
+    assert_eq!(
+        at["pageWidth"], width,
+        "{look}: the list widens the page: {at}"
+    );
+    match case {
+        "the bottom of the window" => assert!(
+            list[3] <= field[3] - 4.0,
+            "{look}: the list is not above the caret: {at}"
+        ),
+        "the right edge" => assert!(
+            list[1] > field[1] && list[1] < field[3] + 32.0,
+            "{look}: the list is not by the caret: {at}"
+        ),
+        // a narrow window holds the list within its margin, wider than what is left of it
+        _ => assert!(
+            list[1] > field[1]
+                && list[1] <= field[3] + 8.0
+                && (width < 768 || list[0] >= field[0] - 0.5),
+            "{look}: the list is not below the caret in the field: {at}"
+        ),
+    }
+}
+
+async fn candidates_by_the_caret(page: Arc<Page>, server: Arc<Server>) {
+    const VALUE_JS: &str = "return document.querySelector('#positive').value;";
+    // (window, what is written before, where the list is to be)
+    for (width, height, before, case) in [
+        (1280, 720, "", "the first line"),
+        (375, 812, "", "the first line"),
+        (375, 812, "a lighthouse on a cliff, waves", "the right edge"),
+        (
+            375,
+            812,
+            "one\ntwo\nthree\nfour\nfive\nsix",
+            "a field scrolled",
+        ),
+        (375, 420, "", "the bottom of the window"),
+    ] {
+        let look = format!("{width}x{height}, {case}");
+        page.look("dark", width, height).await;
+        open(&page, &server).await;
+        page.js(
+            "const field = document.querySelector('#positive'); field.focus(); \
+             field.scrollIntoView({block: 'center'});",
+            Value::Null,
+        )
+        .await;
+        let keys = typed_after(before);
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+        page.keys(&keys).await;
+        let at = page
+            .until("the candidates open", LIST_JS, Value::Null)
+            .await;
+        assert_by_the_caret(&at, width, case, &look);
+        if case == "the first line" {
+            // chosen, then undone as typing is
+            page.keys(&["\u{E007}"]).await;
+            let chosen = page.js(VALUE_JS, Value::Null).await;
+            assert_eq!(chosen, "sunset, ocean, ", "{look}: the set is not put in");
+            page.chord(&[CONTROL, "z"]).await;
+            let undone = page.js(VALUE_JS, Value::Null).await;
+            assert_eq!(undone, "sea", "{look}: the choice is not undone");
+        }
+        page.js(
+            "const field = document.querySelector('#positive'); field.select(); \
+             document.execCommand('delete');",
+            Value::Null,
+        )
+        .await;
+    }
+}
+
 async fn drawn_in_a_narrow_window(page: Arc<Page>, server: Arc<Server>) {
     page.look("light", 375, 812).await;
     open(&page, &server).await;
@@ -992,6 +1121,15 @@ async fn prepare(painter: &Painter, server: &Server) {
         .await
         .unwrap();
     assert_eq!(answer.status(), 200, "the override is kept");
+
+    // a prompt set, which the completion offers without a dictionary
+    let answer = http
+        .post(server.url("/api/sets"))
+        .json(&json!({"label": "Seaside", "reading": "うみべ", "body": "sunset, ocean"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 201, "the set is kept");
 
     // the seeds follow the first, 1
     painter.fail(1 + DRAWN as u64);

@@ -33,6 +33,22 @@ export const MODELS: Model[] = [
     gacha: { cut: 0.4 },
   },
   {
+    id: "plain-krea",
+    family: "krea2",
+    name: "Plain Krea",
+    available: true,
+    missing: [],
+    recommended: {
+      width: 1024,
+      height: 1024,
+      steps: 8,
+      cfg: 1,
+      sampler: "euler",
+      scheduler: "simple",
+    },
+    gacha: { cut: 0.4 },
+  },
+  {
     id: "tall-xl",
     family: "sdxl",
     name: "Tall XL",
@@ -60,6 +76,14 @@ function json(payload: unknown, status = 200): Response {
 function aborted(): Error {
   return new DOMException("aborted", "AbortError");
 }
+
+/** The romaji of the readings of the stand-in's tags. */
+const ROMAJI: Record<string, string> = {
+  あかがみ: "akagami",
+  ちょうはつ: "chouhatsu",
+  えがお: "egao",
+  ゆうやけ: "yuuyake",
+};
 
 /** The tags of the stand-in's dictionary: a name, its Japanese name, reading and slot. */
 const TAGS: [string, string, string, string][] = [
@@ -117,6 +141,23 @@ export class FakeDesk {
   };
   /** The user's overrides, the last changed first. */
   own: { name: string; values: TagValues }[] = [];
+  /** The user's prompt sets. */
+  sets: { id: number; label: string; reading: string | null; body: string }[] =
+    [];
+  /** Lookups held until they are let go, by what was typed. */
+  #waits = new Map<string, Promise<void>>();
+
+  /** Holds the answer to a lookup of `typed` until what this returns is called. */
+  hold(typed: string): () => void {
+    let release!: () => void;
+    this.#waits.set(
+      typed,
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    return () => release();
+  }
 
   /** Has the dictionary be in use: the latest when `current`. */
   installed(current: boolean): void {
@@ -160,6 +201,42 @@ export class FakeDesk {
     };
   }
 
+  /** How the stand-in reads a prompt and what a family is sent: tags by their names, weights
+   * as `(x:w)` alone. */
+  #read(prompt: string, weights: boolean) {
+    const items = prompt
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part !== "")
+      .map((part) => {
+        const weighted = /^\((.*):([\d.]+)\)$/.exec(part);
+        const text = weighted?.[1] ?? part;
+        const name = text.replace(/ /g, "_");
+        const known =
+          TAGS.some(([tag]) => tag === name) &&
+          this.tagStatus.installed !== null;
+        return {
+          kind: known ? "tag" : "text",
+          text,
+          ...(known ? { name, type: "general" } : {}),
+          weight: weighted ? Number(weighted[2]) : 1,
+          break: false,
+        };
+      });
+    const sent = items
+      .map((item) =>
+        weights && item.weight !== 1
+          ? `(${item.text}:${item.weight})`
+          : item.text,
+      )
+      .join(", ");
+    return {
+      items,
+      sent,
+      weights_left_out: !weights && items.some((item) => item.weight !== 1),
+    };
+  }
+
   #tags(
     route: string,
     searchParams: URLSearchParams,
@@ -169,6 +246,23 @@ export class FakeDesk {
     switch (route) {
       case "GET /api/tags/dictionary":
         return json(structuredClone(this.tagStatus));
+      case "POST /api/prompts/preview": {
+        const asked = body as {
+          model: string;
+          positive: string;
+          negative: string;
+        };
+        const family =
+          MODELS.find((model) => model.id === asked.model)?.family ?? "sdxl";
+        const weights = family === "sdxl" || family === "anima";
+        return json({
+          model: asked.model,
+          family,
+          weights,
+          positive: this.#read(asked.positive, weights),
+          negative: this.#read(asked.negative, weights),
+        });
+      }
       case "POST /api/tags/dictionary/fetch":
         if (this.tagStatus.fetch.state === "running") {
           return json({ error: "a fetch runs" }, 409);
@@ -188,14 +282,34 @@ export class FakeDesk {
         return new Response(null, { status: 204 });
       case "GET /api/tags/suggest": {
         const typed = (searchParams.get("q") ?? "").toLowerCase();
+        const words = typed.replace(/[ _]+/g, "_");
         const found = TAGS.filter(
           ([tag, ja, reading]) =>
             this.tagStatus.installed !== null &&
-            (tag.includes(typed) ||
+            (tag.includes(words) ||
               ja.includes(typed) ||
-              reading.includes(typed)),
-        ).map(([tag]) => ({ ...this.#detail(tag)!, matched: "name" }));
-        return json({ suggestions: found });
+              reading.includes(typed) ||
+              ROMAJI[reading]?.startsWith(typed)),
+        ).map(([tag]) => ({
+          ...this.#detail(tag)!,
+          matched: "name",
+          insert: tag.replace(/_/g, " "),
+        }));
+        const sets = this.sets
+          .filter(
+            (set) =>
+              set.label.toLowerCase().startsWith(typed) ||
+              (set.reading ?? "").startsWith(typed),
+          )
+          .map((set) => ({
+            kind: "set",
+            id: set.id,
+            label: set.label,
+            reading: set.reading,
+            matched: "label",
+            insert: set.body,
+          }));
+        return json({ suggestions: [...sets, ...found] });
       }
       case "GET /api/tags/entry": {
         const detail = this.#detail(name);
@@ -340,6 +454,13 @@ export class FakeDesk {
     const before = Number(searchParams.get("before") ?? Infinity);
     const id = Number(pathname.split("/")[3]);
     const route = `${method} ${pathname.replace(/\/\d+/, "/:id")}`;
+    const waiting =
+      route === "GET /api/tags/suggest"
+        ? this.#waits.get(searchParams.get("q") ?? "")
+        : undefined;
+    if (waiting !== undefined) {
+      await waiting;
+    }
     const tags = this.#tags(route, searchParams, body);
     if (tags !== null) {
       return tags;

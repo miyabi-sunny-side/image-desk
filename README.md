@@ -71,6 +71,13 @@ opens fitted to the window or at its own size, and 保存 downloads the PNG.
 Each gacha can be cancelled, deleted (its finished pictures stay), or put back into the form to
 draw again. The page follows the server, so what it shows stays as it is after a reload.
 
+As you write a prompt, the item at the caret (after the last comma or line break) is looked
+up in the tag dictionary and among your prompt sets, by romaji, kana or English, and the
+candidates open by the caret. Choosing one puts it in place of what you typed, with a comma to
+go on from; choosing a set puts in its whole prompt, and the browser's undo takes either back.
+Below the prompts, the page shows the text the chosen model is sent, the items read as tags
+underlined, and tells when the model reads no weights.
+
 The settings (設定, from the menu, at `/settings`) fetch, update or remove the
 [tag dictionary](#tag-dictionary) and show its progress, which the header also tells while a
 fetch runs, wherever the page is. Below, you find a tag as you type and keep your own Japanese
@@ -84,6 +91,8 @@ to the dictionary. The page works the same without a dictionary.
 | <kbd>f</kbd> | Ask for the finished picture, or open it once it is drawn |
 | <kbd>i</kbd> | Go to the prompt |
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Draw, from the form |
+| <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>Ctrl</kbd>+<kbd>J</kbd> <kbd>K</kbd>, <kbd>Enter</kbd> or <kbd>Tab</kbd>, <kbd>Esc</kbd> | While candidates are open: move among them, choose one, close them |
+| <kbd>Ctrl</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> (<kbd>⌥</kbd><kbd>⌘</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> on macOS) | Raise or lower the weight of the item at the caret by 0.1 |
 | <kbd>Esc</kbd> | Close, or leave the form for the candidates |
 | <kbd>?</kbd> | List the keys |
 

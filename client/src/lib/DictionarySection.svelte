@@ -5,7 +5,7 @@
   import { dictionary } from "./dictionary.svelte";
   import Icon from "./Icon.svelte";
   import { amount, sourceName, stageName, standing } from "./tagwords";
-  import { when } from "./words";
+  import { onDate } from "./words";
 
   let removing = $state(false);
   let removeButton = $state<HTMLButtonElement | undefined>();
@@ -60,7 +60,7 @@
         <dt>語数</dt>
         <dd>{status.installed.tags.toLocaleString("en-US")} 語</dd>
         <dt>作成</dt>
-        <dd>{when(status.installed.built, Date.now())}</dd>
+        <dd>{onDate(status.installed.built)}</dd>
       {/if}
       {#if !status.current}
         <dt>最新の版</dt>

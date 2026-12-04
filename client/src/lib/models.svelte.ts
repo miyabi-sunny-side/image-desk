@@ -19,6 +19,11 @@ const FAMILIES: [string, string][] = [
   ["moss-image", "MOSS-Image"],
 ];
 
+/** The name the makers of `family` use. */
+export function familyLabel(family: string): string {
+  return FAMILIES.find(([name]) => name === family)?.[1] ?? family;
+}
+
 /** `wanted` while it can be drawn with, else the first model that can be; null if none can. */
 export function pick(list: Model[], wanted: string | null): string | null {
   const usable = list.filter((model) => model.available);

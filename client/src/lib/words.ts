@@ -80,3 +80,18 @@ export function when(time: number, now: number): string {
   }
   return clock;
 }
+
+/** `time` (Unix time in milliseconds) as its date and time, in full. */
+export function onDate(time: number): string {
+  const at = new Date(time);
+  return `${at.getFullYear()}/${two(at.getMonth() + 1)}/${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
+}
+
+/** How many posts a tag has, short: in 万 from ten thousand. */
+export function postCount(posts: number): string {
+  if (posts < 10_000) {
+    return posts.toLocaleString("en-US");
+  }
+  const man = posts / 10_000;
+  return man < 10 ? `${man.toFixed(1)}万` : `${Math.round(man)}万`;
+}

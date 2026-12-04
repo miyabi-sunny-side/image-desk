@@ -1,0 +1,213 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  confirmed,
+  fragment,
+  placed,
+  pieces,
+  reweighed,
+  type Edit,
+} from "./prompting";
+
+/** `text` with the caret where `|` is. */
+function at(written: string): [string, number] {
+  return [written.replace("|", ""), written.indexOf("|")];
+}
+
+/** What `edit` makes of `text`, with the caret shown as `|`. */
+function applied(text: string, edit: Edit | null): string {
+  if (edit === null) {
+    return "(nothing)";
+  }
+  const made = text.slice(0, edit.from) + edit.insert + text.slice(edit.to);
+  return made.slice(0, edit.caret) + "|" + made.slice(edit.caret);
+}
+
+describe("the item typed", () => {
+  it("is what is written after the last comma or line break before the caret", () => {
+    expect(fragment(...at("aka|"))).toEqual({ start: 0, end: 3, query: "aka" });
+    expect(fragment(...at("red hair, ega|"))).toEqual({
+      start: 10,
+      end: 13,
+      query: "ega",
+    });
+    expect(fragment(...at("sky\nうみ|"))).toEqual({
+      start: 4,
+      end: 6,
+      query: "うみ",
+    });
+    expect(fragment(...at("red hair, blue sk|y"))).toEqual({
+      start: 10,
+      end: 18,
+      query: "blue sk",
+    });
+  });
+
+  it("leaves out the spaces and brackets it begins with, and nothing typed is no item", () => {
+    expect(fragment(...at("a, (red ha|"))?.query).toBe("red ha");
+    expect(fragment(...at("a, ((smi|"))?.query).toBe("smi");
+    expect(fragment(...at("a, |"))).toBeNull();
+    expect(fragment(...at("|"))).toBeNull();
+    expect(fragment(...at("a,   |"))).toBeNull();
+  });
+
+  it("does not take an escaped comma for a separator", () => {
+    expect(fragment(...at("tag a\\, b|"))?.query).toBe("tag a\\, b");
+    expect(fragment(...at("x\\\\, sm|"))?.query, "an escaped backslash").toBe(
+      "sm",
+    );
+  });
+
+  it("stops before a weight or a bracket that follows the caret", () => {
+    expect(fragment(...at("(red ha|ir:1.2)"))).toEqual({
+      start: 1,
+      end: 9,
+      query: "red ha",
+    });
+  });
+});
+
+describe("a candidate confirmed", () => {
+  it("takes the place of what was typed, with a separator to go on from", () => {
+    const [text, caret] = at("aka|");
+    expect(
+      applied(text, confirmed(text, fragment(text, caret)!, "red hair")),
+    ).toBe("red hair, |");
+  });
+
+  it("does not write a second separator where one follows", () => {
+    const [text, caret] = at("ega|, sky");
+    expect(
+      applied(text, confirmed(text, fragment(text, caret)!, "smile")),
+    ).toBe("smile, |sky");
+    const [tight, place] = at("ega|,sky");
+    expect(
+      applied(tight, confirmed(tight, fragment(tight, place)!, "smile")),
+    ).toBe("smile, |sky");
+  });
+
+  it("writes the separator before a line break, and keeps the rest of the item that follows", () => {
+    const [text, caret] = at("ega|\nsky");
+    expect(
+      applied(text, confirmed(text, fragment(text, caret)!, "smile")),
+    ).toBe("smile, |\nsky");
+    const [weighted, place] = at("(red ha|:1.2), sky");
+    expect(
+      applied(
+        weighted,
+        confirmed(weighted, fragment(weighted, place)!, "red hair"),
+      ),
+    ).toBe("(red hair|:1.2), sky");
+  });
+
+  it("puts a set's prompt in whole", () => {
+    const [text, caret] = at("sky, my se|");
+    expect(
+      applied(
+        text,
+        confirmed(text, fragment(text, caret)!, "red hair, (smile:1.2)"),
+      ),
+    ).toBe("sky, red hair, (smile:1.2), |");
+  });
+});
+
+describe("the weight of the item at the caret", () => {
+  const up = (written: string) => {
+    const [text, caret] = at(written);
+    return applied(text, reweighed(text, caret, 1));
+  };
+  const down = (written: string) => {
+    const [text, caret] = at(written);
+    return applied(text, reweighed(text, caret, -1));
+  };
+
+  it("goes up and down by 0.1, written as the server reads it", () => {
+    expect(up("sky, red h|air, smile")).toBe("sky, (red hair:1.1)|, smile");
+    expect(up("(red h|air:1.2)")).toBe("(red hair:1.3)|");
+    expect(down("(red h|air:1.2)")).toBe("(red hair:1.1)|");
+    expect(down("red h|air")).toBe("(red hair:0.9)|");
+  });
+
+  it("takes the brackets off once it is 1 again", () => {
+    expect(down("a, (red h|air:1.1), b")).toBe("a, red hair|, b");
+    expect(up("(sk|y:0.9)")).toBe("sky|");
+  });
+
+  it("reads (x) and its nesting as 1.1 each, and writes them as a number", () => {
+    expect(up("(red h|air)")).toBe("(red hair:1.2)|");
+    expect(down("(red h|air)")).toBe("red hair|");
+    expect(up("((red h|air))")).toBe("(red hair:1.3)|");
+    expect(up("(((sk|y)))")).toBe("(sky:1.4)|");
+  });
+
+  it("weighs the group the caret is in, and keeps brackets that are part of the text", () => {
+    expect(up("(red hair, blue e|yes:0.8)")).toBe("(red hair, blue eyes:0.9)|");
+    expect(up("akagi (kanc|olle), sky")).toBe("(akagi (kancolle):1.1)|, sky");
+  });
+
+  it("goes on from where a step left the caret, just after the brackets", () => {
+    expect(up("(red hair:1.1)|")).toBe("(red hair:1.2)|");
+    expect(down("a, (red hair:1.1)|, b")).toBe("a, red hair|, b");
+    expect(up("(red hair, blue eyes:0.8)|")).toBe("(red hair, blue eyes:0.9)|");
+    expect(up("((sky:1.2))|")).toBe("(sky:1.4)|");
+  });
+
+  it("stays within 0.1 and 3, and does nothing where there is no item", () => {
+    expect(down("(sk|y:0.1)")).toBe("(sky:0.1)|");
+    expect(up("(sk|y:3)")).toBe("(sky:3)|");
+    const [text, caret] = at("a, |, b");
+    expect(reweighed(text, caret, 1)).toBeNull();
+  });
+});
+
+describe("the list placed by the caret", () => {
+  const window = { width: 375, height: 812 };
+
+  it("opens below the caret, from its left", () => {
+    expect(
+      placed({ x: 40, y: 200, line: 24 }, { width: 300, height: 200 }, window),
+    ).toEqual({
+      left: 40,
+      top: 228,
+      above: false,
+    });
+  });
+
+  it("stays within the window at the right edge", () => {
+    expect(
+      placed({ x: 300, y: 200, line: 24 }, { width: 300, height: 200 }, window)
+        .left,
+    ).toBe(375 - 8 - 300);
+    expect(
+      placed({ x: 0, y: 200, line: 24 }, { width: 400, height: 200 }, window)
+        .left,
+    ).toBe(8);
+  });
+
+  it("opens above the caret when below would leave the window and above is roomier", () => {
+    expect(
+      placed({ x: 40, y: 700, line: 24 }, { width: 300, height: 200 }, window),
+    ).toEqual({
+      left: 40,
+      top: 496,
+      above: true,
+    });
+  });
+});
+
+describe("the text sent, piece by piece", () => {
+  it("is cut where the items are, a line break where one follows", () => {
+    expect(
+      pieces("red hair, (smile:1.2)\nsky", [
+        { break: false },
+        { break: true },
+        { break: false },
+      ]),
+    ).toEqual(["red hair", "(smile:1.2)", "sky"]);
+  });
+
+  it("is not cut when it cannot be told apart item by item", () => {
+    expect(pieces("a, b, c", [{ break: false }, { break: false }])).toBeNull();
+    expect(pieces("", [])).toEqual([]);
+  });
+});

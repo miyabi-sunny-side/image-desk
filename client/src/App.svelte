@@ -10,6 +10,10 @@
   import FinalViewer from "./lib/FinalViewer.svelte";
   import GachaFeed from "./lib/GachaFeed.svelte";
   import GachaForm from "./lib/GachaForm.svelte";
+  import { dictionary } from "./lib/dictionary.svelte";
+  import { follow, go, router } from "./lib/router.svelte";
+  import Settings from "./lib/Settings.svelte";
+  import { stageName } from "./lib/tagwords";
   import { moved, type Way } from "./lib/grid";
   import Header from "./lib/Header.svelte";
   import { action, editable } from "./lib/keys";
@@ -32,8 +36,35 @@
   $effect(() => {
     void loadDesk();
     void feed.start();
-    return () => feed.stop();
+    dictionary.start();
+    const following = follow();
+    return () => {
+      feed.stop();
+      dictionary.stop();
+      following();
+    };
   });
+
+  /** A fetch of the tag dictionary running, told in the header wherever the page is. */
+  const activity = $derived.by(() => {
+    const progress = dictionary.status?.fetch;
+    if (progress === undefined || progress.state !== "running") {
+      return null;
+    }
+    // the share is of the stage, so the stage is told with it
+    const stage =
+      progress.stage === null ? "準備中" : stageName(progress.stage);
+    const share = dictionary.share;
+    return share === null
+      ? `辞典 ${stage}`
+      : `辞典 ${stage} ${Math.round(share * 100)}%`;
+  });
+
+  /** Back to the gachas: the keys go on from the cell they act on there. */
+  function home() {
+    go("gacha");
+    void focusCell("candidates", feed.current);
+  }
 
   // the times of the gachas are told against a clock that moves
   $effect(() => {
@@ -167,8 +198,11 @@
       openKeys();
       return;
     }
-    // dialogs and the menu answer their own keys
-    if (document.querySelector('[aria-modal="true"], nav.menu') !== null) {
+    // dialogs and the menu answer their own keys; the keys of the list are the gachas'
+    if (
+      document.querySelector('[aria-modal="true"], nav.menu') !== null ||
+      router.screen !== "gacha"
+    ) {
       return;
     }
     if (editable(target)) {
@@ -250,9 +284,25 @@
   <title>image-desk</title>
 </svelte:head>
 
-<Header onkeys={(back) => openKeys(back)} />
+<Header
+  onkeys={(back) => openKeys(back)}
+  onhome={home}
+  {activity}
+  screens={[
+    {
+      label: "設定",
+      current: router.screen === "settings",
+      onopen: () => go("settings"),
+    },
+  ]}
+/>
 
-<main class="content desk" data-state={desk.state}>
+<main
+  class="content desk"
+  class:gacha={router.screen === "gacha"}
+  data-state={desk.state}
+  data-screen={router.screen}
+>
   {#if desk.state === "loading"}
     <p class="state">
       <span class="spinner" aria-hidden="true"></span>読み込み中…
@@ -264,6 +314,8 @@
         再試行
       </button>
     </div>
+  {:else if router.screen === "settings"}
+    <Settings />
   {:else}
     <aside class="side">
       <GachaForm />
@@ -291,7 +343,7 @@
 {/if}
 
 {#if keysOpen}
-  <KeysModal onclose={closeKeys} />
+  <KeysModal screen={router.screen} onclose={closeKeys} />
 {/if}
 
 <style lang="sass">
@@ -308,7 +360,7 @@
 
   // wide windows hold the form beside the pictures (DESIGN.md, ガチャの画面)
   @media (min-width: 1024px)
-    .desk[data-state="ready"]
+    .desk.gacha[data-state="ready"]
       display: grid
       grid-template-columns: 400px minmax(0, 1fr)
       align-items: start

@@ -2,10 +2,22 @@
   import Icon from "./Icon.svelte";
   import ThemeModal from "./ThemeModal.svelte";
 
-  /** Opens the list of the keys of the page, from the menu: the keys go back to the menu
-   * button once it closes. */
-  let { onkeys }: { onkeys?: (back: HTMLElement | undefined) => void } =
-    $props();
+  let {
+    onkeys,
+    screens = [],
+    onhome,
+    activity = null,
+  }: {
+    /** Opens the list of the keys of the page, from the menu: the keys go back to the menu
+     * button once it closes. */
+    onkeys?: (back: HTMLElement | undefined) => void;
+    /** The screens the menu leads to, the one shown marked. */
+    screens?: { label: string; current: boolean; onopen: () => void }[];
+    /** Shows the home screen without loading the page anew. */
+    onhome?: () => void;
+    /** What runs in the background, told beside the menu while it runs. */
+    activity?: string | null;
+  } = $props();
 
   let menuOpen = $state(false);
   let themeOpen = $state(false);
@@ -24,6 +36,24 @@
   function openKeys() {
     menuOpen = false;
     onkeys?.(menuButton);
+  }
+
+  function openScreen(onopen: () => void) {
+    menuOpen = false;
+    onopen();
+  }
+
+  function home(event: MouseEvent) {
+    if (
+      onhome === undefined ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    ) {
+      return;
+    }
+    event.preventDefault();
+    onhome();
   }
 
   function closeTheme() {
@@ -51,7 +81,12 @@
 <svelte:window {onkeydown} />
 
 <header>
-  <a class="title" href="/">image-desk</a>
+  <a class="title" href="/" onclick={home}>image-desk</a>
+  {#if activity !== null}
+    <span class="activity" role="status">
+      <span class="spinner" aria-hidden="true"></span>{activity}
+    </span>
+  {/if}
   <div class="menu-wrapper" {onfocusout}>
     <button
       class="icon-btn"
@@ -80,6 +115,16 @@
             キー操作
           </button>
         {/if}
+        {#each screens as screen (screen.label)}
+          <button
+            class="menu-item"
+            type="button"
+            aria-current={screen.current ? "page" : undefined}
+            onclick={() => openScreen(screen.onopen)}
+          >
+            {screen.label}
+          </button>
+        {/each}
       </nav>
     {/if}
   </div>
@@ -107,6 +152,20 @@
     font-weight: 500
     color: var(--c-on-surface)
     text-decoration: none
+
+  // what runs in the background: no control, told before the menu
+  .activity
+    display: inline-flex
+    align-items: center
+    margin-left: auto
+    margin-right: var(--sp-2)
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+    white-space: nowrap
+
+    .spinner
+      width: 0.9rem
+      height: 0.9rem
 
   .menu-wrapper
     position: relative
@@ -151,4 +210,7 @@
 
     &:hover
       background: var(--c-hover-1)
+
+    &[aria-current="page"]
+      box-shadow: inset 2px 0 0 var(--c-accent)
 </style>

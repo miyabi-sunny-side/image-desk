@@ -201,6 +201,12 @@ impl Page {
             .await;
     }
 
+    /// Goes back a step in the history of the browser, as its Back button does.
+    pub async fn back(&self) {
+        let url = format!("{}/back", self.session);
+        self.send(reqwest::Method::POST, &url, &json!({})).await;
+    }
+
     /// Runs `script` as the body of a function on the page, which is given `args` as
     /// `arguments`, and answers with what it returns (a promise is waited for).
     pub async fn js(&self, script: &str, args: Value) -> Value {

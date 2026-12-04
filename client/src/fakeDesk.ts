@@ -9,6 +9,10 @@ import type {
   Gacha,
   JobState,
   Model,
+  TagDetail,
+  TagProgress,
+  TagStatus,
+  TagValues,
 } from "./lib/api";
 
 export const MODELS: Model[] = [
@@ -57,6 +61,28 @@ function aborted(): Error {
   return new DOMException("aborted", "AbortError");
 }
 
+/** The tags of the stand-in's dictionary: a name, its Japanese name, reading and slot. */
+const TAGS: [string, string, string, string][] = [
+  ["red_hair", "赤髪", "あかがみ", "appearance:hair"],
+  ["long_hair", "長髪", "ちょうはつ", "appearance:hair"],
+  ["smile", "笑顔", "えがお", "expression:face"],
+  ["sunset", "夕焼け", "ゆうやけ", "background:sky"],
+];
+
+function progress(more: Partial<TagProgress> = {}): TagProgress {
+  return {
+    state: "idle",
+    stage: null,
+    source: null,
+    done: 0,
+    total: 0,
+    error: null,
+    started: null,
+    finished: null,
+    ...more,
+  };
+}
+
 export class FakeDesk {
   gachas: Gacha[] = [];
   finals: Final[] = [];
@@ -71,6 +97,159 @@ export class FakeDesk {
   /** The bodies of what was sent, by method and path. */
   sent: { method: string; path: string; body: unknown }[] = [];
   #polls: (() => void)[] = [];
+  /** Where the tag dictionary stands, as the stand-in tells it. */
+  tagStatus: TagStatus = {
+    installed: null,
+    latest: "1-abc",
+    current: false,
+    restricted_categories: false,
+    sources: [
+      {
+        name: "taxonomy",
+        url: "https://example.com/taxonomy.parquet",
+        sha256: "0".repeat(64),
+        size: 1,
+        license: "CC BY 4.0",
+        home: "https://example.com/taxonomy",
+      },
+    ],
+    fetch: progress(),
+  };
+  /** The user's overrides, the last changed first. */
+  own: { name: string; values: TagValues }[] = [];
+
+  /** Has the dictionary be in use: the latest when `current`. */
+  installed(current: boolean): void {
+    this.tagStatus.installed = {
+      version: current ? "1-abc" : "0-old",
+      built: Date.now(),
+      tags: 152648,
+    };
+    this.tagStatus.current = current;
+  }
+
+  /** Has the fetch be where `more` says. */
+  fetching(more: Partial<TagProgress>): void {
+    this.tagStatus.fetch = progress(more);
+  }
+
+  #detail(name: string): TagDetail | null {
+    const known = TAGS.find(([tag]) => tag === name);
+    const own = this.own.find((one) => one.name === name)?.values ?? null;
+    if (known === undefined && own === null) {
+      return null;
+    }
+    const dictionary =
+      known === undefined || this.tagStatus.installed === null
+        ? null
+        : { ja: known[1], reading: known[2], slot: known[3] };
+    return {
+      kind: "tag",
+      name,
+      type: dictionary === null ? "custom" : "general",
+      category: (own?.slot ?? dictionary?.slot ?? "other:custom").split(":")[0],
+      slot: own?.slot ?? dictionary?.slot ?? "other:custom",
+      posts: 1000,
+      ja: own?.ja ?? dictionary?.ja ?? null,
+      reading: own?.reading ?? dictionary?.reading ?? null,
+      overridden: own !== null,
+      aliases: [],
+      ja_more: [],
+      dictionary,
+      override: own,
+    };
+  }
+
+  #tags(
+    route: string,
+    searchParams: URLSearchParams,
+    body: unknown,
+  ): Response | null {
+    const name = searchParams.get("name") ?? "";
+    switch (route) {
+      case "GET /api/tags/dictionary":
+        return json(structuredClone(this.tagStatus));
+      case "POST /api/tags/dictionary/fetch":
+        if (this.tagStatus.fetch.state === "running") {
+          return json({ error: "a fetch runs" }, 409);
+        }
+        this.fetching({
+          state: "running",
+          stage: "fetching",
+          source: "taxonomy",
+        });
+        return json(structuredClone(this.tagStatus), 202);
+      case "POST /api/tags/dictionary/cancel":
+        this.fetching({ state: "stopped" });
+        return json(structuredClone(this.tagStatus));
+      case "DELETE /api/tags/dictionary":
+        this.tagStatus.installed = null;
+        this.tagStatus.current = false;
+        return new Response(null, { status: 204 });
+      case "GET /api/tags/suggest": {
+        const typed = (searchParams.get("q") ?? "").toLowerCase();
+        const found = TAGS.filter(
+          ([tag, ja, reading]) =>
+            this.tagStatus.installed !== null &&
+            (tag.includes(typed) ||
+              ja.includes(typed) ||
+              reading.includes(typed)),
+        ).map(([tag]) => ({ ...this.#detail(tag)!, matched: "name" }));
+        return json({ suggestions: found });
+      }
+      case "GET /api/tags/entry": {
+        const detail = this.#detail(name);
+        return detail === null
+          ? json({ error: `there is no tag ${name}` }, 404)
+          : json(detail);
+      }
+      case "GET /api/tags/categories":
+        return json({
+          categories: [
+            {
+              id: "appearance",
+              count: 2,
+              slots: [{ id: "appearance:hair", count: 2 }],
+            },
+            {
+              id: "expression",
+              count: 1,
+              slots: [{ id: "expression:face", count: 1 }],
+            },
+          ],
+        });
+      case "GET /api/tags/overrides":
+        return json({
+          overrides: this.own.map((one) => this.#detail(one.name)),
+        });
+      case "PUT /api/tags/overrides": {
+        const given = body as { name: string } & Partial<TagValues>;
+        if (
+          given.reading !== undefined &&
+          !/^[ぁ-んァ-ンー]+$/.test(given.reading ?? "")
+        ) {
+          return json({ error: "reading: write it in kana" }, 400);
+        }
+        this.own = [
+          {
+            name: given.name,
+            values: {
+              ja: given.ja ?? null,
+              reading: given.reading ?? null,
+              slot: given.slot ?? null,
+            },
+          },
+          ...this.own.filter((one) => one.name !== given.name),
+        ];
+        return json(this.#detail(given.name));
+      }
+      case "DELETE /api/tags/overrides":
+        this.own = this.own.filter((one) => one.name !== name);
+        return new Response(null, { status: 204 });
+      default:
+        return null;
+    }
+  }
   #id = 100;
 
   readonly fetch = vi.fn<typeof fetch>((input, init) =>
@@ -161,6 +340,10 @@ export class FakeDesk {
     const before = Number(searchParams.get("before") ?? Infinity);
     const id = Number(pathname.split("/")[3]);
     const route = `${method} ${pathname.replace(/\/\d+/, "/:id")}`;
+    const tags = this.#tags(route, searchParams, body);
+    if (tags !== null) {
+      return tags;
+    }
     switch (route) {
       case "GET /api/info":
         return this.infoDown

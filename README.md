@@ -70,6 +70,12 @@ opens fitted to the window or at its own size, and 保存 downloads the PNG.
 Each gacha can be cancelled, deleted (its finished pictures stay), or put back into the form to
 draw again. The page follows the server, so what it shows stays as it is after a reload.
 
+The settings (設定, from the menu, at `/settings`) fetch, update or remove the
+[tag dictionary](#tag-dictionary) and show its progress, which the header also tells while a
+fetch runs, wherever the page is. Below, you find a tag as you type and keep your own Japanese
+name, reading and slot for it, shown beside the dictionary's; leaving a field empty gives it back
+to the dictionary. The page works the same without a dictionary.
+
 | Key | What it does |
 | --- | --- |
 | <kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd>, arrows | Move among the candidates and the finished pictures; in an open one, go to the one before or after |

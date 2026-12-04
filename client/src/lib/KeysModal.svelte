@@ -1,11 +1,15 @@
 <script lang="ts">
-  import { SHORTCUTS } from "./keys";
+  import { GROUPS, SHORTCUTS } from "./keys";
   import Modal from "./Modal.svelte";
 
-  let { onclose }: { onclose: () => void } = $props();
+  let {
+    screen = "gacha",
+    onclose,
+  }: { screen?: keyof typeof GROUPS; onclose: () => void } = $props();
 
+  // the keys of the screen shown
   const groups = $derived(
-    [...new Set(SHORTCUTS.map((shortcut) => shortcut.group))].map((group) => ({
+    GROUPS[screen].map((group) => ({
       group,
       shortcuts: SHORTCUTS.filter((shortcut) => shortcut.group === group),
     })),

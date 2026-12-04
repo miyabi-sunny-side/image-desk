@@ -252,3 +252,139 @@ export function finalPicture(id: number): string {
 export function finalSmall(id: number): string {
   return `/api/finals/${id}/small`;
 }
+
+/** Where a fetch of the tag dictionary stands (`fetch` of `GET /api/tags/dictionary`). */
+export interface TagProgress {
+  state: "idle" | "running" | "done" | "failed" | "stopped";
+  stage: "fetching" | "unpacking" | "reading" | "writing" | "installing" | null;
+  /** The source being fetched. */
+  source: string | null;
+  done: number;
+  total: number;
+  error: string | null;
+  started: number | null;
+  finished: number | null;
+}
+
+/** A source of the tag dictionary, where it comes from and under what license. */
+export interface TagSource {
+  name: string;
+  url: string;
+  sha256: string;
+  size: number;
+  license: string;
+  home: string | null;
+}
+
+/** Where the tag dictionary stands (`GET /api/tags/dictionary`). */
+export interface TagStatus {
+  /** The dictionary in use: its version, when it was made, and how many tags are shown. */
+  installed: { version: string; built: number; tags: number } | null;
+  /** The version this build pins. */
+  latest: string;
+  /** Whether the dictionary in use is the one pinned. */
+  current: boolean;
+  restricted_categories: boolean;
+  sources: TagSource[];
+  fetch: TagProgress;
+}
+
+/** A tag, with the user's overrides over the dictionary. */
+export interface Tag {
+  kind: "tag";
+  name: string;
+  type: string;
+  category: string;
+  slot: string;
+  posts: number;
+  ja: string | null;
+  reading: string | null;
+  overridden: boolean;
+}
+
+/** A tag a search found, and what of it was found. */
+export interface Suggestion extends Tag {
+  matched: "name" | "alias" | "ja" | "reading";
+}
+
+/** The Japanese name, reading and slot of a tag, each where it is given. */
+export interface TagValues {
+  ja: string | null;
+  reading: string | null;
+  slot: string | null;
+}
+
+/** A tag with all that is known of it (`GET /api/tags/entry`). */
+export interface TagDetail extends Tag {
+  aliases: string[];
+  ja_more: string[];
+  /** What the dictionary says, for a tag it has. */
+  dictionary: TagValues | null;
+  /** What the user said. */
+  override: TagValues | null;
+}
+
+/** A category of the tags, its slots and how many tags they hold. */
+export interface TagCategory {
+  id: string;
+  count: number;
+  slots: { id: string; count: number }[];
+}
+
+export function fetchTagStatus(signal?: AbortSignal): Promise<TagStatus> {
+  return requestJson("/api/tags/dictionary", signal);
+}
+
+export function startTagFetch(): Promise<TagStatus> {
+  return send("POST", "/api/tags/dictionary/fetch");
+}
+
+export function cancelTagFetch(): Promise<TagStatus> {
+  return send("POST", "/api/tags/dictionary/cancel");
+}
+
+export async function deleteTagDictionary(): Promise<void> {
+  await send("DELETE", "/api/tags/dictionary");
+}
+
+export async function suggestTags(
+  typed: string,
+  signal?: AbortSignal,
+): Promise<Suggestion[]> {
+  const query = new URLSearchParams({ q: typed, limit: "10" });
+  const answer = await requestJson<{ suggestions: Suggestion[] }>(
+    `/api/tags/suggest?${query}`,
+    signal,
+  );
+  return answer.suggestions;
+}
+
+export function fetchTagEntry(name: string): Promise<TagDetail> {
+  return requestJson(`/api/tags/entry?${new URLSearchParams({ name })}`);
+}
+
+export async function fetchTagCategories(): Promise<TagCategory[]> {
+  const answer = await requestJson<{ categories: TagCategory[] }>(
+    "/api/tags/categories",
+  );
+  return answer.categories;
+}
+
+export async function fetchOverrides(): Promise<TagDetail[]> {
+  const answer = await requestJson<{ overrides: TagDetail[] }>(
+    "/api/tags/overrides",
+  );
+  return answer.overrides;
+}
+
+/** Keeps the user's values of tag `name`: what is left out is the dictionary's. */
+export function putOverride(
+  name: string,
+  values: Partial<TagValues>,
+): Promise<TagDetail> {
+  return send("PUT", "/api/tags/overrides", { name, ...values });
+}
+
+export async function deleteOverride(name: string): Promise<void> {
+  await send("DELETE", `/api/tags/overrides?${new URLSearchParams({ name })}`);
+}

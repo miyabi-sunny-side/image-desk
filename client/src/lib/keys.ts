@@ -115,12 +115,18 @@ export function editable(element: Element | null): boolean {
   );
 }
 
-/** A line of the help: the keys, and what they do. */
+/** A line of the help: the keys, and what they do, on the screen they act on. */
 export interface Shortcut {
   keys: string[];
   description: string;
-  group: "一覧" | "拡大中" | "入力" | "全般";
+  group: "一覧" | "拡大中" | "入力" | "語を探す" | "全般";
 }
+
+/** The groups of the keys each screen has, in the order the help lists them. */
+export const GROUPS: Record<"gacha" | "settings", Shortcut["group"][]> = {
+  gacha: ["一覧", "拡大中", "入力", "全般"],
+  settings: ["語を探す", "全般"],
+};
 
 export const SHORTCUTS: readonly Shortcut[] = [
   { keys: ["h", "←"], description: "左へ", group: "一覧" },
@@ -142,6 +148,9 @@ export const SHORTCUTS: readonly Shortcut[] = [
   },
   { keys: ["i"], description: "プロンプトへ", group: "入力" },
   { keys: ["Ctrl+Enter"], description: "回す", group: "入力" },
+  { keys: ["↑", "↓"], description: "候補を移る", group: "語を探す" },
+  { keys: ["Enter"], description: "選んで直す", group: "語を探す" },
+  { keys: ["Esc"], description: "候補を閉じる", group: "語を探す" },
   { keys: ["Esc"], description: "閉じる・入力欄から出る", group: "全般" },
   { keys: ["?"], description: "この一覧", group: "全般" },
 ];

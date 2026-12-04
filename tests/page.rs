@@ -71,6 +71,10 @@ const TESTS: &[Test] = &[
         final_in_the_windows
     ),
     test!(
+        "the settings stand in one column within the window, stay on a reload, and Back goes to the gachas",
+        settings_in_the_windows
+    ),
+    test!(
         "a gacha drawn from a narrow window is brought into view, with the keys on its first cell",
         drawn_in_a_narrow_window
     ),
@@ -796,6 +800,86 @@ async fn final_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
     }
 }
 
+/// Where the column of the settings and its sections lie, and how wide the page is.
+const SETTINGS_JS: &str = "
+const box = (element) => element.getBoundingClientRect();
+const column = box(document.querySelector('div.settings'));
+const sections = [...document.querySelectorAll('div.settings section')].map((part) => {
+  const at = box(part);
+  return [at.left, at.right];
+});
+return {
+  pageWidth: document.documentElement.scrollWidth,
+  column: [column.left, innerWidth - column.right, column.width],
+  sections,
+  standing: document.querySelector('[data-standing]')?.dataset.standing ?? null,
+  background: getComputedStyle(document.body).backgroundColor,
+};";
+
+async fn settings_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
+    let opened = "return document.querySelector('[data-screen=settings] h1') \
+        && document.querySelector('[data-standing]') \
+        && document.querySelector('[data-override]');";
+    for (width, height) in [
+        (1440, 900),
+        (1280, 720),
+        (768, 1024),
+        (375, 812),
+        (320, 640),
+    ] {
+        for (theme, background) in [("dark", SUMI), ("light", KINARI)] {
+            let look = format!("{width}x{height} {theme}");
+            page.look(theme, width, height).await;
+            // a reload of the path of the settings opens them again
+            page.open(&server.url("/settings")).await;
+            page.until("the settings open with what they hold", opened, Value::Null)
+                .await;
+            let at = page.js(SETTINGS_JS, Value::Null).await;
+            assert_eq!(
+                at["pageWidth"], width,
+                "{look}: the page is wider than the window: {at}"
+            );
+            assert_eq!(at["background"], background, "{look}: {at}");
+            assert_eq!(at["standing"], "none", "{look}: {at}");
+            let column = numbers(&at["column"]);
+            assert!(
+                near(column[0], column[1]) && column[0] >= 12.0 && column[2] <= 720.0 + 0.5,
+                "{look}: the settings are not one column of at most 720px in the middle: {at}"
+            );
+            for section in at["sections"].as_array().unwrap() {
+                let section = numbers(section);
+                assert!(
+                    near(section[0], column[0]) && near(section[1], f64::from(width) - column[1]),
+                    "{look}: a section does not span the column: {at}"
+                );
+            }
+        }
+    }
+    // from the gachas by the menu, and back by the browser's Back
+    page.look("dark", 1280, 720).await;
+    open(&page, &server).await;
+    page.js(
+        "document.querySelector('header .icon-btn').click();",
+        Value::Null,
+    )
+    .await;
+    click(&page, "nav.menu button", "設定").await;
+    page.until("the settings open", opened, Value::Null).await;
+    assert_eq!(
+        page.js("return location.pathname;", Value::Null).await,
+        "/settings",
+        "the settings are not at a path of their own"
+    );
+    page.back().await;
+    page.until(
+        "Back goes to the gachas",
+        "return location.pathname === '/' && document.querySelector('main')?.dataset.screen === 'gacha' \
+            && document.querySelector('[data-region=candidates] [data-cell]');",
+        Value::Null,
+    )
+    .await;
+}
+
 async fn drawn_in_a_narrow_window(page: Arc<Page>, server: Arc<Server>) {
     page.look("light", 375, 812).await;
     open(&page, &server).await;
@@ -899,6 +983,15 @@ async fn prepare(painter: &Painter, server: &Server) {
     final_of(wide["candidates"][0]["id"].clone()).await;
     painter.let_through(1);
     until(server, "/api/finals", finals_done(1)).await;
+
+    // a tag of the user's own, for the settings to list (no dictionary is fetched)
+    let answer = http
+        .put(server.url("/api/tags/overrides"))
+        .json(&json!({"name": "morning_sky", "ja": "朝の空", "reading": "あさのそら"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 200, "the override is kept");
 
     // the seeds follow the first, 1
     painter.fail(1 + DRAWN as u64);

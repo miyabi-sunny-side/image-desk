@@ -3146,6 +3146,7 @@ dependencies = [
  "libc",
  "process-wrap",
  "reqwest",
+ "semver",
  "serde",
  "serde_norway",
  "sha2",

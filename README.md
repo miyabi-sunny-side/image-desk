@@ -417,8 +417,8 @@ installs from where it is published, each file pinned to its version and checked
 SHA-256.
 
 The top of the window stays in view while the rest scrolls. It shows a lamp for ComfyUI and one
-for the server, each with its state in words: 稼働中 (it answers), 起動中 (started, not answering
-yet), 応答なし (started, and it does not answer now), 異常終了 (it ended on its own) or 停止中.
+for the server, each with its state in words: 稼働中 (it answers, in green), 起動しています (started, not
+answering yet), 応答なし (started, and it does not answer now), 異常終了 (it ended on its own) or 停止中.
 The launcher asks both every two seconds, so a ComfyUI or a server started by another hand on the
 same ports is lit as well. **まとめて起動** starts ComfyUI and the server, those of them not
 started yet. It cannot be pressed while ComfyUI is not installed or is 要更新, and the top says so;
@@ -426,8 +426,8 @@ when no model can be drawn with yet, it starts them all the same and says that t
 fetched below. **ブラウザで開く** opens the page in the browser of the system once both answer.
 
 **ComfyUI** shows where ComfyUI stands: 未導入 (not installed), 要更新 (installed by an earlier
-launcher with other versions), 導入中 (being installed), 停止中 (stopped), 起動中 (started; it says
-when ComfyUI answers), 異常終了 (it ended on its own, with its exit code and, when it failed, the
+launcher with other versions), 導入中 (being installed), 停止中 (stopped), 起動しています (started, not
+answering yet), 稼働中 (it answers), 異常終了 (it ended on its own, with its exit code and, when it failed, the
 last error it wrote) or 削除中 (being removed). **導入** installs ComfyUI into the install folder
 in seven stages, showing the stage, how much of each download has come and how long the stage
 has taken.
@@ -462,7 +462,7 @@ the logs, the launcher's settings, and the server's settings and data (the pictu
 history) stay. It cannot be pressed while ComfyUI runs.
 
 **サーバー** starts the server (`image-desk.exe` beside the launcher) and shows where it stands
-as ComfyUI's group does: 停止中, 起動中 (it says when the server answers), 停止しています or
+as ComfyUI's group does: 停止中, 起動しています, 稼働中 (it answers), 停止しています or
 異常終了, with why: a port taken by another program is named, and otherwise the exit code with
 the last error the server wrote. A server executable that is not there is told with the path it
 was looked for at. The server listens on this machine alone (`HOST=127.0.0.1`), so that Windows
@@ -532,6 +532,38 @@ keeps the other settings of the file, and leaves the file as it is when it says 
 file it cannot read is not changed: the window says why, with its path, and writes it once it is
 set right and something changes.
 
+Under the lamps, the top says the launcher's version and whether a newer release of image-desk
+is published, looked up as the window opens and with **更新を確認**. The latest release is told by
+where the repository's `/releases/latest` page sends to, not by GitHub's API, whose 60 requests
+an hour without a token are counted for every machine behind one address. A lookup that fails
+(no connection, a refusal) is told quietly under it and stands in the way of nothing.
+
+**更新** takes the newer release, the launcher and the server together, so that they are always
+of one version (the catalog and the pins of ComfyUI built into them come with it):
+
+1. The archive for the system (`image-desk-windows-x86_64.zip`) is fetched into `update/` of the
+   install folder, going on from what came before and asked again by itself when it is cut off,
+   as a model's file is, and checked against the SHA-256 published beside it (`.sha256`).
+   **中止** stops it.
+2. Its server and launcher are unpacked into `image-desk-update\` beside the running ones, and
+   each is asked its version. An archive that does not check, lacks one of them or holds another
+   version takes no place, and the top says why.
+3. ComfyUI and the server are stopped, if they run.
+4. The server is put aside as `image-desk.exe.old` and the new one put in its place, then the
+   launcher likewise (a running executable cannot be written over on Windows, but can be
+   renamed).
+5. The new launcher starts and this one ends. It removes what was put aside, starts again what
+   ran before, and says that it was updated.
+
+Each step of 4 is written to `update/record.yaml` once done. When an update is cut off (a
+failure, the launcher ended, the power gone), the next start mends it: the new launcher finishes
+the steps left, and the old one takes back those done, so the launcher and the server start in
+one version, the old or the new. An update cannot be begun while ComfyUI is installed or removed
+or a model is fetched. The archive of the releases for Linux holds the server alone: the Linux
+launcher, which is built for trying the desk out, says it found no launcher in it. To try an
+update made on this machine, `IMAGE_DESK_UPDATE_FROM` names another place to look for releases,
+laid out as the repository's pages are.
+
 **インストール先** is the install folder, where ComfyUI, the models and the server are placed.
 **変更…** opens the folder picker of Windows to choose another folder, for example on a drive
 with more free space, and **既定に戻す** puts the default back. A folder is taken only if the
@@ -571,6 +603,7 @@ models/                    # the models, a file of a catalog at its path in it
 comfyui-data/              # ComfyUI's user folder (settings, workflows, database),
                            #   input, output, temp and previews
 logs/                      # install.log, comfyui.log, server.log and models.log
+update/                    # an update being fetched, and the record of its steps
 comfyui/                   # the program: ComfyUI, replaced whole when it changes
   custom_nodes/ComfyUI-GGUF/
 python/                    #   the Python uv fetched

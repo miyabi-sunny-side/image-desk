@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::server::{PATIENCE, TRIES, free_port};
+use crate::server::PATIENCE;
 
 /// How often [`Page::until`] looks again.
 const AGAIN: Duration = Duration::from_millis(10);
@@ -65,26 +65,24 @@ impl Page {
         let place = fetched();
         let scratch = tempfile::tempdir().unwrap();
         let http = reqwest::Client::new();
-        let mut tries = 0..TRIES;
-        // a port that was free may be taken by the time chromedriver binds it
-        let (driver, base) = loop {
-            assert!(tries.next().is_some(), "chromedriver did not start");
-            let port = free_port();
-            let mut driver = Command::new(place.join("chromedriver-linux64/chromedriver"))
-                .arg(format!("--port={port}"))
-                .env("TMPDIR", scratch.path())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                // its own group, so that what it started ends with it
-                .process_group(0)
-                .spawn()
-                .unwrap();
-            let base = format!("http://127.0.0.1:{port}");
-            if Self::answers(&http, &base, &mut driver).await {
-                break (driver, base);
-            }
-            let _ = driver.wait();
-        };
+        // chromedriver takes a port the system gives it, and tells which: a port found free
+        // beforehand may be taken by another test's program by the time it is bound, which
+        // would then answer in its place
+        let mut driver = Command::new(place.join("chromedriver-linux64/chromedriver"))
+            .arg("--port=0")
+            .env("TMPDIR", scratch.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            // its own group, so that what it started ends with it
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let port = Self::port_told(driver.stdout.take().unwrap());
+        let base = format!("http://127.0.0.1:{port}");
+        assert!(
+            Self::answers(&http, &base, &mut driver).await,
+            "chromedriver did not answer at {base}"
+        );
         let mut page = Self {
             driver,
             session: String::new(),
@@ -110,6 +108,29 @@ impl Page {
         let id = started["sessionId"].as_str().unwrap();
         page.session = format!("{base}/session/{id}");
         page
+    }
+
+    /// The port chromedriver says it took (`ChromeDriver was started successfully on port
+    /// 42611.`), read from what it writes out, which is then read on to its end so that it is
+    /// never held up writing more.
+    fn port_told(out: std::process::ChildStdout) -> u16 {
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut known = false;
+            for line in std::io::BufRead::lines(std::io::BufReader::new(out)).map_while(Result::ok)
+            {
+                if !known
+                    && let Some(port) = line
+                        .strip_prefix("ChromeDriver was started successfully on port ")
+                        .and_then(|rest| rest.trim_end_matches('.').parse::<u16>().ok())
+                {
+                    let _ = tell.send(port);
+                    known = true;
+                }
+            }
+        });
+        told.recv_timeout(PATIENCE)
+            .expect("chromedriver did not tell the port it took")
     }
 
     /// Waits until chromedriver answers. `false` when it ended instead.

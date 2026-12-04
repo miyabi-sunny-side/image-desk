@@ -152,8 +152,8 @@ async fn the_catalogs_of_the_settings_are_offered_and_only_what_comfyui_has_can_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_an_answer_from_comfyui_every_model_is_offered_and_none_can_be_drawn_with() {
     let home = tempfile::tempdir().unwrap();
-    // a port nothing listens on any more
-    let closed = server::free_port();
+    // a port below 1024, which nothing the tests start can take
+    let closed = 9;
     let server = start(
         home.path(),
         &format!("comfyui: http://127.0.0.1:{closed}\n"),
@@ -161,7 +161,7 @@ async fn without_an_answer_from_comfyui_every_model_is_offered_and_none_can_be_d
 
     let answer = models(&server).await;
     let error = answer["comfyui_error"].as_str().unwrap_or_default();
-    assert!(error.contains(&closed.to_string()), "{answer}");
+    assert!(error.contains(&format!("127.0.0.1:{closed}")), "{answer}");
     let models = answer["models"].as_array().unwrap();
     assert_eq!(models.len(), built_in().len());
     assert!(

@@ -116,7 +116,7 @@ describe("the desks and their words", () => {
       [...viewer.querySelectorAll("#use-choices button")].map((one) =>
         one.textContent?.trim(),
       );
-    expect(choices(), "video-desk only where it is set").toEqual([
+    expect(choices()).toEqual([
       "加工へ渡す",
       "一部を描き直す",
       "2倍化",

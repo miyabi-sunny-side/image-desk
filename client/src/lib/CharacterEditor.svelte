@@ -13,7 +13,6 @@
     type Character,
   } from "./api";
   import { appended, type Picked } from "./characters";
-  import { desk } from "./desk.svelte";
   import { edit } from "./edit.svelte";
   import { moved, taken } from "./edits";
   import Icon from "./Icon.svelte";
@@ -254,11 +253,7 @@
           絵はまだありません。棚から選ぶか、棚の一覧で選んだ絵を足せます
         </p>
       {:else}
-        <p class="muted">
-          先頭から順に使います{desk.info?.video_desk === true
-            ? "（video-desk の参照は9枚まで）"
-            : ""}
-        </p>
+        <p class="muted">先頭から順に使います</p>
         <ol class="rows" bind:this={list}>
           {#each bundle as picture, index (picture.id)}
             {@const n = index + 1}

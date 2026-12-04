@@ -12,7 +12,6 @@
   import { bundling } from "./bundling.svelte";
   import { heldBy, holders } from "./characters";
   import { edit } from "./edit.svelte";
-  import { sending } from "./sending.svelte";
   import ActionMenu, { type Choice } from "./ActionMenu.svelte";
   import { models } from "./models.svelte";
   import { toolFor, unusable, WORKS } from "./tools";
@@ -153,8 +152,8 @@
   }
 
   /** What is done with the picture elsewhere: handed on to an edit, drawn again in part,
-   * twice as large or cut out by a tool, added to a character, or handed on to video-desk
-   * while it is set. A tool that cannot be run stays, with why. */
+   * twice as large or cut out by a tool, or added to a character. A tool that cannot be run
+   * stays, with why. */
   const choices = $derived.by((): Choice[] => {
     if (final === null || final.state !== "done") {
       return [];
@@ -198,16 +197,6 @@
               apart: true,
             },
           ]),
-      ...(sending.on
-        ? [
-            {
-              label: "video-desk へ送る",
-              mark: "data-send",
-              run: () => sending.open({ pictures: [shown.id] }),
-              apart: onbundle === undefined,
-            },
-          ]
-        : []),
     ];
   });
 

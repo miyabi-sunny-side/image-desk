@@ -74,7 +74,7 @@ A candidate whose finished picture was asked for shows where it stands. A finish
 opens fitted to the window or at its own size, and 保存 downloads the PNG.
 What uses a finished picture (handing it on to an edit, drawing a part of it again, making it
 twice as large (2倍化) or cutting its background out (背景を切り抜く) by a
-[tool](#upscales-and-cutouts), adding it to a character, handing it on to video-desk) is gathered
+[tool](#upscales-and-cutouts), adding it to a character) is gathered
 under 使う in its viewer, and in the bar of the pictures chosen on the shelf; its choices open
 below it and are gone through with the arrows, a tool that cannot be run shown with why, and
 <kbd>Esc</kbd> closes them. What a tool made waits on the shelf as an edit does, named by what was
@@ -152,14 +152,6 @@ and may name LoRAs. A name another character has, told apart neither by case nor
 キャラクターから入れる puts a character's pictures after the pictures, from the first, as many as
 the model takes, telling how many do not go in. A picture a character holds is not deleted from
 the shelf, and its viewer tells which characters hold it.
-
-Where `IMAGE_DESK_VIDEO_DESK` gives a video-desk, a picture is [handed on to
-it](#handing-pictures-on-to-video-desk) from its viewer, the pictures chosen on the shelf from
-the bar of what is chosen, and a character's pictures from its row on the characters screen
-(video-desk へ送る): the labels of video-desk are offered by their names, the one chosen last
-first, and what came of each picture is told after, one that failed with why. While video-desk
-cannot be asked, the dialog tells why and lets it be asked again; the rest of the page goes on.
-Without the address, nothing of video-desk is shown.
 
 A part of a picture of the shelf is drawn again by painting a mask over it (一部を描き直す, from
 its viewer or the edit): a brush and an eraser of any width, by mouse, touch or pen, each hand

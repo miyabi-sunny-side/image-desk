@@ -1,11 +1,7 @@
-import type { Label, Sent } from "./handing";
-
 /** What the server tells of itself (`GET /api/info`). */
 export interface Info {
   /** The version of image-desk that answers. */
   version: string;
-  /** Whether pictures are handed on to video-desk. */
-  video_desk: boolean;
   /** Whether the restricted category dictionary is offered. */
   restricted_categories: boolean;
   /** Whether an LLM converts prompts between tags and words. */
@@ -882,27 +878,6 @@ export function changeCharacter(
 
 export async function deleteCharacter(id: number): Promise<void> {
   await send("DELETE", `/api/characters/${id}`);
-}
-
-/** The labels of video-desk, to hand pictures on under; 502 with why when it cannot be asked. */
-export async function fetchVideoDeskLabels(
-  signal?: AbortSignal,
-): Promise<Label[]> {
-  const answer = await requestJson<{ labels: Label[] }>(
-    "/api/video-desk/labels",
-    signal,
-  );
-  return answer.labels;
-}
-
-/** Hands pictures of the shelf (a character's first) on to video-desk under `label`: how each
- * went, in the order they were sent. */
-export function sendToVideoDesk(asked: {
-  label: string;
-  pictures?: number[];
-  character?: number;
-}): Promise<{ label: string; sent: Sent[] }> {
-  return send("POST", "/api/video-desk/send", asked);
 }
 
 /** Has a tool do `work` with finished picture `picture`: one finished picture is made of it,

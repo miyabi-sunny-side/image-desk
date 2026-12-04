@@ -42,8 +42,6 @@
   import CharacterEditor from "./lib/CharacterEditor.svelte";
   import { bundling } from "./lib/bundling.svelte";
   import { selection } from "./lib/selection.svelte";
-  import SendDialog from "./lib/SendDialog.svelte";
-  import { sending } from "./lib/sending.svelte";
 
   type Region = "candidates" | "finals";
 
@@ -760,10 +758,6 @@
 
 {#if panels.saving !== null}
   <SetEditor body={panels.saving.body} onclose={saved} />
-{/if}
-
-{#if sending.asked !== null}
-  <SendDialog handed={sending.asked} onclose={() => sending.close()} />
 {/if}
 
 {#if dragged > 0}

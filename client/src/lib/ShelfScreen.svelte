@@ -12,7 +12,6 @@
   import { imports } from "./imports.svelte";
   import { loadModels } from "./models.svelte";
   import { selection } from "./selection.svelte";
-  import { sending } from "./sending.svelte";
   import ActionMenu, { type Choice } from "./ActionMenu.svelte";
   import HoldNotice from "./HoldNotice.svelte";
   import { models } from "./models.svelte";
@@ -35,8 +34,8 @@
     }
   }
 
-  /** What else is done with the pictures chosen: a tool on each, or video-desk while it is
-   * set. Nothing is done with none chosen. */
+  /** What else is done with the pictures chosen: a tool on each. Nothing is done with none
+   * chosen. */
   const others = $derived.by((): Choice[] => {
     const none = selection.ids.length === 0 ? "絵を選んでください" : null;
     const work = (does: ToolWork): Choice => ({
@@ -49,20 +48,7 @@
           ? "頼んでいます…"
           : unusable(toolFor(models.tools, does))),
     });
-    return [
-      ...(models.tools.length === 0 ? [] : [work("upscale"), work("cutout")]),
-      ...(sending.on
-        ? [
-            {
-              label: "video-desk へ送る",
-              mark: "data-send",
-              run: () => sending.open({ pictures: [...selection.ids] }),
-              why: none,
-              apart: models.tools.length > 0,
-            },
-          ]
-        : []),
-    ];
+    return models.tools.length === 0 ? [] : [work("upscale"), work("cutout")];
   });
 
   /** Has the tool that does `does` work on each picture chosen; once all are asked for, the

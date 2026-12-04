@@ -4,7 +4,6 @@ import { desk, loadDesk } from "./desk.svelte";
 
 const INFO = {
   version: "0.1.0",
-  video_desk: true,
   restricted_categories: false,
 };
 
@@ -41,7 +40,7 @@ describe("desk", () => {
       .fn<typeof fetch>()
       .mockResolvedValueOnce(answer("", 500))
       .mockRejectedValueOnce(new TypeError("offline"))
-      .mockResolvedValueOnce(answer({ ...INFO, video_desk: false }));
+      .mockResolvedValueOnce(answer({ ...INFO, version: "0.2.0" }));
     vi.stubGlobal("fetch", fetchMock);
 
     await loadDesk();
@@ -53,6 +52,6 @@ describe("desk", () => {
 
     await loadDesk();
     expect(desk.state).toBe("ready");
-    expect(desk.info?.video_desk).toBe(false);
+    expect(desk.info?.version).toBe("0.2.0");
   });
 });

@@ -36,7 +36,6 @@ pub fn command(home: &Path) -> Command {
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_STATE_HOME", home.join("state"))
         .env_remove("PORT")
-        .env_remove("IMAGE_DESK_VIDEO_DESK")
         .env_remove("IMAGE_DESK_RESTRICTED_CATEGORIES")
         .env("LOG_LEVEL", "info");
     command

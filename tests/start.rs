@@ -48,7 +48,7 @@ async fn without_settings_it_serves_and_keeps_its_database_across_restarts() {
         assert!(page.starts_with("<!doctype html>"), "{run}: {page}");
         assert_eq!(
             info(&server).await,
-            json!({"version": env!("CARGO_PKG_VERSION"), "video_desk": false, "restricted_categories": false, "llm": false}),
+            json!({"version": env!("CARGO_PKG_VERSION"), "restricted_categories": false, "llm": false}),
             "{run}"
         );
         // as a crash would end it
@@ -89,11 +89,9 @@ async fn the_places_and_the_switches_given_are_the_ones_used() {
             .arg(&settings)
             .arg("--state")
             .arg(&state)
-            .env("IMAGE_DESK_VIDEO_DESK", "http://127.0.0.1:9")
             .env("IMAGE_DESK_RESTRICTED_CATEGORIES", "1");
     });
     let told = info(&server).await;
-    assert_eq!(told["video_desk"], true, "{told}");
     assert_eq!(told["restricted_categories"], true, "{told}");
     drop(server);
 
@@ -164,6 +162,20 @@ fn refused(home: &Path, configure: impl Fn(&mut Command)) -> (Option<i32>, Strin
     (status.code(), said)
 }
 
+#[tokio::test]
+async fn the_address_of_video_desk_an_earlier_version_took_is_passed_over() {
+    let home = tempfile::tempdir().unwrap();
+    for value in ["http://127.0.0.1:9", "yes", "video.example:5018"] {
+        let server = Server::start(home.path(), |command| {
+            command.env("IMAGE_DESK_VIDEO_DESK", value);
+        });
+        let told = info(&server).await;
+        assert!(told.get("video_desk").is_none(), "{value}: {told}");
+        let (status, _) = get(&server, "/api/video-desk/labels").await;
+        assert_eq!(status, 404, "{value}: nothing is handed on");
+    }
+}
+
 #[test]
 fn an_invalid_port_or_switch_ends_the_start_naming_the_variable() {
     let home = tempfile::tempdir().unwrap();
@@ -182,10 +194,6 @@ fn an_invalid_port_or_switch_ends_the_start_naming_the_variable() {
     .map(|port| ("PORT", port))
     .collect();
     cases.extend([
-        ("IMAGE_DESK_VIDEO_DESK", "yes"),
-        // the switch of earlier versions gives no address
-        ("IMAGE_DESK_VIDEO_DESK", "on"),
-        ("IMAGE_DESK_VIDEO_DESK", "video.example:5018"),
         ("IMAGE_DESK_RESTRICTED_CATEGORIES", ""),
         ("IMAGE_DESK_RESTRICTED_CATEGORIES", "maybe"),
     ]);

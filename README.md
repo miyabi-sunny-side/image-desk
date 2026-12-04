@@ -255,7 +255,6 @@ places of the user's system, unless the command line names others.
 | `HOST` | `0.0.0.0` | The IP address to listen on, such as `127.0.0.1` for this machine alone. Any other value stops the start. |
 | `PORT` | `5020` | HTTP port, a decimal number from 1 to 65535. Any other value stops the start. |
 | `LOG_LEVEL` | `info` | `off`, `error`, `warn`, `info`, `debug` or `trace`. Other values mean `info`. |
-| `IMAGE_DESK_VIDEO_DESK` | off | The address of the video-desk the pictures of the shelf are [handed on to](#handing-pictures-on-to-video-desk), such as `http://127.0.0.1:5018` (`http://` or `https://`). Unset, empty, `off`, `false` or `0` hands nothing on. `on`, `true` and `1`, which turned it on in earlier versions, stop the start, saying that it takes the address now, as any other value does. |
 | `IMAGE_DESK_RESTRICTED_CATEGORIES` | off | Whether the tags of the [restricted categories](#restricted-categories) of the tag dictionary are shown. Set it explicitly where the server runs. |
 
 `IMAGE_DESK_RESTRICTED_CATEGORIES` takes `on`, `true` or `1`, and `off`, `false` or `0`. Any
@@ -350,8 +349,6 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `GET /api/characters/{id}` | A character: its `id`, `name`, `reading`, `memo`, `tags`, `description`, `voice_id`, `created`, `updated`, and its `pictures` in their order, each with its `id`, `role`, `width`, `height` and where it is fetched whole (`picture`) and small (`small`). |
 | `PATCH /api/characters/{id}` | Changes what is given of a character, as `POST` keeps one; `pictures` given take the place of all it held (to add, take off, turn round or change a role), and an empty `reading` or `voice_id` lets it go. |
 | `DELETE /api/characters/{id}` | Removes a character. Its pictures stay on the shelf. |
-| `GET /api/video-desk/labels` | The labels of video-desk, each its `id` and `name` alone, to choose where the pictures go. Answers 502 with a short reason when video-desk cannot be asked or refuses, and 409 while `IMAGE_DESK_VIDEO_DESK` gives no address. |
-| `POST /api/video-desk/send` | [Hands pictures on to video-desk](#handing-pictures-on-to-video-desk): `{"label", "pictures"?: [id], "character"?: id}`, the id of a label of video-desk and the pictures of the shelf, a character's first. Answers how each went, in the order they were sent: `{"label", "sent": [{"picture", "asset"?, "existed", "error"?}]}`. Answers 400 when video-desk has no such label or no picture is named, 404 when there is no such character, 502 when video-desk cannot be asked, and 409 while `IMAGE_DESK_VIDEO_DESK` gives no address. |
 | `GET /api/finals/{id}/picture` | The finished picture, as PNG. |
 | `GET /api/finals/{id}/small` | The finished picture shrunk to a WebP whose longest side is 384px, as a draft is. |
 | `GET /api/queue?after=` | Where the queue stands: `revision`, the job being drawn, how many wait, why ComfyUI cannot be reached while it cannot, how many pictures wait in the [inbox](#inbox) (`inbox`), and whether anyone [holds it](#holding-the-queue) (`held`) and who, why and until when (`holds`). |
@@ -701,8 +698,8 @@ the alpha to the size made and puts it back, so that what was transparent stays 
 
 A cutout is of the size of its picture, transparent where BEN3 finds background (`background:
 transparent`, `precision: fp16`, one picture at a time). Its PNG keeps the alpha, and so do its
-small WebP (a lossy picture with its alpha written beside it without loss), an edit or a tool it
-is given to (uploaded as it is) and video-desk it is handed to.
+small WebP (a lossy picture with its alpha written beside it without loss), and an edit or a
+tool it is given to (uploaded as it is).
 
 `GET /api/models` tells of each tool whether ComfyUI has its files and its nodes; a tool that
 lacks either is refused with the reason. `BEN3RemoveBackground` takes `image`, `model_name` (a
@@ -793,8 +790,7 @@ and `sample_one` are one name: a second character of it is refused.
 
 `GET /api/characters/{id}` tells all of it at once, with where each picture is fetched whole
 and small, for other services to use as they are (a picture is `/api/finals/{id}/picture` of
-the desk). The order of the pictures matters: one that takes a few takes them from the first,
-as video-desk takes at most 9 references. A picture a character holds is not deleted from the
+the desk). The order of the pictures matters: one that takes a few takes them from the first. A picture a character holds is not deleted from the
 shelf; removing the character leaves its pictures there. Its pictures can be the pictures of an
 edit, as any of the shelf.
 
@@ -803,26 +799,6 @@ them among the candidates as it puts the sets (five at most). Chosen, it writes 
 tags for a model prompted with tags (`sdxl`, `anima`, `moss-image`), and its description for one
 prompted with words (`krea2` and the families that edit pictures); where the one is empty, the
 other.
-
-## Handing pictures on to video-desk
-
-When `IMAGE_DESK_VIDEO_DESK` gives the address of a video-desk, the pictures of the shelf can be
-put among its assets, under one of its labels, to make videos from. `GET /api/info` tells it as
-`video_desk`. The desks share nothing but these requests: image-desk asks video-desk for its
-labels (`GET /api/labels`) and its assets (`GET /api/assets`), and sends each picture as a form
-(`POST /api/assets`, its `file` and `label`); neither reads the other's database.
-
-`POST /api/video-desk/send` sends the pictures named, each once, one after another: first the
-pictures a `character` holds, in their order, then the others. Each goes whole, as the PNG the
-shelf keeps (an imported JPEG or WebP is kept, and sent, as a PNG), named `image-desk-<id>.png`.
-One that cannot be sent is told with why, and the others go on. video-desk keeps a picture once,
-by what it holds: one it had already is told as `existed`, and has the label as well now. The
-`asset` is the id video-desk keeps it by.
-
-video-desk is waited for 30 seconds at each request. When it cannot be reached, does not answer
-in time, or refuses, the reason is told short (such as `video-desk answered HTTP 500 (storage)`),
-never what it said in full; the desk itself goes on. While no address is given, both routes
-answer 409.
 
 ## Tag dictionary
 

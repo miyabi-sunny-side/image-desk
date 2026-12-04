@@ -29,7 +29,6 @@ pub mod store;
 pub mod switches;
 pub mod tags;
 pub mod templates;
-pub mod video_desk;
 pub mod worker;
 
 use axum::{
@@ -68,8 +67,6 @@ pub struct Desk {
     pub loras: Loras,
     /// The LLM that converts prompts, when the settings name one.
     pub converter: Option<convert::Converter>,
-    /// The video-desk pictures are handed on to, when the environment gives its address.
-    pub video_desk: Option<video_desk::VideoDesk>,
     /// The names the desk is opened by, but the IP addresses: see [`guard`].
     pub names: guard::Names,
 }
@@ -95,7 +92,6 @@ pub fn app(desk: Desk) -> Router {
         .merge(inbox_routes::routes())
         .merge(tags::routes::routes())
         .merge(loras::routes::routes())
-        .merge(video_desk::routes())
         .fallback(api_not_found);
 
     Router::new()
@@ -214,7 +210,6 @@ mod tests {
             .unwrap(),
             loras: Loras::new(crate::db::memory(), None, switches.restricted_categories).unwrap(),
             converter: None,
-            video_desk: None,
             names: crate::guard::Names::new(Some("agent-hub"), &[]),
         }
     }
@@ -442,23 +437,12 @@ mod tests {
     #[tokio::test]
     async fn info_tells_the_version_and_the_switches_of_the_run() {
         for (switches, json) in [
-            (
-                Switches::default(),
-                r#""video_desk":false,"restricted_categories":false"#,
-            ),
+            (Switches::default(), r#""restricted_categories":false"#),
             (
                 Switches {
-                    video_desk: true,
-                    restricted_categories: false,
-                },
-                r#""video_desk":true,"restricted_categories":false"#,
-            ),
-            (
-                Switches {
-                    video_desk: false,
                     restricted_categories: true,
                 },
-                r#""video_desk":false,"restricted_categories":true"#,
+                r#""restricted_categories":true"#,
             ),
         ] {
             let response = app(desk(switches))

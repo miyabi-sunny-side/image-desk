@@ -1,4 +1,4 @@
-//! A form as `multipart/form-data` writes it, which ComfyUI and video-desk take pictures in.
+//! A form as `multipart/form-data` writes it, which ComfyUI takes pictures in.
 
 /// A form of `fields` and `file` (its field, file name, type and bytes) as
 /// `multipart/form-data` writes it between `boundary`s.

@@ -13,8 +13,6 @@ pub mod env {
     pub const HOST: &str = "HOST";
     /// The port it listens on (5020 when unset).
     pub const PORT: &str = "PORT";
-    /// Whether finished pictures can be handed on to video-desk.
-    pub const VIDEO_DESK: &str = "IMAGE_DESK_VIDEO_DESK";
     /// Whether the restricted category dictionary is offered.
     pub const RESTRICTED_CATEGORIES: &str = "IMAGE_DESK_RESTRICTED_CATEGORIES";
 }

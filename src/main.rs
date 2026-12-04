@@ -58,9 +58,6 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
     let port = port::from_env()?;
     let host = port::host_from_env()?;
     let switches = switches::read(|key| std::env::var_os(key))?;
-    let video_desk = switches::video_desk(|key| std::env::var_os(key))?
-        .map(|address| image_desk::video_desk::VideoDesk::new(&address))
-        .transpose()?;
     let system = System::this();
     let (config_path, named) = match config {
         Some(path) => (path, true),
@@ -105,7 +102,6 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
     info!(
         config = %config_path.display(),
         state = %state.display(),
-        video_desk = switches.video_desk,
         restricted_categories = switches.restricted_categories,
         comfyui = %config.comfyui,
         manage_models = config.manage_models,
@@ -126,7 +122,6 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
             .as_ref()
             .map(image_desk::convert::Converter::new)
             .transpose()?,
-        video_desk,
         names: image_desk::guard::Names::here(&config.hosts),
     };
     let fetches = tokio::spawn(desk.loras.clone().work());

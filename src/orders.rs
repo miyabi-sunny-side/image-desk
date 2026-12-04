@@ -56,6 +56,30 @@ pub struct EditAsked {
     pub seed: Option<u64>,
 }
 
+/// An inpaint as it is asked for: a model of SDXL draws the finished picture `picture` again
+/// where `mask` paints, as the prompts tell, `count` times.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InpaintAsked {
+    pub picture: i64,
+    /// A PNG of the size of the picture, white where it is drawn again: a data URL or base64.
+    pub mask: String,
+    pub model: String,
+    pub positive: String,
+    #[serde(default)]
+    pub negative: String,
+    /// How strongly what the mask paints is drawn again, from above 0 to 1.
+    #[serde(default)]
+    pub strength: Option<f64>,
+    pub count: u32,
+    #[serde(default)]
+    pub seed: Option<u64>,
+}
+
+/// How strongly an inpaint draws again when it is not told: enough to change a face, not so
+/// much that what is drawn forgets the picture.
+pub const INPAINT_STRENGTH: f64 = 0.75;
+
 /// The most finished pictures one edit makes.
 pub const EDIT_COUNT_MAX: u32 = 16;
 /// The grid the sides of a picture of an edit model lie on, in pixels.
@@ -156,6 +180,9 @@ pub struct Recipe {
     /// The finished pictures an edit makes its pictures from, the first the one it edits.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<i64>,
+    /// How strongly an inpaint draws again what its mask paints: an inpaint has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f64>,
 }
 
 impl Recipe {
@@ -264,6 +291,65 @@ pub fn gacha(
         settings,
         gacha: Some(cut),
         inputs: Vec::new(),
+        strength: None,
+    };
+    Ok((recipe, seeds))
+}
+
+/// The recipe of the inpaint `asked` of a picture of `size` and the seeds of its pictures, by
+/// `catalog`; `random` chooses the first seed when it is not told, and `render` writes a prompt
+/// as SDXL is sent it. The mask is checked apart.
+///
+/// # Errors
+///
+/// Tells what of `asked` cannot be drawn, or why a prompt could not be written.
+pub fn inpaint(
+    catalog: &Catalog,
+    asked: InpaintAsked,
+    random: u64,
+    render: &dyn Fn(&str, Family) -> Result<Rendered, String>,
+    size: (u32, u32),
+) -> Result<(Recipe, Vec<u64>), String> {
+    let model = catalog
+        .model(&asked.model)
+        .ok_or_else(|| format!("model: there is no model `{}` in the catalogs", asked.model))?;
+    if model.family != Family::Sdxl {
+        return Err(format!(
+            "model: `{}` is of {}, and an inpaint is drawn by a model of sdxl",
+            model.id,
+            crate::loras::store::word(model.family)
+        ));
+    }
+    let strength = asked.strength.unwrap_or(INPAINT_STRENGTH);
+    if !(strength > 0.0 && strength <= 1.0) {
+        return Err(format!("strength: {strength} is not above 0 and at most 1"));
+    }
+    if !(1..=EDIT_COUNT_MAX).contains(&asked.count) {
+        return Err(format!(
+            "count: {} is not from 1 to {EDIT_COUNT_MAX}",
+            asked.count
+        ));
+    }
+    if asked.positive.trim().is_empty() {
+        return Err("positive: the prompt is empty".into());
+    }
+    let seeds = seeds(asked.count, asked.seed, random)?;
+    let (sent, loras) = rendered(&asked.positive, &asked.negative, model.family, render)?;
+    let recipe = Recipe {
+        model: model.id.clone(),
+        family: model.family,
+        positive: asked.positive,
+        negative: asked.negative,
+        sent,
+        loras,
+        settings: Settings {
+            width: size.0,
+            height: size.1,
+            ..model.recommended.clone()
+        },
+        gacha: None,
+        inputs: vec![asked.picture],
+        strength: Some(strength),
     };
     Ok((recipe, seeds))
 }
@@ -391,6 +477,7 @@ pub fn edit(
         },
         gacha: None,
         inputs: asked.inputs,
+        strength: None,
     };
     Ok((recipe, seeds))
 }
@@ -408,7 +495,14 @@ files:
   diffusion_models/one.safetensors: {{url: https://example.com/one, sha256: {SUM}, size: 1, role: model}}
   text_encoders/te.safetensors: {{url: https://example.com/te, sha256: {SUM}, size: 1, role: text_encoder}}
   vae/vae.safetensors: {{url: https://example.com/vae, sha256: {SUM}, size: 1, role: vae}}
+  checkpoints/xl.safetensors: {{url: https://example.com/xl, sha256: {SUM}, size: 1, role: model}}
 models:
+  - id: xl
+    family: sdxl
+    name: XL
+    files: [{{path: checkpoints/xl.safetensors}}]
+    recommended: {{width: 1024, height: 1024, steps: 28, cfg: 6, sampler: euler_ancestral, scheduler: normal}}
+    gacha: {{cut: 0.3}}
   - id: one
     family: anima
     name: One
@@ -529,6 +623,76 @@ models:
             None,
         );
         assert!(error.contains("width"), "{error}");
+    }
+
+    fn inpaint_asked(model: &str) -> InpaintAsked {
+        InpaintAsked {
+            picture: 7,
+            mask: String::new(),
+            model: model.into(),
+            positive: "a smile".into(),
+            negative: "blurry".into(),
+            strength: None,
+            count: 2,
+            seed: Some(3),
+        }
+    }
+
+    #[test]
+    fn an_inpaint_draws_its_picture_again_where_its_mask_paints_with_a_model_of_sdxl() {
+        let (recipe, seeds) =
+            inpaint(&catalog(), inpaint_asked("xl"), 0, &plain(), (832, 1216)).unwrap();
+        assert_eq!(seeds, [3, 4]);
+        assert_eq!(
+            (recipe.family, &recipe.inputs, recipe.gacha, recipe.strength),
+            (Family::Sdxl, &vec![7], None, Some(INPAINT_STRENGTH))
+        );
+        assert_eq!(
+            (recipe.settings.width, recipe.settings.height),
+            (832, 1216),
+            "the picture's"
+        );
+        assert_eq!((recipe.settings.steps, recipe.settings.cfg), (28, 6.0));
+        assert_eq!(
+            (recipe.sent.positive.as_str(), recipe.sent.negative.as_str()),
+            ("a smile", "blurry")
+        );
+        let asked = InpaintAsked {
+            strength: Some(0.4),
+            ..inpaint_asked("xl")
+        };
+        assert_eq!(
+            inpaint(&catalog(), asked, 0, &plain(), (64, 64))
+                .unwrap()
+                .0
+                .strength,
+            Some(0.4)
+        );
+    }
+
+    #[test]
+    fn an_inpaint_is_refused_for_what_cannot_be_drawn() {
+        let refused =
+            |asked: InpaintAsked| inpaint(&catalog(), asked, 0, &plain(), (64, 64)).unwrap_err();
+        assert!(refused(inpaint_asked("one")).contains("sdxl"));
+        assert!(refused(inpaint_asked("editor")).contains("sdxl"));
+        for strength in [0.0, 1.5, f64::NAN] {
+            let error = refused(InpaintAsked {
+                strength: Some(strength),
+                ..inpaint_asked("xl")
+            });
+            assert!(error.contains("strength"), "{strength}: {error}");
+        }
+        let error = refused(InpaintAsked {
+            count: 0,
+            ..inpaint_asked("xl")
+        });
+        assert!(error.contains("count"), "{error}");
+        let error = refused(InpaintAsked {
+            positive: " ".into(),
+            ..inpaint_asked("xl")
+        });
+        assert!(error.contains("positive"), "{error}");
     }
 
     #[test]
@@ -658,6 +822,7 @@ models:
                 },
                 gacha: Some(Gacha { cut: 0.4 }),
                 inputs: Vec::new(),
+                strength: None,
             }
         );
     }

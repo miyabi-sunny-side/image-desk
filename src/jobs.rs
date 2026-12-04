@@ -237,6 +237,38 @@ impl Jobs {
         Ok(view)
     }
 
+    /// Adds an inpaint of `recipe`, drawn where `mask` paints, with a finished picture to make
+    /// for each of `seeds`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when its picture is no finished picture drawn, or the database failed.
+    pub fn add_inpaint(
+        &self,
+        recipe: &Recipe,
+        mask: &[u8],
+        seeds: &[u64],
+    ) -> Result<EditView, Refused> {
+        let view = {
+            let mut db = self.db();
+            let id = store::add_inpaint(&mut db, recipe, mask, seeds, now())?;
+            store::edit_view(&db, id)?
+                .ok_or_else(|| Refused::Failed("the inpaint is gone".into()))?
+        };
+        self.changed();
+        Ok(view)
+    }
+
+    /// The mask of inpaint `order`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] when it is no inpaint.
+    pub fn mask(&self, order: i64) -> Result<Vec<u8>, Refused> {
+        store::mask(&self.db(), order)?
+            .ok_or_else(|| Refused::NotFound(format!("edit {order} has no mask")))
+    }
+
     /// Edit `id`.
     ///
     /// # Errors

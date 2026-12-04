@@ -117,7 +117,12 @@ async fn models(State(desk): State<Desk>) -> Response {
     if let Err(error) = &installed {
         tracing::warn!(%error, "ComfyUI did not tell its model files");
     }
-    Json(models::answer(&desk.catalog, &installed)).into_response()
+    let inpaint = desk
+        .comfyui
+        .has_nodes(&comfyui::INPAINT_NODES)
+        .await
+        .unwrap_or(false);
+    Json(models::answer(&desk.catalog, &installed, inpaint)).into_response()
 }
 
 async fn api_not_found() -> impl IntoResponse {

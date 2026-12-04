@@ -10,6 +10,8 @@ pub struct Answer<'a> {
     /// Why ComfyUI could not tell which files it has, when it could not. No model can be
     /// drawn with then.
     pub comfyui_error: Option<&'a str>,
+    /// Whether ComfyUI has the nodes an inpaint is drawn with.
+    pub inpaint: bool,
     /// Every model of the catalogs, in their order, those that cannot be drawn with included.
     pub models: Vec<Listed<'a>>,
 }
@@ -32,7 +34,11 @@ pub struct Listed<'a> {
 
 /// The models of `catalog`, with what `installed` says ComfyUI has, or why it could not say.
 #[must_use]
-pub fn answer<'a>(catalog: &'a Catalog, installed: &'a Result<Installed, String>) -> Answer<'a> {
+pub fn answer<'a>(
+    catalog: &'a Catalog,
+    installed: &'a Result<Installed, String>,
+    inpaint: bool,
+) -> Answer<'a> {
     let has = |path: &str| {
         installed
             .as_ref()
@@ -40,6 +46,7 @@ pub fn answer<'a>(catalog: &'a Catalog, installed: &'a Result<Installed, String>
     };
     Answer {
         comfyui_error: installed.as_ref().err().map(String::as_str),
+        inpaint,
         models: catalog
             .models
             .iter()
@@ -120,11 +127,12 @@ models:
     fn a_model_whose_files_comfyui_has_can_be_drawn_with_and_the_others_say_what_they_lack() {
         let catalog = catalog();
         let installed = Ok(installed());
-        let answer = serde_json::to_value(answer(&catalog, &installed)).unwrap();
+        let answer = serde_json::to_value(answer(&catalog, &installed, true)).unwrap();
         assert_eq!(
             answer,
             json!({
                 "comfyui_error": null,
+                "inpaint": true,
                 "models": [
                     {
                         "id": "one",
@@ -155,7 +163,7 @@ models:
     fn when_comfyui_cannot_tell_its_files_every_model_is_listed_and_none_can_be_drawn_with() {
         let catalog = catalog();
         let failed = Err("http://127.0.0.1:8188/object_info/UNETLoader: refused".to_owned());
-        let answer = answer(&catalog, &failed);
+        let answer = answer(&catalog, &failed, false);
         assert_eq!(
             answer.comfyui_error,
             Some("http://127.0.0.1:8188/object_info/UNETLoader: refused")

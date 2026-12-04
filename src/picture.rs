@@ -310,6 +310,160 @@ pub fn oriented(
     (out, size)
 }
 
+/// The value below which a mask paints nothing, of 255: the `mask_hipass_filter` of 0.1 the
+/// inpaint node is drawn with ignores what is fainter.
+const FAINT: u8 = 26;
+
+/// The pixels of a picture as RGBA, eight bits a sample, with its size and whether it has
+/// alpha.
+type Rgba = (Vec<u8>, (u32, u32), bool);
+
+/// The pixels of the PNG `png`: see [`Rgba`].
+fn rgba(png: &[u8]) -> Result<Rgba, String> {
+    let told = |error: &dyn std::fmt::Display| format!("no PNG it can read: {error}");
+    let mut decoder = ::png::Decoder::new(Cursor::new(png));
+    decoder.set_transformations(::png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|error| told(&error))?;
+    let length = reader
+        .output_buffer_size()
+        .ok_or_else(|| told(&"it is too large"))?;
+    let mut data = vec![0; length];
+    let frame = reader.next_frame(&mut data).map_err(|error| told(&error))?;
+    data.truncate(frame.buffer_size());
+    let pixels: Vec<u8> = match frame.color_type {
+        ::png::ColorType::Rgba => data,
+        ::png::ColorType::Rgb => data
+            .chunks_exact(3)
+            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], u8::MAX])
+            .collect(),
+        ::png::ColorType::GrayscaleAlpha => data
+            .chunks_exact(2)
+            .flat_map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]])
+            .collect(),
+        ::png::ColorType::Grayscale => data
+            .iter()
+            .flat_map(|&value| [value, value, value, u8::MAX])
+            .collect(),
+        ::png::ColorType::Indexed => return Err(told(&"its palette was not widened")),
+    };
+    let alpha = matches!(
+        frame.color_type,
+        ::png::ColorType::Rgba | ::png::ColorType::GrayscaleAlpha
+    );
+    Ok((pixels, (frame.width, frame.height), alpha))
+}
+
+/// Whether the mask pixel `pixel` (RGBA) paints: its red, as `LoadImageMask` reads it, is not
+/// faint.
+fn paints(pixel: &[u8]) -> bool {
+    pixel[0] >= FAINT
+}
+
+/// Refuses `png` as the mask of a picture of `size` unless it is a PNG of that size that paints
+/// some of it, not all: what it paints white is drawn again.
+///
+/// # Errors
+///
+/// Tells why the mask is refused.
+pub fn mask_checked(png: &[u8], size: (u32, u32)) -> Result<(), String> {
+    let (pixels, given, _) = rgba(png).map_err(|error| format!("mask: {error}"))?;
+    if given != size {
+        return Err(format!(
+            "mask: it is {}x{}, and the picture {}x{}",
+            given.0, given.1, size.0, size.1
+        ));
+    }
+    let painted = pixels.chunks_exact(4).filter(|pixel| paints(pixel)).count();
+    if painted == 0 {
+        return Err("mask: it paints nothing".into());
+    }
+    if painted == pixels.len() / 4 {
+        return Err("mask: it paints all the picture: ask for an edit of it instead".into());
+    }
+    Ok(())
+}
+
+/// `redrawn`, a picture drawn again where `mask` paints, with every pixel the mask does not
+/// paint as it is in `original`, to the bit; a pixel drawn again keeps the alpha it had. Of the
+/// samples of the original: RGBA when it has alpha, RGB otherwise.
+///
+/// # Errors
+///
+/// When a picture cannot be read, or the three are not of one size.
+pub fn kept_outside(original: &[u8], redrawn: &[u8], mask: &[u8]) -> Result<Vec<u8>, String> {
+    let (original, size, alpha) =
+        rgba(original).map_err(|error| format!("the original: {error}"))?;
+    let (redrawn, drawn_size, _) =
+        rgba(redrawn).map_err(|error| format!("the picture drawn: {error}"))?;
+    let (mask, mask_size, _) = rgba(mask).map_err(|error| format!("the mask: {error}"))?;
+    if drawn_size != size || mask_size != size {
+        return Err(format!(
+            "the picture drawn is {}x{} and the mask {}x{}, not {}x{}",
+            drawn_size.0, drawn_size.1, mask_size.0, mask_size.1, size.0, size.1
+        ));
+    }
+    let channels = if alpha { 4 } else { 3 };
+    let mut out = Vec::with_capacity(original.len() / 4 * channels);
+    for ((kept, drawn), painted) in original
+        .chunks_exact(4)
+        .zip(redrawn.chunks_exact(4))
+        .zip(mask.chunks_exact(4))
+    {
+        let pixel = if paints(painted) {
+            [drawn[0], drawn[1], drawn[2], kept[3]]
+        } else {
+            [kept[0], kept[1], kept[2], kept[3]]
+        };
+        out.extend_from_slice(&pixel[..channels]);
+    }
+    let color = if alpha {
+        ::png::ColorType::Rgba
+    } else {
+        ::png::ColorType::Rgb
+    };
+    encoded(&out, size, color)
+}
+
+/// The bytes of `text`: a data URL in base64 (`data:image/png;base64,...`) or base64 alone,
+/// with or without its padding, its spaces and line breaks left out.
+///
+/// # Errors
+///
+/// When it is not in base64.
+pub fn data_url(text: &str) -> Result<Vec<u8>, String> {
+    let text = text.trim();
+    let text = match text.strip_prefix("data:") {
+        Some(url) => url
+            .split_once(";base64,")
+            .map(|(_, data)| data)
+            .ok_or("the data URL is not in base64")?,
+        None => text,
+    };
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' | b'-' => Some(62),
+        b'/' | b'_' => Some(63),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut bits, mut count) = (0_u32, 0);
+    for c in text
+        .bytes()
+        .filter(|c| !c.is_ascii_whitespace() && *c != b'=')
+    {
+        let six = value(c).ok_or_else(|| format!("`{}` is not of base64", char::from(c)))?;
+        bits = (bits << 6) | u32::from(six);
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push(u8::try_from((bits >> count) & 0xff).unwrap_or_default());
+        }
+    }
+    Ok(out)
+}
+
 /// What a PNG starts with.
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -681,5 +835,111 @@ mod tests {
         // the left of what was taken is above
         assert!(near(&at(24, 4), [230, 20, 20]), "{:?}", at(24, 4));
         assert!(near(&at(24, 60), [20, 20, 230]), "{:?}", at(24, 60));
+    }
+
+    /// A PNG of `width` by `height` whose pixels `colour` gives, with alpha when `alpha`.
+    fn painted(
+        width: u32,
+        height: u32,
+        alpha: bool,
+        colour: impl Fn(u32, u32) -> [u8; 4],
+    ) -> Vec<u8> {
+        let channels = if alpha { 4 } else { 3 };
+        let pixels: Vec<u8> = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .flat_map(|(x, y)| colour(x, y)[..channels].to_vec())
+            .collect();
+        let kind = if alpha {
+            ::png::ColorType::Rgba
+        } else {
+            ::png::ColorType::Rgb
+        };
+        encoded(&pixels, (width, height), kind).unwrap()
+    }
+
+    /// A mask of `width` by `height` painted where `paints`.
+    fn mask(width: u32, height: u32, paints: impl Fn(u32, u32) -> bool) -> Vec<u8> {
+        painted(width, height, false, |x, y| {
+            if paints(x, y) {
+                [255; 4]
+            } else {
+                [0, 0, 0, 255]
+            }
+        })
+    }
+
+    #[test]
+    fn a_mask_paints_some_of_a_picture_of_its_size() {
+        let half = mask(8, 4, |x, _| x < 4);
+        assert_eq!(mask_checked(&half, (8, 4)), Ok(()));
+        let told = |png: &[u8], size| mask_checked(png, size).unwrap_err();
+        assert!(told(&half, (8, 5)).contains("8x4"), "another size");
+        assert!(told(&mask(8, 4, |_, _| false), (8, 4)).contains("nothing"));
+        assert!(told(&mask(8, 4, |_, _| true), (8, 4)).contains("all"));
+        assert!(told(b"not a png", (8, 4)).contains("PNG"));
+        // what is nearly black paints nothing, as the node reads it
+        let faint = painted(8, 4, false, |x, _| {
+            if x < 4 {
+                [25, 25, 25, 255]
+            } else {
+                [0, 0, 0, 255]
+            }
+        });
+        assert!(told(&faint, (8, 4)).contains("nothing"));
+    }
+
+    #[test]
+    fn what_the_mask_does_not_paint_is_the_original_to_the_pixel() {
+        let original = painted(6, 2, true, |x, y| {
+            [u8::try_from(x * 10 + y).unwrap(), 7, 9, 200]
+        });
+        let redrawn = painted(6, 2, false, |_, _| [250, 250, 250, 255]);
+        let paints = mask(6, 2, |x, _| x >= 4);
+        let kept = kept_outside(&original, &redrawn, &paints).unwrap();
+        let mut decoder = ::png::Decoder::new(Cursor::new(&kept[..]));
+        decoder.set_transformations(::png::Transformations::normalize_to_color8());
+        let mut reader = decoder.read_info().unwrap();
+        let mut data = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut data).unwrap();
+        assert_eq!(
+            (frame.width, frame.height, frame.color_type),
+            (6, 2, ::png::ColorType::Rgba)
+        );
+        let at = |x: usize, y: usize| data[(y * 6 + x) * 4..][..4].to_vec();
+        for y in 0..2 {
+            for x in 0..4 {
+                let value = u8::try_from(x * 10 + y).unwrap();
+                assert_eq!(at(x, y), [value, 7, 9, 200], "({x}, {y}) as it was");
+            }
+            for x in 4..6 {
+                assert_eq!(
+                    at(x, y),
+                    [250, 250, 250, 200],
+                    "({x}, {y}) redrawn, of the alpha it had"
+                );
+            }
+        }
+        let other = painted(5, 2, false, |_, _| [0; 4]);
+        assert!(
+            kept_outside(&original, &other, &paints).is_err(),
+            "of another size"
+        );
+    }
+
+    #[test]
+    fn a_picture_comes_as_a_data_url_or_as_base64() {
+        assert_eq!(
+            data_url("data:image/png;base64,iVBORw0KGgo="),
+            Ok(b"\x89PNG\r\n\x1a\n".to_vec())
+        );
+        assert_eq!(data_url("aGVsbG8gd29ybGQ="), Ok(b"hello world".to_vec()));
+        assert_eq!(data_url("aGk"), Ok(b"hi".to_vec()), "without its padding");
+        assert_eq!(
+            data_url(" aG\nVs bG8= "),
+            Ok(b"hello".to_vec()),
+            "with spaces"
+        );
+        assert!(data_url("not*base64").is_err());
+        assert!(data_url("data:image/png,raw").is_err(), "not in base64");
     }
 }

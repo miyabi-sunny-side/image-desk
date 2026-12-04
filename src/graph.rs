@@ -403,6 +403,139 @@ fn sample(nodes: &mut Nodes, model: &Model, order: &Order, conditioned: &Conditi
     );
 }
 
+/// How the picture is cropped around what the mask paints and stitched back
+/// (`InpaintCropImproved`): to the 1024x1024 SDXL draws best, as the node's README says, with
+/// the context its example for Stable Diffusion takes, and nothing the mask does not paint
+/// changed (no blending beyond it, no holes filled, no growing).
+fn crop_settings() -> Value {
+    json!({
+        "downscale_algorithm": "bilinear",
+        "upscale_algorithm": "bicubic",
+        "preresize": false,
+        "preresize_mode": "ensure minimum resolution",
+        "preresize_min_width": 1024,
+        "preresize_min_height": 1024,
+        "preresize_max_width": 16384,
+        "preresize_max_height": 16384,
+        "mask_fill_holes": false,
+        "mask_expand_pixels": 0,
+        "mask_invert": false,
+        "mask_blend_pixels": 0,
+        "mask_hipass_filter": 0.1,
+        "extend_for_outpainting": false,
+        "extend_up_factor": 1.0,
+        "extend_down_factor": 1.0,
+        "extend_left_factor": 1.0,
+        "extend_right_factor": 1.0,
+        "context_from_mask_extend_factor": 2.0,
+        "output_resize_to_target_size": true,
+        "output_target_width": 1024,
+        "output_target_height": 1024,
+        "output_padding": "32",
+        "device_mode": "cpu (compatible)",
+    })
+}
+
+/// The graph that draws `picture` again where `mask` paints (each by the name `LoadImage`
+/// loads it by, the mask white where it paints), with `model`, a model of SDXL, as `order`
+/// tells, at `strength` (the share of its schedule): the part the mask paints is cropped with
+/// its context, drawn again at the size SDXL draws best, conditioned on it as an inpaint and
+/// led by the mask (`DifferentialDiffusion`), and stitched back into the picture.
+///
+/// # Errors
+///
+/// As [`graph`], and when `model` is not of SDXL.
+pub fn inpaint(
+    catalog: &Catalog,
+    model: &Model,
+    order: &Order,
+    picture: &str,
+    mask: &str,
+    strength: f64,
+    listed: &dyn Fn(&str) -> Option<String>,
+) -> Result<Value, String> {
+    if model.family != Family::Sdxl {
+        return Err(format!(
+            "`{}` is not of sdxl, which draws an inpaint",
+            model.id
+        ));
+    }
+    let files = Files::of(catalog, model, listed)?;
+    let way = Way::of(model.family);
+    let mut nodes = Nodes::default();
+    let (weights, text_encoder, vae) = files.load(&way, &mut nodes)?;
+    let (weights, text_encoder) = user_loras(&mut nodes, &way, order.loras, weights, text_encoder);
+    let settings = order.settings;
+    nodes.add(
+        "differential",
+        "DifferentialDiffusion",
+        json!({"model": weights}),
+    );
+    let weights = link("differential", 0);
+    encode(&mut nodes, order, settings.cfg, &text_encoder);
+    nodes.add("picture-1", "LoadImage", json!({"image": picture}));
+    nodes.add(
+        "mask",
+        "LoadImageMask",
+        json!({"image": mask, "channel": "red"}),
+    );
+    let mut crop = crop_settings();
+    crop["image"] = link("picture-1", 0);
+    crop["mask"] = link("mask", 0);
+    nodes.add("crop", "InpaintCropImproved", crop);
+    nodes.add(
+        "condition",
+        "InpaintModelConditioning",
+        json!({"positive": link("positive", 0), "negative": link("negative", 0), "vae": vae,
+               "pixels": link("crop", 1), "mask": link("crop", 2), "noise_mask": true}),
+    );
+    nodes.add(
+        "sigmas",
+        "BasicScheduler",
+        json!({"model": weights, "scheduler": settings.scheduler, "steps": settings.steps,
+               "denoise": strength}),
+    );
+    nodes.add("noise", "RandomNoise", json!({"noise_seed": order.seed}));
+    nodes.add(
+        "sampler",
+        "KSamplerSelect",
+        json!({"sampler_name": settings.sampler}),
+    );
+    nodes.add(
+        "guider",
+        "CFGGuider",
+        json!({"model": weights, "positive": link("condition", 0),
+               "negative": link("condition", 1), "cfg": settings.cfg}),
+    );
+    nodes.add(
+        "sample",
+        "SamplerCustomAdvanced",
+        json!({
+            "noise": link("noise", 0),
+            "guider": link("guider", 0),
+            "sampler": link("sampler", 0),
+            "sigmas": link("sigmas", 0),
+            "latent_image": link("condition", 2),
+        }),
+    );
+    nodes.add(
+        "decode",
+        "VAEDecode",
+        json!({"samples": link("sample", 0), "vae": vae}),
+    );
+    nodes.add(
+        "stitch",
+        "InpaintStitchImproved",
+        json!({"stitcher": link("crop", 0), "inpainted_image": link("decode", 0)}),
+    );
+    nodes.add(
+        PICTURE,
+        "PreviewImage",
+        json!({"images": link("stitch", 0)}),
+    );
+    Ok(Value::Object(nodes.0))
+}
+
 /// What sets a family apart in drawing, besides the files of its model.
 struct Way {
     /// The kind of text encoder `CLIPLoader` loads its text encoder as; `None` for a family
@@ -1022,6 +1155,120 @@ models:
             class(&graph, source(&graph, sample, "sigmas").0),
             "ManualSigmas"
         );
+    }
+
+    #[test]
+    fn an_inpaint_crops_what_the_mask_paints_draws_it_again_and_stitches_it_back() {
+        let catalog = catalog();
+        let model = catalog.model("sample-xl").unwrap();
+        let settings = Settings {
+            width: 832,
+            height: 1216,
+            ..model.recommended.clone()
+        };
+        let user = [("image-desk/civitai-1.safetensors".to_owned(), 0.5)];
+        let order = Order {
+            positive: "a smile",
+            negative: "blurry",
+            seed: SEED,
+            settings: &settings,
+            gacha: None,
+            loras: &user,
+        };
+        let graph = inpaint(
+            &catalog,
+            model,
+            &order,
+            "image-desk/aa.png",
+            "image-desk/mm.png",
+            0.6,
+            &everything,
+        )
+        .unwrap();
+        whole(&graph);
+        let (stitch, _) = source(&graph, PICTURE, "images");
+        assert_eq!(class(&graph, stitch), "InpaintStitchImproved");
+        let (crop, _) = source(&graph, stitch, "stitcher");
+        assert_eq!(class(&graph, crop), "InpaintCropImproved");
+        let (image, _) = source(&graph, crop, "image");
+        assert_eq!(
+            node(&graph, image),
+            &json!({"class_type": "LoadImage", "inputs": {"image": "image-desk/aa.png"}})
+        );
+        let (mask, _) = source(&graph, crop, "mask");
+        assert_eq!(
+            node(&graph, mask),
+            &json!({"class_type": "LoadImageMask", "inputs": {"image": "image-desk/mm.png", "channel": "red"}})
+        );
+        let cropped = &node(&graph, crop)["inputs"];
+        // nothing outside the mask is changed: no blending, no holes filled, no growing
+        for (input, value) in [
+            ("mask_blend_pixels", json!(0)),
+            ("mask_fill_holes", json!(false)),
+            ("mask_expand_pixels", json!(0)),
+            ("mask_invert", json!(false)),
+            ("preresize", json!(false)),
+            ("extend_for_outpainting", json!(false)),
+            ("output_resize_to_target_size", json!(true)),
+            ("output_target_width", json!(1024)),
+            ("output_target_height", json!(1024)),
+            ("context_from_mask_extend_factor", json!(2.0)),
+            ("output_padding", json!("32")),
+        ] {
+            assert_eq!(cropped[input], value, "{input}");
+        }
+        let (decode, _) = source(&graph, stitch, "inpainted_image");
+        let (sample, slot) = source(&graph, decode, "samples");
+        assert_eq!(
+            (class(&graph, sample), slot),
+            ("SamplerCustomAdvanced".to_owned(), 0)
+        );
+        let (condition, latent) = source(&graph, sample, "latent_image");
+        assert_eq!(
+            (class(&graph, condition), latent),
+            ("InpaintModelConditioning".to_owned(), 2)
+        );
+        assert_eq!(source(&graph, condition, "pixels"), (crop, 1));
+        assert_eq!(source(&graph, condition, "mask"), (crop, 2));
+        assert_eq!(node(&graph, condition)["inputs"]["noise_mask"], true);
+        assert_eq!(source(&graph, condition, "vae"), ("model", 2));
+        let (sigmas, _) = source(&graph, sample, "sigmas");
+        assert_eq!(
+            (
+                &node(&graph, sigmas)["inputs"]["denoise"],
+                &node(&graph, sigmas)["inputs"]["steps"]
+            ),
+            (&json!(0.6), &json!(30))
+        );
+        let (guider, _) = source(&graph, sample, "guider");
+        assert_eq!(source(&graph, guider, "positive"), (condition, 0));
+        assert_eq!(source(&graph, guider, "negative"), (condition, 1));
+        let (differential, _) = source(&graph, guider, "model");
+        assert_eq!(class(&graph, differential), "DifferentialDiffusion");
+        assert_eq!(source(&graph, sigmas, "model"), (differential, 0));
+        let (lora, _) = source(&graph, differential, "model");
+        assert_eq!(class(&graph, lora), "LoraLoader");
+        let (positive, _) = source(&graph, condition, "positive");
+        assert_eq!(node(&graph, positive)["inputs"]["text"], "a smile");
+        assert_eq!(source(&graph, positive, "clip"), (lora, 1));
+    }
+
+    #[test]
+    fn an_inpaint_is_drawn_by_a_model_of_sdxl_alone() {
+        let catalog = catalog();
+        let model = catalog.model("sample-anima").unwrap();
+        let settings = model.recommended.clone();
+        let order = Order {
+            positive: POSITIVE,
+            negative: NEGATIVE,
+            seed: SEED,
+            settings: &settings,
+            gacha: None,
+            loras: &[],
+        };
+        let error =
+            inpaint(&catalog, model, &order, "a.png", "m.png", 0.5, &everything).unwrap_err();
+        assert!(error.contains("sdxl"), "{error}");
     }
 
     #[test]

@@ -112,6 +112,8 @@ pub struct EditView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Job {
     pub id: i64,
+    /// The order it draws.
+    pub order: i64,
     pub kind: Kind,
     pub state: State,
     pub seed: u64,
@@ -153,7 +155,7 @@ const RECIPE: &str = "o.model, o.family, o.positive, o.negative, \
                       coalesce(o.positive_sent, o.positive) AS positive_sent, \
                       coalesce(o.negative_sent, o.negative) AS negative_sent, o.loras, \
                       o.width, o.height, o.steps, o.cfg, o.sampler, o.scheduler, o.cut, \
-                      o.kind AS order_kind, \
+                      o.kind AS order_kind, o.strength, \
                       (SELECT json_group_array(picture) FROM (SELECT picture FROM order_inputs \
                        WHERE order_id = o.id ORDER BY position)) AS inputs";
 
@@ -194,6 +196,7 @@ fn recipe(row: &Row) -> rusqlite::Result<Recipe> {
             }),
         },
         inputs: json(row, "inputs")?,
+        strength: row.get("strength")?,
     })
 }
 
@@ -329,13 +332,14 @@ pub fn job(conn: &Connection, id: i64) -> Result<Option<Job>> {
     let job = conn
         .query_row(
             &format!(
-                "SELECT j.id, j.kind, j.state, j.seed, {RECIPE} \
+                "SELECT j.id, j.order_id, j.kind, j.state, j.seed, {RECIPE} \
                  FROM jobs j JOIN orders o ON o.id = j.order_id WHERE j.id = ?1"
             ),
             [id],
             |row| {
                 Ok(Job {
                     id: row.get("id")?,
+                    order: row.get("order_id")?,
                     kind: named(row, "kind")?,
                     state: named(row, "state")?,
                     seed: seed(row, "seed")?,
@@ -629,6 +633,48 @@ fn finals_where(
 /// [`Refused::NotFound`] when an input is no finished picture of the shelf,
 /// [`Refused::Conflict`] when one is not drawn, and [`Refused::Failed`] when the database fails.
 pub fn add_edit(conn: &mut Connection, recipe: &Recipe, seeds: &[u64], now: i64) -> Result<i64> {
+    add_made(conn, recipe, None, seeds, now)
+}
+
+/// Adds an inpaint of `recipe`, drawn where `mask` paints, with a waiting finished picture for
+/// each of `seeds`, asked for at `now`, and answers with its id: an edit with its mask.
+///
+/// # Errors
+///
+/// As [`add_edit`].
+pub fn add_inpaint(
+    conn: &mut Connection,
+    recipe: &Recipe,
+    mask: &[u8],
+    seeds: &[u64],
+    now: i64,
+) -> Result<i64> {
+    add_made(conn, recipe, Some(mask), seeds, now)
+}
+
+/// The mask of inpaint `order`, if it is one.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn mask(conn: &Connection, order: i64) -> Result<Option<Vec<u8>>> {
+    Ok(conn
+        .query_row(
+            "SELECT png FROM order_masks WHERE order_id = ?1",
+            [order],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// Adds an edit of `recipe`, of `mask` when it is an inpaint: see [`add_edit`].
+fn add_made(
+    conn: &mut Connection,
+    recipe: &Recipe,
+    mask: Option<&[u8]>,
+    seeds: &[u64],
+    now: i64,
+) -> Result<i64> {
     let tx = conn.transaction()?;
     for input in &recipe.inputs {
         let found = tx
@@ -656,8 +702,9 @@ pub fn add_edit(conn: &mut Connection, recipe: &Recipe, seeds: &[u64], now: i64)
     let settings = &recipe.settings;
     tx.execute(
         "INSERT INTO orders (model, family, positive, negative, width, height, steps, cfg, \
-         sampler, scheduler, cut, created, positive_sent, negative_sent, loras, kind) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1.0, ?11, ?12, ?13, ?14, 'edit')",
+         sampler, scheduler, cut, created, positive_sent, negative_sent, loras, kind, \
+         strength) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1.0, ?11, ?12, ?13, ?14, 'edit', ?15)",
         params![
             recipe.model,
             word(recipe.family),
@@ -672,10 +719,17 @@ pub fn add_edit(conn: &mut Connection, recipe: &Recipe, seeds: &[u64], now: i64)
             now,
             recipe.sent.positive,
             recipe.sent.negative,
-            serde_json::to_string(&recipe.loras).unwrap_or_default()
+            serde_json::to_string(&recipe.loras).unwrap_or_default(),
+            recipe.strength
         ],
     )?;
     let order = tx.last_insert_rowid();
+    if let Some(mask) = mask {
+        tx.execute(
+            "INSERT INTO order_masks (order_id, png) VALUES (?1, ?2)",
+            params![order, mask],
+        )?;
+    }
     {
         let mut input = tx.prepare(
             "INSERT INTO order_inputs (order_id, position, picture) VALUES (?1, ?2, ?3)",
@@ -807,6 +861,7 @@ mod tests {
             },
             gacha: Some(Gacha { cut: 0.4 }),
             inputs: Vec::new(),
+            strength: None,
         }
     }
 
@@ -833,6 +888,7 @@ mod tests {
             },
             gacha: None,
             inputs,
+            strength: None,
         }
     }
 
@@ -845,6 +901,32 @@ mod tests {
         let (id, _) = add_final(&mut conn, candidate, 400).unwrap();
         drawn(&conn, id);
         (conn, gacha, id)
+    }
+
+    #[test]
+    fn an_inpaint_keeps_its_mask_and_its_strength_and_is_drawn_as_a_finished_picture() {
+        let (mut conn, _, picture) = with_final();
+        let asked = Recipe {
+            strength: Some(0.6),
+            inputs: vec![picture],
+            gacha: None,
+            ..recipe(Family::Sdxl)
+        };
+        let edit = add_inpaint(&mut conn, &asked, b"a mask", &[5], 600).unwrap();
+        let view = edit_view(&conn, edit).unwrap().unwrap();
+        assert_eq!((&view.recipe, view.finals[0].kind), (&asked, Made::Edit));
+        let job = job(&conn, view.finals[0].id).unwrap().unwrap();
+        assert_eq!((job.order, job.recipe.strength), (edit, Some(0.6)));
+        assert_eq!(mask(&conn, edit).unwrap(), Some(b"a mask".to_vec()));
+        assert_eq!(mask(&conn, view.finals[0].id + 100).unwrap(), None);
+        let told = serde_json::to_value(&view.recipe).unwrap();
+        assert_eq!(told["strength"], 0.6);
+        assert!(
+            serde_json::to_value(recipe(Family::Sdxl))
+                .unwrap()
+                .get("strength")
+                .is_none()
+        );
     }
 
     #[test]

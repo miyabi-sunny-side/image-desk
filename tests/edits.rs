@@ -30,9 +30,16 @@ fn catalog() -> String {
 files:
   diffusion_models/anima-one.safetensors: {model}
   diffusion_models/edit-one.safetensors: {model}
+  checkpoints/xl-one.safetensors: {model}
   text_encoders/te.safetensors: {te}
   vae/vae.safetensors: {vae}
 models:
+  - id: xl-one
+    family: sdxl
+    name: XL One
+    files: [{{path: checkpoints/xl-one.safetensors}}]
+    recommended: {{width: 1024, height: 1024, steps: 8, cfg: 5, sampler: euler, scheduler: normal}}
+    gacha: {{cut: 0.3}}
   - id: anima-one
     family: anima
     name: Anima One
@@ -65,6 +72,13 @@ const LISTS: &[Listed] = &[
     ),
     ("CLIPLoader", "clip_name", &["te.safetensors"]),
     ("VAELoader", "vae_name", &["vae.safetensors"]),
+    (
+        "CheckpointLoaderSimple",
+        "ckpt_name",
+        &["xl-one.safetensors"],
+    ),
+    ("InpaintCropImproved", "image", &[]),
+    ("InpaintStitchImproved", "stitcher", &[]),
 ];
 
 /// A PNG of `width` by `height` of one colour.
@@ -90,7 +104,12 @@ struct Rig {
 
 impl Rig {
     async fn start() -> Self {
-        let painter = Painter::start(LISTS, false).await;
+        Self::with(LISTS).await
+    }
+
+    /// The binary with a stand-in that lists `lists`.
+    async fn with(lists: &[Listed]) -> Self {
+        let painter = Painter::start(lists, false).await;
         let home = tempfile::tempdir().expect("a home for the binary");
         std::fs::write(home.path().join("catalog.yaml"), catalog()).expect("the catalog");
         let settings = home.path().join("config.yaml");
@@ -457,4 +476,195 @@ async fn a_character_holds_pictures_of_the_shelf_and_is_found_for_the_family_of_
         )
         .await;
     assert_eq!(status, 204, "held by none now");
+}
+
+/// A PNG of `width` by `height` whose pixels differ one from the next.
+fn patterned(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("a header");
+    let pixels: Vec<u8> = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            let value = |n: u32| u8::try_from(n % 251).expect("less than 251");
+            [value(x * 7 + y), value(y * 5 + 3), value(x + y * 11)]
+        })
+        .collect();
+    writer.write_image_data(&pixels).expect("the pixels");
+    writer.finish().expect("a whole PNG");
+    out
+}
+
+/// A mask of `width` by `height`, white where `paints`.
+fn mask(width: u32, height: u32, paints: impl Fn(u32, u32) -> bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("a header");
+    let mut pixels = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            pixels.push(if paints(x, y) { 255 } else { 0 });
+        }
+    }
+    writer.write_image_data(&pixels).expect("the pixels");
+    writer.finish().expect("a whole PNG");
+    out
+}
+
+/// `bytes` as a data URL of a PNG.
+fn data_url(bytes: &[u8]) -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::from("data:image/png;base64,");
+    for chunk in bytes.chunks(3) {
+        let bits = chunk.iter().enumerate().fold(0_u32, |bits, (at, byte)| {
+            bits | (u32::from(*byte) << (16 - 8 * at))
+        });
+        for at in 0..4 {
+            if at <= chunk.len() {
+                let index = usize::try_from((bits >> (18 - 6 * at)) & 63).expect("six bits");
+                text.push(char::from(LETTERS[index]));
+            } else {
+                text.push('=');
+            }
+        }
+    }
+    text
+}
+
+/// The pixels of the PNG `png`, as RGB, with its width.
+fn rgb(png: &[u8]) -> (u32, Vec<u8>) {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().expect("a PNG");
+    let mut data = vec![0; reader.output_buffer_size().expect("a size")];
+    let frame = reader.next_frame(&mut data).expect("its pixels");
+    let channels = frame.color_type.samples();
+    let pixels = data[..frame.buffer_size()]
+        .chunks(channels)
+        .flat_map(|pixel| pixel[..3].to_vec())
+        .collect();
+    (frame.width, pixels)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_is_drawn_again_where_its_mask_paints_and_is_as_it_was_elsewhere() {
+    let rig = Rig::start().await;
+    let (_, models) = rig.get("/api/models").await;
+    assert_eq!(models["inpaint"], true);
+    let original = patterned(64, 48);
+    let (_, brought) = rig.import("sea.png", original.clone()).await;
+    let painted = mask(64, 48, |x, _| x < 32);
+    let asked = json!({"picture": brought["id"], "mask": data_url(&painted), "model": "xl-one",
+                       "positive": "a smile", "strength": 0.5, "count": 1, "seed": 4});
+    let (status, inpaint) = rig.post("/api/inpaints", &asked).await;
+    assert_eq!(status, 201, "{inpaint}");
+    assert_eq!(
+        (
+            &inpaint["recipe"]["strength"],
+            &inpaint["recipe"]["inputs"],
+            &inpaint["finals"][0]["kind"]
+        ),
+        (&json!(0.5), &json!([brought["id"]]), &json!("edit"))
+    );
+    let inpaint = rig.made(&inpaint["id"]).await;
+    let made = &inpaint["finals"][0];
+    assert_eq!((&made["width"], &made["height"]), (&json!(64), &json!(48)));
+    let url = rig
+        .server
+        .url(&format!("/api/finals/{}/picture", made["id"]));
+    let (_, drawn) = rig.bytes(&url).await;
+    let (width, drawn) = rgb(&drawn);
+    let (_, before) = rgb(&original);
+    let at = |pixels: &[u8], x: usize, y: usize| pixels[(y * 64 + x) * 3..][..3].to_vec();
+    assert_eq!(width, 64);
+    let mut changed = 0;
+    for y in 0..48 {
+        for x in 0..64 {
+            if x >= 32 {
+                assert_eq!(
+                    at(&drawn, x, y),
+                    at(&before, x, y),
+                    "({x}, {y}) is as it was"
+                );
+            } else if at(&drawn, x, y) != at(&before, x, y) {
+                changed += 1;
+            }
+        }
+    }
+    assert!(
+        changed > 1000,
+        "what the mask paints is drawn again: {changed}"
+    );
+    let graph = rig.painter.graph(rig.painter.prompts().last().unwrap());
+    assert_eq!(graph["crop"]["class_type"], "InpaintCropImproved");
+    let loaded = format!("image-desk/{:x}.png", Sha256::digest(&painted));
+    assert_eq!(
+        graph["mask"]["inputs"]["image"], loaded,
+        "the mask uploaded"
+    );
+    assert_eq!(graph["sigmas"]["inputs"]["denoise"], 0.5);
+
+    let refused = |picture: Value, mask: Vec<u8>, model: &'static str| {
+        let asked = json!({"picture": picture, "mask": data_url(&mask), "model": model,
+                           "positive": "a smile", "count": 1});
+        let rig = &rig;
+        async move { rig.post("/api/inpaints", &asked).await }
+    };
+    let (status, told) = refused(brought["id"].clone(), mask(32, 48, |_, _| true), "xl-one").await;
+    assert!(
+        status == 400 && told["error"].as_str().unwrap().contains("64x48"),
+        "{told}"
+    );
+    let (status, told) = refused(brought["id"].clone(), mask(64, 48, |_, _| true), "xl-one").await;
+    assert!(
+        status == 400 && told["error"].as_str().unwrap().contains("all"),
+        "{told}"
+    );
+    let (status, told) = refused(brought["id"].clone(), mask(64, 48, |_, _| false), "xl-one").await;
+    assert!(
+        status == 400 && told["error"].as_str().unwrap().contains("nothing"),
+        "{told}"
+    );
+    let (status, told) = refused(brought["id"].clone(), painted.clone(), "anima-one").await;
+    assert!(
+        status == 400 && told["error"].as_str().unwrap().contains("sdxl"),
+        "{told}"
+    );
+    let (status, _) = refused(json!(987_654), painted, "xl-one").await;
+    assert_eq!(status, 404);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_inpaint_is_refused_while_comfyui_lacks_its_nodes() {
+    let lists: Vec<Listed> = LISTS
+        .iter()
+        .filter(|(node, _, _)| !node.starts_with("Inpaint"))
+        .copied()
+        .collect();
+    let rig = Rig::with(&lists).await;
+    let (_, models) = rig.get("/api/models").await;
+    assert_eq!(models["inpaint"], false);
+    let (_, brought) = rig.import("sea.png", patterned(64, 48)).await;
+    let asked = json!({"picture": brought["id"], "mask": data_url(&mask(64, 48, |x, _| x < 8)),
+                       "model": "xl-one", "positive": "a smile", "count": 1});
+    let (status, told) = rig.post("/api/inpaints", &asked).await;
+    assert_eq!(status, 409, "{told}");
+    assert!(
+        told["error"]
+            .as_str()
+            .unwrap()
+            .contains("ComfyUI-Inpaint-CropAndStitch"),
+        "{told}"
+    );
+    let (status, _) = rig
+        .post(
+            "/api/edits",
+            &json!({"model": "editor-qwen", "prompt": "a lighthouse", "count": 1}),
+        )
+        .await;
+    assert_eq!(status, 201, "the rest of the desk goes on");
 }

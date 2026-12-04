@@ -216,7 +216,26 @@ impl Worker {
             loras: &loras,
         };
         let listed = |path: &str| installed.name(path).map(str::to_owned);
-        let graph = if model.family.edits() {
+        let graph = if let Some(strength) = recipe.strength {
+            let pictures = self.uploaded(&recipe.inputs, memory).await?;
+            let mask = self
+                .jobs
+                .mask(job.order)
+                .map_err(|error| Step::Fail(format!("the mask cannot be read: {error:?}")))?;
+            let mask = self.upload(&mask, memory).await?;
+            let picture = pictures
+                .first()
+                .ok_or_else(|| Step::Fail("an inpaint of no picture".into()))?;
+            graph::inpaint(
+                &self.catalog,
+                model,
+                &order,
+                picture,
+                &mask,
+                strength,
+                &listed,
+            )
+        } else if model.family.edits() {
             let pictures = self.uploaded(&recipe.inputs, memory).await?;
             graph::edit(&self.catalog, model, &order, &pictures, &listed)
         } else {
@@ -234,41 +253,80 @@ impl Worker {
     /// of the input of `ComfyUI`, but those uploaded lately, and answers with the names
     /// `LoadImage` loads them by.
     async fn uploaded(&self, inputs: &[i64], memory: &mut Memory) -> Result<Vec<String>, Step> {
-        use sha2::Digest as _;
         let mut names = Vec::with_capacity(inputs.len());
         for id in inputs {
             let png = self
                 .jobs
                 .picture(Kind::Final, *id, crate::jobs::Size::Whole)
                 .map_err(|error| Step::Fail(format!("picture {id} cannot be read: {error:?}")))?;
-            let name = format!("{}.png", crate::fetch::hex(&sha2::Sha256::digest(&png)));
-            let lately = memory
-                .uploaded
-                .get(&name)
-                .filter(|(_, at)| at.elapsed() < UPLOADED)
-                .map(|(loaded, _)| loaded.clone());
-            let loaded = if let Some(loaded) = lately {
-                loaded
-            } else {
-                let loaded = self
-                    .comfyui
-                    .upload(UPLOADS, &name, &png)
-                    .await
-                    .map_err(Step::Unavailable)?;
-                tracing::info!(picture = id, %loaded, "uploaded to ComfyUI");
-                memory
-                    .uploaded
-                    .insert(name, (loaded.clone(), Instant::now()));
-                loaded
-            };
-            names.push(loaded);
+            names.push(self.upload(&png, memory).await?);
         }
         Ok(names)
+    }
+
+    /// Uploads `png` into the folder [`UPLOADS`] of the input of `ComfyUI`, named by its
+    /// SHA-256, unless it was uploaded lately, and answers with the name `LoadImage` loads it
+    /// by.
+    async fn upload(&self, png: &[u8], memory: &mut Memory) -> Result<String, Step> {
+        use sha2::Digest as _;
+        let name = format!("{}.png", crate::fetch::hex(&sha2::Sha256::digest(png)));
+        let lately = memory
+            .uploaded
+            .get(&name)
+            .filter(|(_, at)| at.elapsed() < UPLOADED)
+            .map(|(loaded, _)| loaded.clone());
+        if let Some(loaded) = lately {
+            return Ok(loaded);
+        }
+        let loaded = self
+            .comfyui
+            .upload(UPLOADS, &name, png)
+            .await
+            .map_err(Step::Unavailable)?;
+        tracing::info!(%loaded, "uploaded to ComfyUI");
+        memory
+            .uploaded
+            .insert(name, (loaded.clone(), Instant::now()));
+        Ok(loaded)
+    }
+
+    /// `drawn`, the picture `ComfyUI` showed for inpaint `job`, with what its mask does not paint
+    /// as its picture has it.
+    fn kept_outside(&self, job: &Job, drawn: &[u8]) -> Result<Vec<u8>, String> {
+        let input = *job
+            .recipe
+            .inputs
+            .first()
+            .ok_or("an inpaint of no picture")?;
+        let original = self
+            .jobs
+            .picture(Kind::Final, input, crate::jobs::Size::Whole)
+            .map_err(|error| format!("picture {input} cannot be read: {error:?}"))?;
+        let mask = self
+            .jobs
+            .mask(job.order)
+            .map_err(|error| format!("the mask cannot be read: {error:?}"))?;
+        picture::kept_outside(&original, drawn, &mask)
     }
 
     /// Keeps `bytes`, the picture `ComfyUI` showed for `job`, as a small WebP, and a finished
     /// picture as the PNG it is beside it.
     fn keep(&self, job: &Job, bytes: &[u8]) {
+        // an inpaint keeps what its mask does not paint as it was, to the bit
+        let kept = match job.recipe.strength {
+            Some(_) => self.kept_outside(job, bytes),
+            None => Ok(bytes.to_vec()),
+        };
+        let bytes = match kept {
+            Ok(bytes) => bytes,
+            Err(why) => {
+                if let Err(error) = self.jobs.failed(job.id, why) {
+                    tracing::error!(job = job.id, ?error, "the failure was not kept");
+                }
+                return;
+            }
+        };
+        let bytes = &bytes[..];
         let done = match picture::small(bytes) {
             Ok(small) => {
                 let whole = (job.kind == Kind::Final).then_some(bytes);

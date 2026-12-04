@@ -430,6 +430,7 @@ mod tests {
             },
             gacha: Some(Gacha { cut: 0.4 }),
             inputs: Vec::new(),
+            strength: None,
         }
     }
 

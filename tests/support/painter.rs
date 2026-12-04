@@ -136,6 +136,16 @@ fn size(graph: &Value) -> (u32, u32) {
     (side("width"), side("height"))
 }
 
+/// The size of the picture an inpaint `graph` stitches its drawing back into: that of the
+/// picture it loads, among the `inputs`.
+fn stitched(graph: &Value, inputs: &HashMap<String, Vec<u8>>) -> Option<(u32, u32)> {
+    graph.get("stitch")?;
+    let name = graph["picture-1"]["inputs"]["image"].as_str()?;
+    let png = inputs.get(name)?;
+    let side = |at: usize| Some(u32::from_be_bytes(png.get(at..at + 4)?.try_into().ok()?));
+    Some((side(16)?, side(20)?))
+}
+
 /// A PNG of `width` by `height` in a colour of `seed`.
 fn png(width: u32, height: u32, seed: u64) -> Vec<u8> {
     let bytes = seed.to_le_bytes();
@@ -184,7 +194,7 @@ async fn make(world: Arc<Mutex<World>>) {
                 ["execution_error", {"node_type": "SamplerCustomAdvanced", "exception_message": "CUDA out of memory"}],
             ]}, "outputs": {}})
         } else {
-            let (width, height) = size(&graph);
+            let (width, height) = stitched(&graph, &world.inputs).unwrap_or_else(|| size(&graph));
             let name = format!("ComfyUI_temp_{}_.png", world.pictures.len() + 1);
             world
                 .pictures

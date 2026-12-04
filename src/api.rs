@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::Desk;
 use crate::jobs::{Size, Status};
 use crate::loras;
-use crate::orders::{self, Asked, EditAsked, Recipe, Rendered};
+use crate::orders::{self, Asked, EditAsked, InpaintAsked, Recipe, Rendered};
 use crate::prompt::{self, Item};
 use crate::queue::Kind;
 use crate::store::{EditView, FinalView, GachaView, Made, Refused};
@@ -43,6 +43,10 @@ pub fn routes() -> Router<Desk> {
         .route(
             "/imports",
             post(import).layer(DefaultBodyLimit::max(IMPORT_MOST)),
+        )
+        .route(
+            "/inpaints",
+            post(add_inpaint).layer(DefaultBodyLimit::max(IMPORT_MOST)),
         )
         .route("/queue", get(queue))
         .route("/prompts/preview", post(preview))
@@ -206,6 +210,35 @@ async fn add_edit(
         orders::edit(&desk.catalog, asked, random(), &writer(&desk), first).map_err(bad)?;
     lacking(&desk, &recipe).await?;
     let view = desk.jobs.add_edit(&recipe, &seeds)?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// `POST /api/inpaints`: has a model of SDXL draw a finished picture again where a mask paints,
+/// once for each seed; what the mask does not paint is kept as it is. Refused while ComfyUI
+/// lacks the nodes it is drawn with.
+async fn add_inpaint(
+    State(desk): State<Desk>,
+    asked: Result<Json<InpaintAsked>, JsonRejection>,
+) -> Result<(StatusCode, Json<EditView>), Failure> {
+    let Json(asked) = asked.map_err(|rejection| unreadable(&rejection))?;
+    if let Ok(false) = desk.comfyui.has_nodes(&crate::comfyui::INPAINT_NODES).await {
+        return Err(Failure(
+            StatusCode::CONFLICT,
+            format!(
+                "ComfyUI lacks the nodes an inpaint is drawn with ({}): install {}",
+                crate::comfyui::INPAINT_NODES.join(", "),
+                crate::comfyui::INPAINT_PACKAGE
+            ),
+        ));
+    }
+    let size = desk.jobs.size(asked.picture)?;
+    let mask =
+        crate::picture::data_url(&asked.mask).map_err(|error| bad(format!("mask: {error}")))?;
+    crate::picture::mask_checked(&mask, size).map_err(bad)?;
+    let (recipe, seeds) =
+        orders::inpaint(&desk.catalog, asked, random(), &writer(&desk), size).map_err(bad)?;
+    lacking(&desk, &recipe).await?;
+    let view = desk.jobs.add_inpaint(&recipe, &mask, &seeds)?;
     Ok((StatusCode::CREATED, Json(view)))
 }
 

@@ -188,7 +188,7 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 
 | Method and path | What it does |
 | --- | --- |
-| `GET /api/models` | The models of the catalogs, with whether each can be drawn with, and how many pictures an edit by it takes at most (`pictures`, 0 for a model that draws gachas). |
+| `GET /api/models` | The models of the catalogs, with whether each can be drawn with, and how many pictures an edit by it takes at most (`pictures`, 0 for a model that draws gachas); and whether ComfyUI has the nodes an [inpaint](#inpaints) is drawn with (`inpaint`). |
 | `POST /api/gachas` | Draws a gacha: `{"model", "positive", "negative"?, "width"?, "height"?, "count", "seed"?}`. Answers 201 with the gacha and its waiting candidates. Its `recipe` keeps the prompts as written (`positive`, `negative`), as the model is sent them (`sent`), as [Prompts](#prompts) tells, and the [LoRAs](#loras) the prompts name (`loras`: `name`, `file`, `strength`). Answers 400 with the reason when a LoRA cannot be drawn with, or the model edits pictures. |
 | `GET /api/history?q=&kind=&offset=&limit=` | The [history](#history) of the prompts: the entries that hold every word of `q`, of one `kind` (`gacha` or `edit`) when it is told, the last used first (default 30, at most 200). Each has its `kind`, its `positive` and `negative` prompts, the `model`, `width`, `height`, `count` and first `seed` it was used with last, how many `uses`, `first_used` and `last_used`, its last `gacha` or `edit` while it is there, the pictures an edit was made from last (`inputs`), and a `picture` (`{"kind", "id", "url"}` or `null`). |
 | `DELETE /api/history/{id}` | Removes an entry of the history. |
@@ -209,6 +209,7 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `DELETE /api/finals/{id}` | Deletes the finished picture and its PNG. Answers 409, naming them, while an edit still to be made takes it or characters hold it. |
 | `POST /api/edits` | Has a model that [edits pictures](#edits) make finished pictures: `{"model", "inputs"?, "prompt", "width"?, "height"?, "count", "seed"?}`, `inputs` being ids of the shelf in the order the prompt counts them. Answers 201 with the edit (`id`, `created`, `recipe`, `finals`), 404 when an input is not on the shelf, 409 when one is not drawn yet. |
 | `GET /api/edits/{id}` | One edit with its finished pictures. |
+| `POST /api/inpaints` | Has a model of SDXL draw a finished picture again where a mask paints ([Inpaints](#inpaints)): `{"picture", "mask", "model", "positive", "negative"?, "strength"?, "count", "seed"?}`, `mask` being a PNG of the size of the picture, white where it is drawn again, as a data URL (`data:image/png;base64,...`) or base64. Answers 201 with an edit (its `recipe` has the `strength` and the picture as its one input), 400 when the mask or the model will not do, 404 when the picture is not on the shelf, and 409 while ComfyUI lacks the nodes it is drawn with. |
 | `POST /api/imports?name=` | Keeps the picture of the body (PNG, JPEG or WebP) on the shelf. Answers 201 with it, or 400 when it is of another kind, broken or too large. |
 | `GET /api/characters` | The [characters](#characters), the last changed first, each as `GET /api/characters/{id}` tells it. |
 | `POST /api/characters` | Keeps a character: `{"name", "reading"?, "memo"?, "tags"?, "description"?, "voice_id"?, "pictures"?: [{"id", "role"?}]}`. Answers 201, 409 when another character has the name or a picture is not drawn, 404 when a picture is not on the shelf. |
@@ -427,6 +428,33 @@ The pictures of an edit are uploaded into ComfyUI's input, into the folder `imag
 named by the SHA-256 of its PNG (`input/image-desk/<sha256>.png`), so that a picture is one file
 however often it is edited. ComfyUI has no way to delete what was uploaded: the folder grows with
 the pictures edited, and is for whoever runs ComfyUI to clean.
+
+## Inpaints
+
+An inpaint draws a finished picture of the shelf again where a mask paints, with a model of
+SDXL, to change a face, an expression or a thing; what the mask does not paint stays as it was,
+to the pixel. The mask is a PNG of the size of the picture, white (its red at least 26 of 255)
+where it paints; one of another size, one that paints nothing or all of the picture, and one
+that is no PNG are refused. It is kept with the inpaint, not on the shelf. The `strength` (above
+0, at most 1, 0.75 when not told) is the share of the schedule drawn again: low keeps more of the
+picture, 1 draws the part anew. The prompts are written and their LoRAs applied as in a gacha.
+An inpaint is an edit with its one picture and its mask: its pictures are finished pictures of
+the shelf, queued as the edits are.
+
+The part the mask paints is cropped with its context (twice the size of what it paints), drawn
+at the 1024x1024 SDXL draws best, conditioned on as an inpaint (`InpaintModelConditioning`),
+led by the mask (`DifferentialDiffusion`), and stitched back into the picture. The crop grows
+no mask, fills no hole and blends nothing beyond the mask, so the picture ComfyUI makes is the
+original where the mask does not paint; the desk then puts the original's pixels there all the
+same (and its alpha), so that a picture of another form changes no pixel either. A mask with
+soft edges blends what is drawn into the picture within what it paints.
+
+The crop and the stitch are the nodes `InpaintCropImproved` and `InpaintStitchImproved` of
+[ComfyUI-Inpaint-CropAndStitch](https://github.com/lquesada/ComfyUI-Inpaint-CropAndStitch) (GPL-3.0),
+which ComfyUI does not bring: the desk is drawn with commit
+`6005efc02f7745649118edd89cdd084c2b9bd3ae` of it, which needs nothing more than ComfyUI. Clone it
+into `custom_nodes/` and check that commit out. Without it, an inpaint is refused with the reason,
+and `GET /api/models` tells `inpaint: false`; everything else works.
 
 ## Characters
 

@@ -257,6 +257,15 @@ const MIGRATIONS: &[&str] = &[
     ) WITHOUT ROWID;
     CREATE INDEX character_terms_of ON character_terms(character_id);
     ",
+    // 8: the inpaints: edits of one picture by a model that draws gachas, of what a mask
+    // paints, at a strength; the mask is kept with its order
+    "
+    ALTER TABLE orders ADD COLUMN strength REAL;
+    CREATE TABLE order_masks (
+        order_id INTEGER PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+        png BLOB NOT NULL
+    );
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the

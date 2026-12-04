@@ -618,6 +618,32 @@ impl ComfyUi {
         uploaded_name(&answer).map_err(|error| format!("{url}: {error}"))
     }
 
+    /// Whether `ComfyUI` has every node of `nodes`.
+    ///
+    /// # Errors
+    ///
+    /// Tells why `ComfyUI` could not be asked.
+    pub async fn has_nodes(&self, nodes: &[&str]) -> Result<bool, String> {
+        for node in nodes {
+            let url = format!("{}/object_info/{node}", self.base);
+            let answer: Value = self
+                .http
+                .get(&url)
+                .timeout(QUICK)
+                .send()
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(|error| format!("{url}: {}", crate::whole(&error)))?
+                .json()
+                .await
+                .map_err(|error| format!("{url}: {}", crate::whole(&error)))?;
+            if answer.get(node).is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     async fn post(&self, path: &str, body: &Value) -> Result<(), String> {
         let url = format!("{}{path}", self.base);
         self.http
@@ -631,6 +657,14 @@ impl ComfyUi {
         Ok(())
     }
 }
+
+/// The nodes an inpaint is drawn with that ComfyUI does not bring: those of
+/// [`INPAINT_PACKAGE`].
+pub const INPAINT_NODES: [&str; 2] = ["InpaintCropImproved", "InpaintStitchImproved"];
+
+/// The custom nodes an inpaint needs, at the commit the desk is drawn with.
+pub const INPAINT_PACKAGE: &str =
+    "lquesada/ComfyUI-Inpaint-CropAndStitch at 6005efc02f7745649118edd89cdd084c2b9bd3ae";
 
 /// A form of `fields` and `file` (its field, file name, type and bytes) as
 /// `multipart/form-data` writes it between `boundary`s.

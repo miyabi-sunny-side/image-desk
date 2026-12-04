@@ -79,7 +79,7 @@ impl Pins {
         whole.update(self.restricted_share.to_le_bytes());
         whole.update(super::restricted::FEWEST.to_le_bytes());
         let digest = whole.finalize();
-        super::fetch::hex(&digest[..8])
+        crate::fetch::hex(&digest[..8])
     }
 }
 

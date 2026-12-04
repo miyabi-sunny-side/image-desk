@@ -128,6 +128,41 @@ const MIGRATIONS: &[&str] = &[
     ) WITHOUT ROWID;
     CREATE INDEX prompt_set_terms_of ON prompt_set_terms(set_id);
     ",
+    // 5: the LoRAs installed from Civitai, each with what its publisher tells of it and where
+    // its fetch stands; the secrets of the user (the key of Civitai); and the LoRAs a gacha is
+    // drawn with
+    "
+    CREATE TABLE loras (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        -- what a prompt writes it by: <lora:name>
+        name TEXT NOT NULL UNIQUE,
+        site TEXT NOT NULL,
+        model_id INTEGER NOT NULL,
+        version_id INTEGER NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        version TEXT NOT NULL,
+        base_model TEXT NOT NULL,
+        -- the family it is drawn with: NULL until the user or the base model tells
+        family TEXT,
+        -- JSON arrays
+        trained_words TEXT NOT NULL,
+        images TEXT NOT NULL,
+        strength REAL NOT NULL,
+        -- its path in the models folder of ComfyUI
+        file TEXT NOT NULL UNIQUE,
+        url TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        state TEXT NOT NULL
+            CHECK (state IN ('waiting', 'fetching', 'ready', 'failed', 'stopped')),
+        error TEXT,
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL
+    );
+    CREATE TABLE secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+    -- JSON: [{name, file, strength}]
+    ALTER TABLE orders ADD COLUMN loras TEXT;
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the

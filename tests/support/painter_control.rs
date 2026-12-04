@@ -1,6 +1,5 @@
 //! What a test does with the stand-in for ComfyUI beyond letting its prompts through: holds and
 //! releases it, has it forget its prompts or go down, and reads what it was asked and made.
-use serde_json::Value;
 use std::time::Duration;
 
 use crate::painter::{Asked, Painter};
@@ -34,22 +33,6 @@ impl Painter {
     /// What it was asked, in order.
     pub fn asked(&self) -> Vec<Asked> {
         self.world().asked.clone()
-    }
-
-    /// The prompt ids of the graphs it was given, in order.
-    pub fn prompts(&self) -> Vec<String> {
-        self.asked()
-            .into_iter()
-            .filter_map(|asked| match asked {
-                Asked::Prompt(id) => Some(id),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The graph it was given under prompt `id`.
-    pub fn graph(&self, id: &str) -> Value {
-        self.world().graphs.get(id).cloned().expect("such a prompt")
     }
 
     /// The prompt being made.

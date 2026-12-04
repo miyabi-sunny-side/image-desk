@@ -13,10 +13,10 @@ use std::{
 };
 
 use super::dictionary::{self, Written};
-use super::fetch;
 use super::pins::Pins;
 use super::readings::Reader;
 use super::sources;
+use crate::fetch;
 
 /// The folder of the state directory the sources are fetched into.
 pub const WORK: &str = image_desk_paths::in_state::TAG_FETCH;
@@ -82,7 +82,12 @@ pub async fn fetch_all(
     std::fs::create_dir_all(work).map_err(|error| format!("{}: {error}", work.display()))?;
     for (name, pin) in pins.sources.each() {
         tell(Stage::Fetching, Some(name), 0, pin.size);
-        fetch::fetch(http, pin, &work.join(name), stop, |done| {
+        let known = fetch::Known {
+            url: &pin.url,
+            sha256: &pin.sha256,
+            size: pin.size,
+        };
+        fetch::fetch(http, known, &work.join(name), None, stop, |done| {
             tell(Stage::Fetching, Some(name), done, pin.size);
         })
         .await

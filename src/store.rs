@@ -120,7 +120,7 @@ pub fn instance(conn: &Connection) -> Result<u64> {
 /// The columns of an order, as [`recipe`] reads them.
 const RECIPE: &str = "o.model, o.family, o.positive, o.negative, \
                       coalesce(o.positive_sent, o.positive) AS positive_sent, \
-                      coalesce(o.negative_sent, o.negative) AS negative_sent, \
+                      coalesce(o.negative_sent, o.negative) AS negative_sent, o.loras, \
                       o.width, o.height, o.steps, o.cfg, o.sampler, o.scheduler, o.cut";
 
 fn recipe(row: &Row) -> rusqlite::Result<Recipe> {
@@ -132,6 +132,16 @@ fn recipe(row: &Row) -> rusqlite::Result<Recipe> {
         sent: Prompts {
             positive: row.get("positive_sent")?,
             negative: row.get("negative_sent")?,
+        },
+        loras: match row.get::<_, Option<String>>("loras")? {
+            Some(text) => serde_json::from_str(&text).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?,
+            None => Vec::new(),
         },
         settings: Settings {
             width: row.get("width")?,
@@ -158,8 +168,8 @@ pub fn add_gacha(conn: &mut Connection, recipe: &Recipe, seeds: &[u64], now: i64
     let settings = &recipe.settings;
     tx.execute(
         "INSERT INTO orders (model, family, positive, negative, width, height, steps, cfg, \
-         sampler, scheduler, cut, created, positive_sent, negative_sent) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+         sampler, scheduler, cut, created, positive_sent, negative_sent, loras) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             recipe.model,
             word(recipe.family),
@@ -174,7 +184,8 @@ pub fn add_gacha(conn: &mut Connection, recipe: &Recipe, seeds: &[u64], now: i64
             recipe.gacha.cut,
             now,
             recipe.sent.positive,
-            recipe.sent.negative
+            recipe.sent.negative,
+            serde_json::to_string(&recipe.loras).unwrap_or_default()
         ],
     )?;
     let order = tx.last_insert_rowid();
@@ -567,6 +578,11 @@ mod tests {
                 positive: "a lighthouse \\(on a cliff\\)".into(),
                 negative: "blurry".into(),
             },
+            loras: vec![crate::orders::Used {
+                name: "sea".into(),
+                file: "loras/image-desk/civitai-1.safetensors".into(),
+                strength: 0.8,
+            }],
             settings: Settings {
                 width: 832,
                 height: 1216,

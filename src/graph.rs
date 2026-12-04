@@ -18,6 +18,9 @@ pub struct Order<'a> {
     pub settings: &'a Settings,
     /// How much of the schedule of the finished picture a draft runs.
     pub gacha: Gacha,
+    /// The user's LoRAs, each by its name as `ComfyUI` lists it and its strength, applied after
+    /// those of the catalog.
+    pub loras: &'a [(String, f64)],
 }
 
 /// Which picture of an order is drawn.
@@ -50,7 +53,26 @@ pub fn graph(
     let way = Way::of(model.family);
     let mut nodes = Nodes::default();
 
-    let (weights, text_encoder, vae) = files.load(&way, &mut nodes)?;
+    let (mut weights, mut text_encoder, vae) = files.load(&way, &mut nodes)?;
+    for (at, (name, strength)) in order.loras.iter().enumerate() {
+        let id = format!("user-lora-{}", at + 1);
+        if way.lora_on_text_encoder {
+            nodes.add(
+                &id,
+                "LoraLoader",
+                json!({"model": weights, "clip": text_encoder, "lora_name": name,
+                       "strength_model": strength, "strength_clip": strength}),
+            );
+            text_encoder = link(&id, 1);
+        } else {
+            nodes.add(
+                &id,
+                "LoraLoaderModelOnly",
+                json!({"model": weights, "lora_name": name, "strength_model": strength}),
+            );
+        }
+        weights = link(&id, 0);
+    }
     let settings = order.settings;
     encode(&mut nodes, order, settings.cfg, &text_encoder);
     nodes.add(
@@ -140,19 +162,26 @@ struct Way {
     text_encoder: Option<&'static str>,
     /// The node that makes the empty latent a picture starts from.
     empty_latent: &'static str,
+    /// The user's LoRAs are applied to the text encoder as well (`LoraLoader`), not to the
+    /// model alone (`LoraLoaderModelOnly`).
+    lora_on_text_encoder: bool,
 }
 
 impl Way {
     const fn of(family: Family) -> Self {
-        let (text_encoder, empty_latent) = match family {
-            Family::Sdxl => (None, "EmptyLatentImage"),
-            Family::Anima => (Some("stable_diffusion"), "EmptyLatentImage"),
-            Family::Krea2 => (Some("krea2"), "EmptyLatentImage"),
-            Family::MossImage => (Some("moss_image"), "EmptyFlux2LatentImage"),
+        // A LoRA of SDXL trains its CLIP encoders too, and `<lora:name:w>` weighs both. Those of
+        // the other families leave their language models alone: ComfyUI's own workflows load
+        // them on the model alone.
+        let (text_encoder, empty_latent, lora_on_text_encoder) = match family {
+            Family::Sdxl => (None, "EmptyLatentImage", true),
+            Family::Anima => (Some("stable_diffusion"), "EmptyLatentImage", false),
+            Family::Krea2 => (Some("krea2"), "EmptyLatentImage", false),
+            Family::MossImage => (Some("moss_image"), "EmptyFlux2LatentImage", false),
         };
         Self {
             text_encoder,
             empty_latent,
+            lora_on_text_encoder,
         }
     }
 }
@@ -447,6 +476,16 @@ models:
     }
 
     fn draw(id: &str, pass: Pass, listed: &dyn Fn(&str) -> Option<String>) -> Value {
+        draw_with(id, pass, listed, &[])
+    }
+
+    /// The graph of `id` drawn with the user's `loras` as well.
+    fn draw_with(
+        id: &str,
+        pass: Pass,
+        listed: &dyn Fn(&str) -> Option<String>,
+        loras: &[(String, f64)],
+    ) -> Value {
         let catalog = catalog();
         let model = catalog.model(id).expect("the model is in the catalog");
         let (settings, gacha) = order(model);
@@ -456,9 +495,103 @@ models:
             seed: SEED,
             settings: &settings,
             gacha,
+            loras,
         };
         graph(&catalog, model, &order, pass, listed)
             .unwrap_or_else(|error| panic!("{id} {pass:?}: {error}"))
+    }
+
+    #[test]
+    fn the_users_loras_follow_those_of_the_catalog_on_the_model_alone_but_for_sdxl() {
+        let user = [
+            ("image-desk/civitai-1.safetensors".to_owned(), 0.6),
+            ("image-desk/civitai-2.safetensors".to_owned(), -0.3),
+        ];
+        // what the guider draws with, from the last loader to the first
+        let chain = |graph: &Value| {
+            let (guider, _) = source(graph, sampled(graph).0, "guider");
+            let mut model = source(graph, guider, "model").0.to_owned();
+            let mut loras = Vec::new();
+            while class(graph, &model).starts_with("LoraLoader") {
+                let inputs = &node(graph, &model)["inputs"];
+                loras.push((
+                    class(graph, &model),
+                    inputs["lora_name"].clone(),
+                    inputs["strength_model"].clone(),
+                    inputs["strength_clip"].clone(),
+                ));
+                model = source(graph, &model, "model").0.to_owned();
+            }
+            loras.reverse();
+            loras
+        };
+        let only = |name: &str, strength: f64| {
+            (
+                "LoraLoaderModelOnly".to_owned(),
+                json!(name),
+                json!(strength),
+                Value::Null,
+            )
+        };
+        let graph = draw_with("sample-moss", Pass::Final, &everything, &user);
+        assert_eq!(
+            chain(&graph),
+            [
+                only("Sample/style.safetensors", 0.8),
+                only("Sample/speed.safetensors", 1.0),
+                only("image-desk/civitai-1.safetensors", 0.6),
+                only("image-desk/civitai-2.safetensors", -0.3),
+            ]
+        );
+        for id in ["sample-anima", "sample-krea"] {
+            let graph = draw_with(id, Pass::Gacha, &everything, &user);
+            assert!(
+                chain(&graph)
+                    .iter()
+                    .all(|lora| lora.0 == "LoraLoaderModelOnly"),
+                "{id}"
+            );
+            assert_eq!(chain(&graph).len(), 2, "{id}");
+        }
+
+        // SDXL: on the model and on the text encoder, which encodes the prompts
+        let graph = draw_with("sample-xl", Pass::Gacha, &everything, &user);
+        let both = |name: &str, strength: f64| {
+            (
+                "LoraLoader".to_owned(),
+                json!(name),
+                json!(strength),
+                json!(strength),
+            )
+        };
+        assert_eq!(
+            chain(&graph),
+            [
+                both("image-desk/civitai-1.safetensors", 0.6),
+                both("image-desk/civitai-2.safetensors", -0.3),
+            ]
+        );
+        let (guider, _) = source(&graph, sampled(&graph).0, "guider");
+        let (last, _) = source(&graph, guider, "model");
+        for input in ["positive", "negative"] {
+            let (encode, _) = source(&graph, guider, input);
+            assert_eq!(source(&graph, encode, "clip"), (last, 1), "{input}");
+        }
+        let (first, _) = source(&graph, last, "model");
+        assert_eq!(
+            source(&graph, first, "clip").1,
+            1,
+            "the checkpoint's text encoder"
+        );
+        assert_eq!(
+            class(&graph, source(&graph, first, "clip").0),
+            "CheckpointLoaderSimple"
+        );
+        assert_eq!(
+            chain(&draw_with("sample-xl", Pass::Final, &everything, &user)),
+            chain(&graph),
+            "a draft and its finished picture alike"
+        );
     }
 
     /// The node of `id` in `graph`.
@@ -820,6 +953,7 @@ models:
             seed: 7,
             settings: &settings,
             gacha: Gacha { cut: 0.5 },
+            loras: &[],
         };
         let finished = graph(&catalog, model, &order, Pass::Final, &everything).unwrap();
         let (sample, _) = sampled(&finished);
@@ -938,6 +1072,7 @@ models:
                 seed: SEED,
                 settings: &settings,
                 gacha,
+                loras: &[],
             };
             let error = graph(&catalog, model, &order, Pass::Final, &listed)
                 .expect_err(&format!("{id} without {path}"));
@@ -1002,6 +1137,7 @@ models:
                 seed: SEED,
                 settings: &settings,
                 gacha,
+                loras: &[],
             };
             let error = graph(
                 &catalog,
@@ -1026,6 +1162,7 @@ models:
                 seed: SEED,
                 settings: &settings,
                 gacha,
+                loras: &[],
             };
             for pass in [Pass::Gacha, Pass::Final] {
                 let graph = graph(&catalog, model, &order, pass, &everything)

@@ -5,7 +5,6 @@
 //! desk, outlast the fetches and win over the dictionary. Having no dictionary is no fault: the
 //! user's own words are looked up alone.
 pub mod dictionary;
-pub mod fetch;
 pub mod import;
 pub mod lookup;
 pub mod pins;
@@ -28,7 +27,6 @@ use std::{
 
 use crate::jobs::now;
 use crate::prompt::{self, Item};
-use image_desk_catalog::Family;
 use import::{Progress, Stage, State};
 use lookup::{Category, Detail, Installed, Of, Refused, Tag, Values};
 use pins::Pins;
@@ -118,7 +116,7 @@ impl Tags {
                 installed: Mutex::new(installed),
                 progress: Mutex::new(Progress::default()),
                 stop: AtomicBool::new(false),
-                http: fetch::client()?,
+                http: crate::fetch::client()?,
             }),
         })
     }
@@ -285,7 +283,7 @@ impl Tags {
                 );
                 progress.state = State::Done;
             }
-            Err(error) if error == fetch::STOPPED => {
+            Err(error) if error == crate::fetch::STOPPED => {
                 tracing::info!("the fetch of the tag dictionary was stopped");
                 progress.state = State::Stopped;
             }
@@ -361,11 +359,16 @@ impl Tags {
     /// # Errors
     ///
     /// When the database fails.
-    pub fn suggest(&self, typed: &str, limit: usize) -> Result<Vec<Suggestion>, Refused> {
+    pub fn suggest(
+        &self,
+        typed: &str,
+        limit: usize,
+        loras: Vec<crate::loras::FoundLora>,
+    ) -> Result<Vec<Suggestion>, Refused> {
         let conn = self.db();
         let found = sets::search(&conn, typed, sets::MOST)?;
         let tags = lookup::search(&conn, typed, limit)?;
-        Ok(sets::merge(found, tags, sets::MOST))
+        Ok(sets::merge(found, loras, tags, sets::MOST))
     }
 
     /// See [`sets::list`].
@@ -419,15 +422,6 @@ impl Tags {
             })
         });
         failed.map_or(Ok(items), Err)
-    }
-
-    /// What `prompt` is sent to a model of `family` as.
-    ///
-    /// # Errors
-    ///
-    /// When the database fails.
-    pub fn render(&self, prompt: &str, family: Family) -> Result<String, Refused> {
-        Ok(prompt::format(&self.items(prompt)?, family))
     }
 
     /// See [`lookup::categories`].

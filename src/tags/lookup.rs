@@ -49,6 +49,8 @@ pub enum Candidate {
     Tag,
     /// A prompt set of the user's.
     Set,
+    /// A LoRA installed for the family of the model chosen.
+    Lora,
 }
 
 /// A tag as a search, a list and an entry show it: with the user's overrides over the

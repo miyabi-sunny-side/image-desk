@@ -4,9 +4,11 @@ pub mod cli;
 pub mod comfyui;
 pub mod config;
 pub mod db;
+pub mod fetch;
 pub mod graph;
 pub mod history;
 pub mod jobs;
+pub mod loras;
 pub mod models;
 pub mod orders;
 pub mod picture;
@@ -31,6 +33,7 @@ use tower_http::trace::TraceLayer;
 
 use comfyui::ComfyUi;
 use jobs::Jobs;
+use loras::Loras;
 use switches::Switches;
 use tags::Tags;
 
@@ -48,6 +51,8 @@ pub struct Desk {
     pub jobs: Jobs,
     /// The tag dictionary and the user's overrides of it.
     pub tags: Tags,
+    /// The LoRAs the user installs from Civitai.
+    pub loras: Loras,
 }
 
 /// What the page is told of the desk that answers.
@@ -64,6 +69,7 @@ pub fn app(desk: Desk) -> Router {
         .route("/models", get(models))
         .merge(api::routes())
         .merge(tags::routes::routes())
+        .merge(loras::routes::routes())
         .fallback(api_not_found);
 
     Router::new()
@@ -143,7 +149,7 @@ mod tests {
     };
     use tower::ServiceExt;
 
-    use super::{ComfyUi, Desk, Jobs, Switches, Tags, app};
+    use super::{ComfyUi, Desk, Jobs, Loras, Switches, Tags, app};
 
     /// The desk of `switches`, offering no models and keeping no pictures.
     fn desk(switches: Switches) -> Desk {
@@ -159,6 +165,7 @@ mod tests {
                 switches.restricted_categories,
             )
             .unwrap(),
+            loras: Loras::new(crate::db::memory(), None, switches.restricted_categories).unwrap(),
         }
     }
 

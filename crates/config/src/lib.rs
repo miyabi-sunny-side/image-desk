@@ -40,6 +40,11 @@ pub struct Config {
     /// file).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag_sources: Option<String>,
+    /// The `models` folder of the ComfyUI the desk draws with, which the server puts the LoRA
+    /// files it fetches into (a relative path is read from the folder of the settings file).
+    /// Without it, no LoRA is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comfyui_models: Option<String>,
 }
 
 impl Default for Config {
@@ -49,6 +54,7 @@ impl Default for Config {
             catalogs: Vec::new(),
             manage_models: true,
             tag_sources: None,
+            comfyui_models: None,
         }
     }
 }
@@ -91,6 +97,13 @@ pub fn parse(text: &str) -> Result<Config, String> {
         .is_some_and(|file| file.trim().is_empty() || is_web(file))
     {
         return Err("tag_sources: give the path of a file".to_owned());
+    }
+    if config
+        .comfyui_models
+        .as_ref()
+        .is_some_and(|folder| folder.trim().is_empty() || is_web(folder))
+    {
+        return Err("comfyui_models: give the path of a folder".to_owned());
     }
     Ok(config)
 }
@@ -190,6 +203,27 @@ mod tests {
     }
 
     #[test]
+    fn loras_are_installed_into_the_models_folder_of_comfyui_once_it_is_named() {
+        assert_eq!(parse("").unwrap().comfyui_models, None);
+        let config = parse("comfyui_models: /srv/comfyui/models\n").unwrap();
+        assert_eq!(
+            config.comfyui_models.as_deref(),
+            Some("/srv/comfyui/models")
+        );
+        for text in [
+            "comfyui_models: ''\n",
+            "comfyui_models: https://example.com/models\n",
+        ] {
+            let error = parse(text).expect_err(text);
+            assert!(error.contains("comfyui_models"), "{text:?}: {error}");
+        }
+        assert!(
+            !text(&Config::default()).contains("comfyui_models"),
+            "left out when unset"
+        );
+    }
+
+    #[test]
     fn an_unknown_setting_is_refused_by_its_name() {
         let error = parse("comfyui_url: http://127.0.0.1:8188\n").unwrap_err();
         assert!(error.contains("comfyui_url"), "{error}");
@@ -235,6 +269,7 @@ mod tests {
             ],
             manage_models: false,
             tag_sources: Some("mirror/tags.yaml".to_owned()),
+            comfyui_models: Some("D:\\ComfyUI\\models".to_owned()),
         };
         assert_eq!(parse(&text(&config)), Ok(config));
         assert!(

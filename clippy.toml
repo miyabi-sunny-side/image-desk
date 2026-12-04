@@ -1,2 +1,2 @@
 allow-unwrap-in-tests = true
-doc-valid-idents = ["SQLite", "ComfyUI", "LoRA", "PyTorch", "PyPI", ".."]
+doc-valid-idents = ["SQLite", "ComfyUI", "LoRA", "LoRAs", "SafeTensors", "LyCORIS", "DoRA", "PyTorch", "PyPI", ".."]

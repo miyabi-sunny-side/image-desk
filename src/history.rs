@@ -356,6 +356,7 @@ mod tests {
                 positive: positive.into(),
                 negative: negative.into(),
             },
+            loras: Vec::new(),
             settings: Settings {
                 width,
                 height: 1216,

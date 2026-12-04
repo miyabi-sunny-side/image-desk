@@ -24,6 +24,15 @@ pub struct Raw {
     pub text: String,
     pub weight: f64,
     pub newline: bool,
+    /// The LoRA it names, when it is `<lora:name:strength>`.
+    pub lora: Option<Named>,
+}
+
+/// A LoRA as an item names it: by its name, and at a strength when it tells one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Named {
+    pub name: String,
+    pub strength: Option<f64>,
 }
 
 /// The items of `prompt`.
@@ -62,6 +71,20 @@ fn walk(written: &[Written], weight: f64, raws: &mut Vec<Raw>) {
         match c {
             ',' => finish(&mut item, weight, false, raws),
             '\n' => finish(&mut item, weight, true, raws),
+            '<' if lora_at(written, at).is_some() => {
+                if let Some((named, end)) = lora_at(written, at) {
+                    // a LoRA stands alone: it ends the item before it
+                    finish(&mut item, weight, false, raws);
+                    raws.push(Raw {
+                        text: written[at..=end].iter().map(|(c, _)| c).collect(),
+                        weight,
+                        newline: false,
+                        lora: Some(named),
+                    });
+                    at = end + 1;
+                    continue;
+                }
+            }
             '(' => {
                 if let Some(end) = closing(written, at) {
                     let inside = &written[at + 1..end];
@@ -87,6 +110,45 @@ fn walk(written: &[Written], weight: f64, raws: &mut Vec<Raw>) {
     finish(&mut item, weight, false, raws);
 }
 
+/// The LoRA `<lora:name:strength>` written from `open` on names, and where it ends.
+fn lora_at(written: &[Written], open: usize) -> Option<(Named, usize)> {
+    const OPENING: &str = "<lora:";
+    let begins: String = written
+        .iter()
+        .skip(open)
+        .take(OPENING.len())
+        .map(|(c, _)| c.to_ascii_lowercase())
+        .collect();
+    if begins != OPENING {
+        return None;
+    }
+    let from = open + OPENING.len();
+    let end = written[from..]
+        .iter()
+        .position(|(c, escaped)| !escaped && matches!(c, '>' | '<' | ',' | '\n'))
+        .map(|at| from + at)
+        .filter(|end| written[*end].0 == '>')?;
+    let inside: String = written[from..end].iter().map(|(c, _)| c).collect();
+    let (name, strength) = match inside.rsplit_once(':') {
+        Some((name, number)) => match number_of(number.trim()) {
+            Some(strength) => (name, Some(strength)),
+            None => (inside.as_str(), None),
+        },
+        None => (inside.as_str(), None),
+    };
+    let name = name.trim();
+    if name.is_empty() || name.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some((
+        Named {
+            name: name.to_owned(),
+            strength,
+        },
+        end,
+    ))
+}
+
 /// Ends the item written so far, which a line break follows when `newline`.
 fn finish(item: &mut String, weight: f64, newline: bool, raws: &mut Vec<Raw>) {
     let text = item.trim();
@@ -99,6 +161,7 @@ fn finish(item: &mut String, weight: f64, newline: bool, raws: &mut Vec<Raw>) {
             text: text.to_owned(),
             weight,
             newline,
+            lora: None,
         });
     }
     item.clear();
@@ -166,6 +229,22 @@ pub enum Is {
     Tag,
     /// Text sent as it is.
     Text,
+    /// A LoRA the model is drawn with, which is not sent as text.
+    Lora,
+}
+
+/// Why a LoRA an item names cannot be drawn with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Problem {
+    /// No LoRA has the name.
+    Missing,
+    /// Its file is not fetched yet, or its fetch failed.
+    NotReady,
+    /// Its family is not known: the user is to choose it.
+    Undecided,
+    /// It is made for another family of models.
+    OtherFamily,
 }
 
 /// An item of a prompt, as the page is told of it.
@@ -184,6 +263,12 @@ pub struct Item {
     /// A line break follows it.
     #[serde(rename = "break")]
     pub newline: bool,
+    /// The strength a LoRA is drawn at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f64>,
+    /// Why the LoRA cannot be drawn with, if it cannot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Problem>,
 }
 
 /// The items of `raws`, a tag where `resolve` finds the name and type of one by what was
@@ -192,6 +277,18 @@ pub struct Item {
 pub fn items(raws: Vec<Raw>, mut resolve: impl FnMut(&str) -> Option<(String, Kind)>) -> Vec<Item> {
     raws.into_iter()
         .map(|raw| {
+            if let Some(named) = raw.lora {
+                return Item {
+                    kind: Is::Lora,
+                    text: raw.text,
+                    name: Some(named.name),
+                    kind_of_tag: None,
+                    weight: 1.0,
+                    newline: raw.newline,
+                    strength: named.strength,
+                    problem: None,
+                };
+            }
             let found = resolve(&raw.text);
             Item {
                 kind: if found.is_some() { Is::Tag } else { Is::Text },
@@ -200,6 +297,8 @@ pub fn items(raws: Vec<Raw>, mut resolve: impl FnMut(&str) -> Option<(String, Ki
                 name: found.map(|(name, _)| name),
                 weight: raw.weight,
                 newline: raw.newline,
+                strength: None,
+                problem: None,
             }
         })
         .collect()
@@ -259,10 +358,19 @@ pub fn syntax(family: Family) -> Syntax {
 pub fn format(items: &[Item], family: Family) -> String {
     let syntax = syntax(family);
     let mut sent = String::new();
-    for (at, item) in items.iter().enumerate() {
-        if at > 0 {
-            sent.push_str(if items[at - 1].newline { "\n" } else { ", " });
+    // whether a line break follows what was sent last
+    let mut broken = false;
+    let mut first = true;
+    for item in items {
+        if item.kind == Is::Lora {
+            broken |= item.newline;
+            continue;
         }
+        if !first {
+            sent.push_str(if broken { "\n" } else { ", " });
+        }
+        first = false;
+        broken = item.newline;
         let mut text = match (&item.name, item.kind_of_tag) {
             (Some(name), Some(kind)) => tag(name, kind, syntax),
             _ => item.text.clone(),
@@ -299,7 +407,9 @@ fn tag(name: &str, kind: Kind, syntax: Syntax) -> String {
 }
 
 /// `weight` with at most three decimals, and none it does not need.
-fn short(weight: f64) -> String {
+/// `weight` written short: at most three decimals, and no trailing zero.
+#[must_use]
+pub fn short(weight: f64) -> String {
     let fixed = format!("{weight:.3}");
     fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
@@ -312,6 +422,7 @@ pub fn quote(text: &str) -> String {
         text: text.to_owned(),
         weight: 1.0,
         newline: false,
+        lora: None,
     }];
     if parse(text) == alone {
         return text.to_owned();
@@ -335,7 +446,102 @@ mod tests {
             text: text.into(),
             weight,
             newline: false,
+            lora: None,
         }
+    }
+
+    fn lora(text: &str, name: &str, strength: Option<f64>) -> Raw {
+        Raw {
+            lora: Some(Named {
+                name: name.into(),
+                strength,
+            }),
+            ..raw(text, 1.0)
+        }
+    }
+
+    #[test]
+    fn a_lora_is_an_item_of_its_own_wherever_it_stands() {
+        assert_eq!(
+            parse("red hair, <lora:sea_view:0.8>, smile"),
+            [
+                raw("red hair", 1.0),
+                lora("<lora:sea_view:0.8>", "sea_view", Some(0.8)),
+                raw("smile", 1.0)
+            ]
+        );
+        assert_eq!(
+            parse("<lora:Sea_View>"),
+            [lora("<lora:Sea_View>", "Sea_View", None)]
+        );
+        assert_eq!(
+            parse("<LoRA:sea:1>"),
+            [lora("<LoRA:sea:1>", "sea", Some(1.0))]
+        );
+        assert_eq!(
+            parse("red hair <lora:a:0.5> smile"),
+            [
+                raw("red hair", 1.0),
+                lora("<lora:a:0.5>", "a", Some(0.5)),
+                raw("smile", 1.0)
+            ]
+        );
+        assert_eq!(
+            parse("<lora:a><lora:b:-0.5>"),
+            [
+                lora("<lora:a>", "a", None),
+                lora("<lora:b:-0.5>", "b", Some(-0.5))
+            ]
+        );
+        assert_eq!(
+            parse("(<lora:a:0.7>:1.3)")[0].lora,
+            Some(Named {
+                name: "a".into(),
+                strength: Some(0.7)
+            })
+        );
+        assert_eq!(
+            parse("<lora:re:zero>")[0].lora,
+            Some(Named {
+                name: "re:zero".into(),
+                strength: None
+            }),
+            "no number after the last colon"
+        );
+    }
+
+    #[test]
+    fn what_is_no_lora_in_angle_brackets_is_text() {
+        for text in [
+            "<lora:>",
+            "<lora:a b>",
+            "<lora:a",
+            "<lyco:a:1>",
+            "a <b> c",
+            "<lora::1>",
+        ] {
+            assert!(parse(text).iter().all(|raw| raw.lora.is_none()), "{text:?}");
+        }
+        assert_eq!(texts("<lora:a"), ["<lora:a"]);
+    }
+
+    #[test]
+    fn a_lora_is_not_sent_and_the_breaks_around_it_stay() {
+        let sent = format(&sample("red hair, <lora:a:0.8>, smile"), Family::Sdxl);
+        assert_eq!(sent, "red hair, smile");
+        let sent = format(&sample("first\n<lora:a>\nsecond"), Family::Anima);
+        assert_eq!(sent, "first\nsecond");
+        let sent = format(&sample("first, <lora:a>\nsecond"), Family::Anima);
+        assert_eq!(sent, "first\nsecond");
+        assert_eq!(format(&sample("<lora:a>"), Family::Sdxl), "");
+        let item = &sample("<lora:a:0.6>")[0];
+        assert_eq!(
+            (item.kind, item.name.as_deref(), item.strength),
+            (Is::Lora, Some("a"), Some(0.6))
+        );
+        let told = serde_json::to_value(item).unwrap();
+        assert_eq!(told["kind"], "lora");
+        assert!(told.get("problem").is_none());
     }
 
     fn texts(prompt: &str) -> Vec<String> {

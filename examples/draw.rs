@@ -167,6 +167,7 @@ async fn run() -> Result<(), String> {
             seed,
             settings: &settings,
             gacha: args.gacha.unwrap_or(model.gacha),
+            loras: &[],
         };
         graph::graph(&catalog, model, &order, pass, &listed)
     };

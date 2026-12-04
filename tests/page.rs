@@ -23,6 +23,8 @@ mod browser;
 mod listing;
 #[path = "support/painter.rs"]
 mod painter;
+#[path = "support/painter_held.rs"]
+mod painter_held;
 #[path = "support/server.rs"]
 mod server;
 

@@ -3,7 +3,7 @@
 //! holds `sample_restricted`), and a dictionary of readings Lindera builds from a few words.
 //! The groups hold enough tags of `scenery:setting`, none restricted, for its tags no group
 //! holds (`unsorted_view`) to be shown; `unsorted_thing` is of no slot.
-use image_desk::tags::fetch::hex;
+use image_desk::fetch::hex;
 use sha2::{Digest as _, Sha256};
 use std::{fmt::Write as _, io::Write as _, path::Path};
 

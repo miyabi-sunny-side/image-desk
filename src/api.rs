@@ -7,13 +7,15 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
+use image_desk_catalog::Family;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::Desk;
 use crate::jobs::{Size, Status};
-use crate::orders::{self, Asked};
+use crate::loras;
+use crate::orders::{self, Asked, Rendered};
 use crate::prompt::{self, Item};
 use crate::queue::Kind;
 use crate::store::{FinalView, GachaView, Refused};
@@ -126,6 +128,19 @@ impl Page {
     }
 }
 
+/// The items of `text`, the LoRAs among them seen to for a model of `family`, and what the
+/// model is sent with the LoRAs it is drawn with.
+fn rendered(
+    desk: &Desk,
+    text: &str,
+    family: Family,
+) -> Result<(Vec<Item>, Rendered), crate::tags::lookup::Refused> {
+    let mut items = desk.tags.items(text)?;
+    let loras = desk.loras.check(&mut items, family)?;
+    let text = prompt::format(&items, family);
+    Ok((items, Rendered { text, loras }))
+}
+
 /// `POST /api/gachas`: draws a gacha of the model and the prompts asked for, with a candidate
 /// for each seed. A model whose files `ComfyUI` says it lacks is refused; when it cannot say,
 /// the gacha waits for it.
@@ -135,21 +150,20 @@ async fn add_gacha(
 ) -> Result<(StatusCode, Json<GachaView>), Failure> {
     let Json(asked) = asked.map_err(|rejection| unreadable(&rejection))?;
     let render = |text: &str, family| {
-        desk.tags
-            .render(text, family)
-            .map_err(|error| format!("the prompt could not be written: {error:?}"))
+        let (items, rendered) = rendered(&desk, text, family)
+            .map_err(|error| format!("the prompt could not be written: {error:?}"))?;
+        loras::refusal(&items, family).map_or(Ok(rendered), Err)
     };
     let (recipe, seeds) = orders::gacha(&desk.catalog, asked, random(), &render).map_err(bad)?;
-    if let Some(model) = desk.catalog.model(&recipe.model) {
-        let paths = model.files.iter().map(|file| file.path.as_str());
-        if let Ok(installed) = desk.comfyui.installed(paths).await {
-            let missing = model.missing(|path| installed.has(path));
-            if !missing.is_empty() {
-                return Err(bad(format!(
-                    "model: ComfyUI does not have {}",
-                    missing.join(", ")
-                )));
-            }
+    if let Some(model) = desk.catalog.model(&recipe.model)
+        && let Ok(installed) = desk.comfyui.installed(recipe.files(model)).await
+    {
+        let missing = recipe.missing(model, |path| installed.has(path));
+        if !missing.is_empty() {
+            return Err(bad(format!(
+                "model: ComfyUI does not have {}",
+                missing.join(", ")
+            )));
         }
     }
     let view = desk.jobs.add_gacha(&recipe, &seeds)?;
@@ -337,9 +351,9 @@ async fn preview(
     let family = model.family;
     let weights = prompt::syntax(family).weights;
     let read = |text: &str| -> Result<Read, Failure> {
-        let items = desk.tags.items(text)?;
+        let (items, rendered) = rendered(&desk, text, family)?;
         Ok(Read {
-            sent: prompt::format(&items, family),
+            sent: rendered.text,
             weights_left_out: !weights && items.iter().any(|item| (item.weight - 1.0).abs() > 1e-9),
             items,
         })

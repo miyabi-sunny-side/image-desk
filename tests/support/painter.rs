@@ -6,8 +6,9 @@
 //! colour of its seed. It answers `GET`/`POST /queue`, `POST /interrupt`, `POST /free` and
 //! `GET /system_stats` as ComfyUI does, and notes what it was asked, in order.
 //!
-//! The test holds the prompt being made until it lets it through, and has prompts of a seed
-//! fail; what else it can do and tell of it is in `painter_control.rs`.
+//! What a test reads of the graphs it was given is in `painter_graphs.rs`; holding the prompt
+//! being made until it is let through, and having the prompts of a seed fail, in
+//! `painter_held.rs`; what else a test can do and tell of it in `painter_control.rs`.
 use axum::{
     Json, Router,
     body::Bytes,
@@ -103,16 +104,6 @@ impl Painter {
 
     pub(crate) fn world(&self) -> MutexGuard<'_, World> {
         self.world.lock().expect("the world of the stand-in")
-    }
-
-    /// Lets `n` more prompts be made while it is held.
-    pub fn let_through(&self, n: usize) {
-        self.world().passes += n;
-    }
-
-    /// Has the prompts of `seed` fail.
-    pub fn fail(&self, seed: u64) {
-        self.world().failing.insert(seed);
     }
 }
 

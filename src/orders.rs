@@ -1,7 +1,7 @@
 //! What a gacha is asked for with, and what it is drawn from: the model, the prompts and the
 //! settings the catalog recommended when it was asked for, which its finished pictures are
 //! drawn with as well, whatever the catalog says by then.
-use image_desk_catalog::{Catalog, Family, Gacha, Settings};
+use image_desk_catalog::{Catalog, Family, Gacha, Model, Settings};
 use serde::{Deserialize, Serialize};
 
 /// The largest seed: the largest whole number a page's JavaScript holds exactly.
@@ -45,8 +45,51 @@ pub struct Recipe {
     pub negative: String,
     /// The prompts as the family of the model was sent them.
     pub sent: Prompts,
+    /// The LoRAs the prompts name, which the model is drawn with.
+    pub loras: Vec<Used>,
     pub settings: Settings,
     pub gacha: Gacha,
+}
+
+impl Recipe {
+    /// The files in `models/` a gacha of `model` is drawn with: those of the model, then those
+    /// of its LoRAs.
+    pub fn files<'a>(&'a self, model: &'a Model) -> impl Iterator<Item = &'a str> {
+        model
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .chain(self.loras.iter().map(|lora| lora.file.as_str()))
+    }
+
+    /// The files a gacha of `model` must be drawn with that `has` says `ComfyUI` lacks.
+    #[must_use]
+    pub fn missing<'a>(&'a self, model: &'a Model, has: impl Fn(&str) -> bool) -> Vec<&'a str> {
+        let mut missing = model.missing(&has);
+        missing.extend(
+            self.loras
+                .iter()
+                .map(|lora| lora.file.as_str())
+                .filter(|file| !has(file)),
+        );
+        missing
+    }
+}
+
+/// A LoRA a gacha is drawn with: its name, its file in the models folder of ComfyUI, and the
+/// strength it is drawn at.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Used {
+    pub name: String,
+    pub file: String,
+    pub strength: f64,
+}
+
+/// A prompt as a family of models is sent it, and the LoRAs it names.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Rendered {
+    pub text: String,
+    pub loras: Vec<Used>,
 }
 
 /// A positive and a negative prompt.
@@ -67,7 +110,7 @@ pub fn gacha(
     catalog: &Catalog,
     asked: Asked,
     random: u64,
-    render: &dyn Fn(&str, Family) -> Result<String, String>,
+    render: &dyn Fn(&str, Family) -> Result<Rendered, String>,
 ) -> Result<(Recipe, Vec<u64>), String> {
     let model = catalog
         .model(&asked.model)
@@ -107,9 +150,18 @@ pub fn gacha(
         }
         None => random % (SEED_MAX - others + 1),
     };
+    let positive = render(&asked.positive, model.family)?;
+    let negative = render(&asked.negative, model.family)?;
+    // a LoRA is the model's: those either prompt names, the first named of each
+    let mut loras: Vec<Used> = Vec::new();
+    for used in positive.loras.into_iter().chain(negative.loras) {
+        if !loras.iter().any(|known| known.name == used.name) {
+            loras.push(used);
+        }
+    }
     let sent = Prompts {
-        positive: render(&asked.positive, model.family)?,
-        negative: render(&asked.negative, model.family)?,
+        positive: positive.text,
+        negative: negative.text,
     };
     if sent.positive.trim().is_empty() {
         return Err("positive: the prompt holds no item".into());
@@ -120,6 +172,7 @@ pub fn gacha(
         positive: asked.positive,
         negative: asked.negative,
         sent,
+        loras,
         settings,
         gacha: model.gacha,
     };
@@ -155,8 +208,13 @@ models:
     }
 
     /// Writes a prompt as it is.
-    fn plain() -> impl Fn(&str, Family) -> Result<String, String> {
-        |text, _| Ok(text.to_owned())
+    fn plain() -> impl Fn(&str, Family) -> Result<Rendered, String> {
+        |text, _| {
+            Ok(Rendered {
+                text: text.to_owned(),
+                loras: Vec::new(),
+            })
+        }
     }
 
     fn asked() -> Asked {
@@ -185,6 +243,7 @@ models:
                     positive: "a lighthouse on a cliff".into(),
                     negative: String::new(),
                 },
+                loras: Vec::new(),
                 settings: Settings {
                     width: 1024,
                     height: 1344,
@@ -200,8 +259,12 @@ models:
 
     #[test]
     fn the_prompts_are_kept_as_written_and_as_the_family_of_the_model_is_sent_them() {
-        let render =
-            |text: &str, family: Family| Ok(format!("{family:?}: {}", text.to_uppercase()));
+        let render = |text: &str, family: Family| {
+            Ok(Rendered {
+                text: format!("{family:?}: {}", text.to_uppercase()),
+                loras: Vec::new(),
+            })
+        };
         let asked = Asked {
             negative: "blurry".into(),
             ..asked()
@@ -219,7 +282,12 @@ models:
             positive: " , \n ,".into(),
             ..self::asked()
         };
-        let render = |text: &str, _: Family| Ok(text.replace([',', '\n'], "").trim().to_owned());
+        let render = |text: &str, _: Family| {
+            Ok(Rendered {
+                text: text.replace([',', '\n'], "").trim().to_owned(),
+                loras: Vec::new(),
+            })
+        };
         let error = gacha(&catalog(), separators, 0, &render).unwrap_err();
         assert!(
             error.contains("positive"),
@@ -229,6 +297,64 @@ models:
         assert_eq!(
             gacha(&catalog(), self::asked(), 0, &refuse).unwrap_err(),
             "the dictionary failed"
+        );
+    }
+
+    #[test]
+    fn a_gacha_lacks_the_files_of_its_model_and_its_loras_that_comfyui_has_not() {
+        let catalog = catalog();
+        let model = catalog.model("one").unwrap();
+        let (mut recipe, _) = gacha(&catalog, asked(), 0, &plain()).unwrap();
+        recipe.loras = vec![Used {
+            name: "sea".into(),
+            file: "loras/image-desk/civitai-1.safetensors".into(),
+            strength: 1.0,
+        }];
+        assert_eq!(
+            recipe.files(model).collect::<Vec<_>>(),
+            [
+                "diffusion_models/one.safetensors",
+                "text_encoders/te.safetensors",
+                "vae/vae.safetensors",
+                "loras/image-desk/civitai-1.safetensors",
+            ]
+        );
+        let has = |path: &str| !path.starts_with("loras/") && !path.starts_with("vae/");
+        assert_eq!(
+            recipe.missing(model, has),
+            [
+                "vae/vae.safetensors",
+                "loras/image-desk/civitai-1.safetensors"
+            ]
+        );
+        assert!(recipe.missing(model, |_| true).is_empty());
+    }
+
+    #[test]
+    fn the_loras_either_prompt_names_are_drawn_with_each_once() {
+        let used = |name: &str, strength: f64| Used {
+            name: name.into(),
+            file: format!("loras/image-desk/{name}.safetensors"),
+            strength,
+        };
+        let render = |text: &str, _: Family| {
+            let loras = match text {
+                "a lighthouse on a cliff" => vec![used("sea", 0.8), used("sky", 1.0)],
+                _ => vec![used("sky", 0.5), used("rain", 0.3)],
+            };
+            Ok(Rendered {
+                text: text.to_owned(),
+                loras,
+            })
+        };
+        let asked = Asked {
+            negative: "blurry".into(),
+            ..asked()
+        };
+        let (recipe, _) = gacha(&catalog(), asked, 0, &render).unwrap();
+        assert_eq!(
+            recipe.loras,
+            [used("sea", 0.8), used("sky", 1.0), used("rain", 0.3)]
         );
     }
 

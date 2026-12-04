@@ -1,0 +1,639 @@
+//! What the desk reads of Civitai (and of Civitai.red, which answers the same API): where a LoRA
+//! is asked for from, its family by the base model its publisher names, the version of a
+//! model and its file, its preview, and the name a prompt writes it by. Nothing here goes on
+//! the network.
+use image_desk_catalog::Family;
+use serde::{Deserialize, Serialize};
+
+/// Where Civitai answers when a model is asked for by its number alone.
+pub const CIVITAI: &str = "https://civitai.com";
+
+/// The level of an image of Civitai that is for all ages: the lowest.
+pub const ALL_AGES: u32 = 1;
+
+/// A LoRA as it is asked for: the site that publishes it, its model, and its version when one
+/// is named (the latest otherwise).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    /// The scheme and host the API is asked at (`https://civitai.com`).
+    pub site: String,
+    pub model: Option<u64>,
+    pub version: Option<u64>,
+}
+
+/// What `source` asks for: the number of a model, `model@version`, or the address of a model
+/// (`/models/<id>`, with `?modelVersionId=<id>`) or of the download of a version
+/// (`/api/download/models/<id>`). `version` names the version when the source does not.
+///
+/// # Errors
+///
+/// Tells what of `source` names no model.
+pub fn asked(source: &str, version: Option<u64>) -> Result<Asked, String> {
+    let source = source.trim();
+    let number = |text: &str| text.parse::<u64>().ok().filter(|number| *number > 0);
+    let refused = || format!("source: {source:?} names no model of Civitai");
+    let mut found = if let Some(model) = number(source) {
+        Asked {
+            site: CIVITAI.to_owned(),
+            model: Some(model),
+            version: None,
+        }
+    } else if let Some((model, version)) = source.split_once('@') {
+        Asked {
+            site: CIVITAI.to_owned(),
+            model: Some(number(model).ok_or_else(refused)?),
+            version: Some(number(version).ok_or_else(refused)?),
+        }
+    } else {
+        let url = reqwest::Url::parse(source).map_err(|_| refused())?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(refused());
+        }
+        let host = url.host_str().ok_or_else(refused)?;
+        let site = match url.port() {
+            Some(port) => format!("{}://{host}:{port}", url.scheme()),
+            None => format!("{}://{host}", url.scheme()),
+        };
+        let parts: Vec<&str> = url
+            .path_segments()
+            .map(Iterator::collect)
+            .unwrap_or_default();
+        let named = url
+            .query_pairs()
+            .find(|(key, _)| key == "modelVersionId")
+            .and_then(|(_, value)| number(&value));
+        match parts.as_slice() {
+            ["models", model, ..] => Asked {
+                site,
+                model: Some(number(model).ok_or_else(refused)?),
+                version: named,
+            },
+            ["api", "download", "models", version, ..] => Asked {
+                site,
+                model: None,
+                version: Some(number(version).ok_or_else(refused)?),
+            },
+            _ => return Err(refused()),
+        }
+    };
+    if version.is_some() {
+        found.version = version;
+    }
+    Ok(found)
+}
+
+/// The family of models a LoRA made for `base_model` is drawn with, if the desk knows it.
+#[must_use]
+pub fn family_of(base_model: &str) -> Option<Family> {
+    // the names Civitai gives the base models (`baseModel` of a version); Pony V7 is no SDXL
+    match base_model {
+        "SDXL 1.0" | "SDXL 0.9" | "SDXL Turbo" | "SDXL Lightning" | "SDXL Hyper"
+        | "SDXL Distilled" | "Pony" | "Illustrious" | "NoobAI" => Some(Family::Sdxl),
+        "Anima" => Some(Family::Anima),
+        "Krea 2" => Some(Family::Krea2),
+        "MOSS Image" => Some(Family::MossImage),
+        _ => None,
+    }
+}
+
+/// An image of a version, by its address and the level Civitai gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Image {
+    pub url: String,
+    pub level: u32,
+}
+
+/// The file of a version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Download {
+    pub name: String,
+    pub url: String,
+    /// In lowercase hexadecimal.
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// A version of a LoRA, as Civitai tells of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    pub model: u64,
+    pub id: u64,
+    /// The name of the model, and of the version.
+    pub title: String,
+    pub name: String,
+    pub base_model: String,
+    pub trained_words: Vec<String>,
+    pub file: Download,
+    pub images: Vec<Image>,
+}
+
+/// The version `text` (the answer of `/api/v1/model-versions/<id>`) tells of.
+///
+/// # Errors
+///
+/// When it is no version, not of a LoRA, or has no SafeTensors file with its SHA-256.
+pub fn version(text: &str) -> Result<Version, String> {
+    let told: Told = serde_json::from_str(text)
+        .map_err(|error| format!("the version is not of the form Civitai answers: {error}"))?;
+    lora(&told.model.kind)?;
+    let safetensors = |file: &&ToldFile| {
+        file.kind == "Model" && file.metadata.format.as_deref() == Some("SafeTensor")
+    };
+    let file = told
+        .files
+        .iter()
+        .filter(safetensors)
+        .find(|file| file.primary)
+        .or_else(|| told.files.iter().find(safetensors))
+        .ok_or("the version has no SafeTensors file")?;
+    let sha256 = file
+        .hashes
+        .get("SHA256")
+        .map(|sum| sum.to_lowercase())
+        .filter(|sum| sum.len() == 64 && sum.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or("its file has no SHA-256 to check it by")?;
+    // Civitai tells the size in KiB, of whole bytes
+    let size = format!("{:.0}", file.size_kb * 1024.0)
+        .parse()
+        .map_err(|_| "its file has no size".to_owned())?;
+    Ok(Version {
+        model: told.model_id,
+        id: told.id,
+        title: told.model.name,
+        name: told.name,
+        base_model: told.base_model,
+        trained_words: told
+            .trained_words
+            .iter()
+            .map(|word| word.trim().to_owned())
+            .filter(|word| !word.is_empty())
+            .collect(),
+        file: Download {
+            name: file.name.clone(),
+            url: file.download_url.clone(),
+            sha256,
+            size,
+        },
+        images: told
+            .images
+            .into_iter()
+            .filter_map(|image| {
+                image.level.map(|level| Image {
+                    url: image.url,
+                    level,
+                })
+            })
+            .collect(),
+    })
+}
+
+/// Whether a model of `kind` is loaded as a LoRA: LyCORIS and DoRA are.
+fn lora(kind: &str) -> Result<(), String> {
+    if matches!(kind, "LORA" | "LoCon" | "DoRA") {
+        Ok(())
+    } else {
+        Err(format!("the model is a {kind}, not a LoRA"))
+    }
+}
+
+/// A version as Civitai answers it, as far as the desk reads it.
+#[derive(Deserialize)]
+struct Told {
+    id: u64,
+    #[serde(rename = "modelId")]
+    model_id: u64,
+    name: String,
+    #[serde(rename = "baseModel")]
+    base_model: String,
+    #[serde(rename = "trainedWords", default)]
+    trained_words: Vec<String>,
+    model: ToldModel,
+    files: Vec<ToldFile>,
+    #[serde(default)]
+    images: Vec<ToldImage>,
+}
+
+#[derive(Deserialize)]
+struct ToldModel {
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+#[derive(Deserialize)]
+struct ToldFile {
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(rename = "sizeKB")]
+    size_kb: f64,
+    #[serde(default)]
+    primary: bool,
+    #[serde(default)]
+    metadata: ToldFormat,
+    #[serde(default)]
+    hashes: std::collections::HashMap<String, String>,
+    #[serde(rename = "downloadUrl")]
+    download_url: String,
+}
+
+#[derive(Deserialize, Default)]
+struct ToldFormat {
+    #[serde(default)]
+    format: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ToldImage {
+    url: String,
+    #[serde(rename = "nsfwLevel")]
+    level: Option<u32>,
+}
+
+/// The latest version of the model `text` (the answer of `/api/v1/models/<id>`) tells of.
+///
+/// # Errors
+///
+/// When it is no model, not a LoRA, or has no version.
+pub fn latest(text: &str) -> Result<u64, String> {
+    #[derive(Deserialize)]
+    struct Model {
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(rename = "modelVersions")]
+        versions: Vec<Id>,
+    }
+    #[derive(Deserialize)]
+    struct Id {
+        id: u64,
+    }
+    let model: Model = serde_json::from_str(text)
+        .map_err(|error| format!("the model is not of the form Civitai answers: {error}"))?;
+    lora(&model.kind)?;
+    model
+        .versions
+        .first()
+        .map(|version| version.id)
+        .ok_or_else(|| "the model has no version".to_owned())
+}
+
+/// The image of `images` shown for a LoRA: the first for all ages while the restricted
+/// categories are off, the first of all while they are on.
+#[must_use]
+pub fn preview(images: &[Image], on: bool) -> Option<&Image> {
+    images.iter().find(|image| on || image.level == ALL_AGES)
+}
+
+/// `name` as a prompt writes a LoRA by (`<lora:name>`): lowercase letters, digits, `_`, `-` and
+/// `.`, from a letter or a digit, at most 64 characters.
+///
+/// # Errors
+///
+/// Tells what of `name` cannot be written so.
+pub fn checked_name(name: &str) -> Result<String, String> {
+    let name = name.trim().to_lowercase();
+    let allowed =
+        |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '.');
+    let begins = name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    if begins && name.len() <= NAME_MOST && name.chars().all(allowed) {
+        Ok(name)
+    } else {
+        Err(format!(
+            "name: {name:?} is not of lowercase letters, digits, `_`, `-` and `.`, from a letter \
+             or a digit, at most {NAME_MOST} characters"
+        ))
+    }
+}
+
+/// The longest name of a LoRA.
+const NAME_MOST: usize = 64;
+
+/// A name for a LoRA of `title`, which `taken` says is not taken: the title in lowercase with
+/// its other characters as `_`, or `lora` when nothing is left, and a number after it when it
+/// is taken.
+#[must_use]
+pub fn name_for(title: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut base = String::new();
+    for c in title.to_lowercase().chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            base.push(c);
+        } else if !base.is_empty() && !base.ends_with('_') {
+            base.push('_');
+        }
+    }
+    let base = match base.trim_end_matches('_') {
+        "" => "lora",
+        trimmed => trimmed,
+    };
+    let cut = |base: &str, room: usize| {
+        let mut cut = base[..base.len().min(room)].to_owned();
+        while cut.ends_with('_') {
+            cut.pop();
+        }
+        cut
+    };
+    let name = cut(base, NAME_MOST);
+    if !taken(&name) {
+        return name;
+    }
+    let mut number = 2;
+    loop {
+        let after = format!("_{number}");
+        let name = format!("{}{after}", cut(base, NAME_MOST - after.len()));
+        if !taken(&name) {
+            return name;
+        }
+        number += 1;
+    }
+}
+
+/// Whether the key of Civitai goes with a request to `url`: only to Civitai's own sites.
+#[must_use]
+pub fn takes_key(url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let ours = |host: &str, site: &str| {
+        host == site
+            || host
+                .strip_suffix(site)
+                .is_some_and(|before| before.ends_with('.'))
+    };
+    url.scheme() == "https"
+        && url
+            .host_str()
+            .is_some_and(|host| ours(host, "civitai.com") || ours(host, "civitai.red"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn civitai(model: Option<u64>, version: Option<u64>) -> Asked {
+        Asked {
+            site: CIVITAI.into(),
+            model,
+            version,
+        }
+    }
+
+    #[test]
+    fn a_model_is_asked_for_by_its_number_or_its_address() {
+        assert_eq!(asked("12345", None), Ok(civitai(Some(12345), None)));
+        assert_eq!(
+            asked(" 12345@678 ", None),
+            Ok(civitai(Some(12345), Some(678)))
+        );
+        assert_eq!(asked("12345", Some(9)), Ok(civitai(Some(12345), Some(9))));
+        for address in [
+            "https://civitai.com/models/12345",
+            "https://civitai.com/models/12345/some-title",
+            "https://civitai.com/models/12345?modelVersionId=678",
+            "https://civitai.com/models/12345/some-title?modelVersionId=678&x=1",
+        ] {
+            let found = asked(address, None).unwrap();
+            assert_eq!(
+                (found.site.as_str(), found.model),
+                (CIVITAI, Some(12345)),
+                "{address}"
+            );
+        }
+        assert_eq!(
+            asked(
+                "https://civitai.com/models/12345/x?modelVersionId=678",
+                None
+            ),
+            Ok(civitai(Some(12345), Some(678)))
+        );
+        assert_eq!(
+            asked("https://civitai.com/api/download/models/678", None),
+            Ok(civitai(None, Some(678)))
+        );
+    }
+
+    #[test]
+    fn civitai_red_and_other_sites_are_asked_at_themselves() {
+        let red = asked("https://civitai.red/models/12345", None).unwrap();
+        assert_eq!(
+            (red.site.as_str(), red.model),
+            ("https://civitai.red", Some(12345))
+        );
+        let local = asked("http://127.0.0.1:8080/models/5?modelVersionId=6", None).unwrap();
+        assert_eq!(
+            local,
+            Asked {
+                site: "http://127.0.0.1:8080".into(),
+                model: Some(5),
+                version: Some(6)
+            }
+        );
+    }
+
+    #[test]
+    fn what_names_no_model_is_refused() {
+        for source in [
+            "",
+            "abc",
+            "12a",
+            "https://civitai.com/images/5",
+            "https://civitai.com/models/x",
+            "ftp://civitai.com/models/5",
+            "0",
+        ] {
+            assert!(asked(source, None).is_err(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn the_base_models_of_sdxl_anima_krea2_and_moss_image_are_known() {
+        for base in [
+            "SDXL 1.0",
+            "SDXL 0.9",
+            "SDXL Turbo",
+            "SDXL Lightning",
+            "SDXL Hyper",
+            "SDXL Distilled",
+            "Pony",
+            "Illustrious",
+            "NoobAI",
+        ] {
+            assert_eq!(family_of(base), Some(Family::Sdxl), "{base}");
+        }
+        assert_eq!(family_of("Anima"), Some(Family::Anima));
+        assert_eq!(family_of("Krea 2"), Some(Family::Krea2));
+        assert_eq!(family_of("MOSS Image"), Some(Family::MossImage));
+        for base in ["SD 1.5", "Pony V7", "Flux.1 D", "Qwen", "", "Other"] {
+            assert_eq!(family_of(base), None, "{base}");
+        }
+    }
+
+    /// A version of a made-up LoRA, its file and three images.
+    fn sample() -> serde_json::Value {
+        serde_json::json!({
+            "id": 678, "modelId": 12345, "name": "v2", "baseModel": "Illustrious",
+            "trainedWords": ["sample style", " "], "description": "<p>ignored</p>",
+            "model": {"name": "Sample Lighthouse Style", "type": "LORA", "nsfw": false},
+            "files": [
+                {"name": "sample.pt", "type": "Model", "sizeKB": 1.0, "primary": false,
+                 "metadata": {"format": "PickleTensor"}, "hashes": {"SHA256": "AA"},
+                 "downloadUrl": "https://civitai.com/api/download/models/678?type=pt"},
+                {"name": "sample.safetensors", "type": "Model", "sizeKB": 2.5, "primary": true,
+                 "metadata": {"format": "SafeTensor"},
+                 "hashes": {"SHA256": "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"},
+                 "downloadUrl": "https://civitai.com/api/download/models/678"}
+            ],
+            "images": [
+                {"url": "https://image.example/a.jpeg", "nsfwLevel": 4},
+                {"url": "https://image.example/b.jpeg", "nsfwLevel": 1},
+                {"url": "https://image.example/c.jpeg"}
+            ]
+        })
+    }
+
+    #[test]
+    fn a_version_tells_its_model_names_words_file_and_images() {
+        let found = version(&sample().to_string()).unwrap();
+        assert_eq!(
+            found,
+            Version {
+                model: 12345,
+                id: 678,
+                title: "Sample Lighthouse Style".into(),
+                name: "v2".into(),
+                base_model: "Illustrious".into(),
+                trained_words: vec!["sample style".into()],
+                file: Download {
+                    name: "sample.safetensors".into(),
+                    url: "https://civitai.com/api/download/models/678".into(),
+                    sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                        .into(),
+                    size: 2560,
+                },
+                images: vec![
+                    Image {
+                        url: "https://image.example/a.jpeg".into(),
+                        level: 4
+                    },
+                    Image {
+                        url: "https://image.example/b.jpeg".into(),
+                        level: 1
+                    },
+                ],
+            },
+            "an image without a level is left out"
+        );
+    }
+
+    #[test]
+    fn a_version_of_no_lora_or_without_a_safetensors_file_is_refused() {
+        let mut checkpoint = sample();
+        checkpoint["model"]["type"] = "Checkpoint".into();
+        assert!(
+            version(&checkpoint.to_string())
+                .unwrap_err()
+                .contains("LoRA")
+        );
+        let mut locon = sample();
+        locon["model"]["type"] = "LoCon".into();
+        assert!(
+            version(&locon.to_string()).is_ok(),
+            "a LyCORIS is loaded as a LoRA"
+        );
+        let mut pickled = sample();
+        pickled["files"].as_array_mut().unwrap().remove(1);
+        assert!(
+            version(&pickled.to_string())
+                .unwrap_err()
+                .contains("SafeTensors")
+        );
+        let mut unhashed = sample();
+        unhashed["files"][1]["hashes"] = serde_json::json!({});
+        assert!(
+            version(&unhashed.to_string())
+                .unwrap_err()
+                .contains("SHA-256")
+        );
+        assert!(version("<html>").is_err());
+    }
+
+    #[test]
+    fn the_latest_version_of_a_model_is_its_first() {
+        let model = serde_json::json!({"id": 12345, "type": "LORA", "modelVersions": [{"id": 9}, {"id": 8}]});
+        assert_eq!(latest(&model.to_string()), Ok(9));
+        let empty = serde_json::json!({"id": 1, "type": "LORA", "modelVersions": []});
+        assert!(latest(&empty.to_string()).is_err());
+        let other =
+            serde_json::json!({"id": 1, "type": "TextualInversion", "modelVersions": [{"id": 2}]});
+        assert!(latest(&other.to_string()).unwrap_err().contains("LoRA"));
+    }
+
+    #[test]
+    fn the_preview_is_for_all_ages_while_the_restricted_categories_are_off() {
+        let images = version(&sample().to_string()).unwrap().images;
+        assert_eq!(
+            preview(&images, false).map(|image| image.level),
+            Some(ALL_AGES)
+        );
+        assert_eq!(
+            preview(&images, true).map(|image| image.level),
+            Some(4),
+            "the first"
+        );
+        assert_eq!(preview(&images[..1], false), None, "none for all ages");
+        assert_eq!(preview(&[], true), None);
+    }
+
+    #[test]
+    fn a_name_is_lowercase_letters_digits_and_a_few_signs() {
+        assert_eq!(checked_name(" Sea-View_2.1 "), Ok("sea-view_2.1".into()));
+        for wrong in [
+            "",
+            "-sea",
+            "sea view",
+            "sea:view",
+            "sea>",
+            "海",
+            &"a".repeat(65),
+        ] {
+            assert!(checked_name(wrong).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_made_of_the_title_and_numbered_when_taken() {
+        let free = |_: &str| false;
+        assert_eq!(
+            name_for("Sample Lighthouse Style [IL]", free),
+            "sample_lighthouse_style_il"
+        );
+        assert_eq!(name_for("海の灯台", free), "lora");
+        assert_eq!(name_for(&"long ".repeat(30), free).len(), 64);
+        let taken = |name: &str| name == "sea" || name == "sea_2";
+        assert_eq!(name_for("Sea", taken), "sea_3");
+        assert!(checked_name(&name_for("--Sea--", free)).is_ok());
+    }
+
+    #[test]
+    fn the_key_goes_to_civitai_alone() {
+        for url in [
+            "https://civitai.com/api/download/models/1",
+            "https://civitai.red/api/v1/models/1",
+            "https://www.civitai.com/x",
+        ] {
+            assert!(takes_key(url), "{url}");
+        }
+        for url in [
+            "http://civitai.com/x",
+            "https://civitai.com.example/x",
+            "https://b2.example/civitai.com",
+            "https://example.com/?civitai.com",
+            "http://127.0.0.1:8080/x",
+            "civitai.com",
+        ] {
+            assert!(!takes_key(url), "{url}");
+        }
+    }
+}

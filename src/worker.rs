@@ -168,34 +168,42 @@ impl Worker {
                 recipe.model
             ))
         })?;
-        let known = memory
-            .files
-            .take()
-            .filter(|(of, since, _)| *of == model.id && since.elapsed() < KNOWN);
+        // what was known lately, unless it lacks a file: a LoRA fetched since, or of a folder
+        // not asked of then
+        let known = memory.files.take().filter(|(of, since, installed)| {
+            *of == model.id
+                && since.elapsed() < KNOWN
+                && recipe.missing(model, |path| installed.has(path)).is_empty()
+        });
         let (since, installed) = if let Some((_, since, installed)) = known {
             (since, installed)
         } else {
-            let paths = model.files.iter().map(|file| file.path.as_str());
             let installed = self
                 .comfyui
-                .installed(paths)
+                .installed(recipe.files(model))
                 .await
                 .map_err(Step::Unavailable)?;
             (Instant::now(), installed)
         };
-        let missing = model.missing(|path| installed.has(path));
+        let missing = recipe.missing(model, |path| installed.has(path));
         if !missing.is_empty() {
             return Err(Step::Fail(format!(
                 "ComfyUI does not have {}",
                 missing.join(", ")
             )));
         }
+        let loras: Vec<(String, f64)> = recipe
+            .loras
+            .iter()
+            .filter_map(|lora| Some((installed.name(&lora.file)?.to_owned(), lora.strength)))
+            .collect();
         let order = Order {
             positive: &recipe.sent.positive,
             negative: &recipe.sent.negative,
             seed: job.seed,
             settings: &recipe.settings,
             gacha: recipe.gacha,
+            loras: &loras,
         };
         let pass = match job.kind {
             Kind::Draft => Pass::Gacha,

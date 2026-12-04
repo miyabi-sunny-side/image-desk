@@ -117,6 +117,7 @@ places of the user's system, unless the command line names others.
   | `comfyui` | `http://127.0.0.1:8188` | The ComfyUI API the server draws with and asks for its model files. |
   | `catalogs` | none | More model catalogs, offered after the built-in one: file paths (relative to the folder of the settings file) or `http://` and `https://` addresses. |
   | `manage_models` | `true` | Whether the server asks ComfyUI to unload its models (`POST /free`) before it draws with a model of another family. Set it to `false` when a proxy in front of ComfyUI unloads models itself. |
+  | `comfyui_models` | none | The `models` folder of the ComfyUI the server draws with (a path relative to the folder of the settings file, or an absolute one), into whose `loras/image-desk/` [LoRAs](#loras) are installed. Without it no LoRA is installed; everything else works. |
   | `tag_sources` | none | A file of the form of [`tags.yaml`](tags.yaml) (a path relative to the folder of the settings file) that pins the sources of the [tag dictionary](#tag-dictionary) instead of the built-in one, for example to fetch them from a mirror. |
 
   ```yaml
@@ -124,13 +125,15 @@ places of the user's system, unless the command line names others.
   catalogs:
     - my-models.yaml
   manage_models: true
+  comfyui_models: /home/me/ComfyUI/models
   ```
 
 - The state directory holds the database `image-desk.sqlite3` (SQLite in WAL mode) and the
   folder `pictures`, with each draft as `<id>.webp` and each finished picture as `<id>.png`. It
   is made on the first start. A database written by a newer version of image-desk is refused
   instead of being changed. Once it is fetched, the [tag dictionary](#tag-dictionary) is kept
-  there as `tags.sqlite3`, fetched by way of `tags-fetch/`. On Windows the state directory is the
+  there as `tags.sqlite3`, fetched by way of `tags-fetch/`. The [LoRAs](#loras) and the key of
+  Civitai are kept in the database; the files of the LoRAs are in the models folder of ComfyUI. On Windows the state directory is the
   same folder as the default install folder of the [launcher](#launcher); none of the names the
   launcher puts there is one of these.
 
@@ -156,14 +159,14 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | Method and path | What it does |
 | --- | --- |
 | `GET /api/models` | The models of the catalogs, with whether each can be drawn with. |
-| `POST /api/gachas` | Draws a gacha: `{"model", "positive", "negative"?, "width"?, "height"?, "count", "seed"?}`. Answers 201 with the gacha and its waiting candidates. Its `recipe` keeps the prompts as written (`positive`, `negative`) and as the model is sent them (`sent`), as [Prompts](#prompts) tells. |
+| `POST /api/gachas` | Draws a gacha: `{"model", "positive", "negative"?, "width"?, "height"?, "count", "seed"?}`. Answers 201 with the gacha and its waiting candidates. Its `recipe` keeps the prompts as written (`positive`, `negative`), as the model is sent them (`sent`), as [Prompts](#prompts) tells, and the [LoRAs](#loras) the prompts name (`loras`: `name`, `file`, `strength`). Answers 400 with the reason when a LoRA cannot be drawn with. |
 | `GET /api/history?q=&offset=&limit=` | The [history](#history) of the prompts: the entries that hold every word of `q`, the last used first (default 30, at most 200). Each has its `positive` and `negative` prompts, the `model`, `width`, `height`, `count` and first `seed` it was used with last, how many `uses`, `first_used` and `last_used`, its last `gacha` while it is there, and a `picture` (`{"kind", "id", "url"}` or `null`). |
 | `DELETE /api/history/{id}` | Removes an entry of the history. |
 | `GET /api/sets` | The [prompt sets](#prompt-sets), the last changed first: `id`, `label`, `reading`, `body`, `created`, `updated`. |
 | `POST /api/sets` | Keeps a prompt set: `{"label", "reading"?, "body"}`. Answers 201, or 409 when another set has the label. |
 | `PUT /api/sets/{id}` | Changes a prompt set, as `POST` keeps one. |
 | `DELETE /api/sets/{id}` | Removes a prompt set. |
-| `POST /api/prompts/preview` | How prompts are read and what a model is sent: `{"model", "positive", "negative"?}`. Answers the `family`, whether it reads `weights`, and for each prompt its `items` (`kind` `tag` or `text`, what was written as `text`, the tag's `name` and `type`, the `weight`, and whether a line `break` follows), the text `sent`, and whether weights are left out (`weights_left_out`). Quick enough to call at each key. |
+| `POST /api/prompts/preview` | How prompts are read and what a model is sent: `{"model", "positive", "negative"?}`. Answers the `family`, whether it reads `weights`, and for each prompt its `items` (`kind` `tag`, `text` or `lora`, what was written as `text`, the tag's or the LoRA's `name`, the tag's `type`, the `weight`, whether a line `break` follows, and for a LoRA the `strength` it is drawn at and, when it cannot be drawn with, the `problem`: `missing`, `not_ready`, `undecided` or `other_family`), the text `sent`, and whether weights are left out (`weights_left_out`). Quick enough to call at each key. |
 | `GET /api/gachas?before=&limit=` | The gachas, newest first, each with its candidates (default 20, at most 100). |
 | `GET /api/gachas/{id}` | One gacha with its candidates. Each candidate tells the finished picture last asked for from it (`final`: `{"id", "state"}` or `null`). |
 | `POST /api/gachas/{id}/cancel` | Cancels the candidates of the gacha that are still to be drawn. |
@@ -181,7 +184,17 @@ All routes are under `/api` and answer JSON, except the pictures. An error is an
 | `POST /api/tags/dictionary/fetch` | Fetches the tag dictionary anew in the background. Answers 202, or 409 while a fetch runs. |
 | `POST /api/tags/dictionary/cancel` | Stops the fetch running. The dictionary in use stays. |
 | `DELETE /api/tags/dictionary` | Removes the tag dictionary. The user's overrides stay. Answers 409 while a fetch runs. |
-| `GET /api/tags/suggest?q=&limit=` | The candidates for what is typed: the [prompt sets](#prompt-sets) it finds (`kind` `set`, with `id`, `label`, `reading`, what `matched` and the prompt to write as `insert`), and the tags (default 20, at most 100), each with `kind` (`tag`), `name`, `type`, `category`, `slot`, `posts`, `ja`, `reading`, whether it is `overridden`, what of it `matched` (`name`, `alias`, `ja` or `reading`), and what to write in a prompt when it is chosen (`insert`, such as `red hair`). |
+| `GET /api/tags/suggest?q=&limit=&model=` | The candidates for what is typed: the [prompt sets](#prompt-sets) it finds (`kind` `set`, with `id`, `label`, `reading`, what `matched` and the prompt to write as `insert`), with a `model` the fetched [LoRAs](#loras) of its family whose name or title begins with it (`kind` `lora`, with `id`, `name`, `title`, `strength` and `insert`, five at most), and the tags (default 20, at most 100), each with `kind` (`tag`), `name`, `type`, `category`, `slot`, `posts`, `ja`, `reading`, whether it is `overridden`, what of it `matched` (`name`, `alias`, `ja` or `reading`), and what to write in a prompt when it is chosen (`insert`, such as `red hair`). |
+| `GET /api/loras?family=` | The [LoRAs](#loras), the last added first, of one family when it is given, and whether LoRAs can be installed (`installs`). Each has its `id`, `name`, `title`, `version`, the `site`, `model_id` and `version_id` it came from and the `page` that shows it, its `base_model`, `family` (`null` while undecided), `trained_words`, `strength`, `size`, the fetch's `state` (`waiting`, `fetching`, `ready`, `failed` or `stopped`), `error` and `progress` (`done` and `total` bytes while it is fetched), a `preview` image (`url` and age `level`, or `null`), `created` and `updated`. |
+| `POST /api/loras` | Installs a LoRA: `{"source", "version"?, "name"?}`. Answers 201 with it waiting to be fetched, 409 when it is installed already, its name is taken or no `comfyui_models` is set, and 400 when the source names no LoRA. |
+| `GET /api/loras/{id}` | One LoRA. |
+| `PATCH /api/loras/{id}` | Changes a LoRA: `{"name"?, "strength"?, "trained_words"?, "family"?}`; a `family` of `null` leaves it undecided. |
+| `DELETE /api/loras/{id}` | Stops the fetch of a LoRA and removes it with its file. |
+| `POST /api/loras/{id}/cancel` | Stops the fetch of a LoRA. What came is kept. |
+| `POST /api/loras/{id}/fetch` | Fetches a stopped or failed LoRA again, from where it was. |
+| `GET /api/civitai` | Whether the key of Civitai is kept: `{"key": true}`. The key itself is never answered. |
+| `PUT /api/civitai/key` | Keeps the key of Civitai: `{"key"}`. Answers 204. |
+| `DELETE /api/civitai/key` | Lets the key of Civitai go. |
 | `GET /api/tags/categories` | The categories of the tags and their slots, with how many tags each holds. |
 | `GET /api/tags?slot=&offset=&limit=` | The tags of a slot (or of a category, with `category=` instead), the most used first (default 50, at most 500), and how many there are (`total`). |
 | `GET /api/tags/entry?name=` | One tag, with its aliases, its other Japanese names (`ja_more`), what the dictionary says of it (`dictionary`) and the user's override (`override`). |
@@ -271,6 +284,65 @@ candidate drawn. An entry outlasts its gacha, without a picture once the gacha a
 pictures are deleted. A search finds the entries that hold every word it is given, in either
 prompt and in any case. The gachas made before the history was kept join it when the server
 first opens the database.
+
+## LoRAs
+
+With `comfyui_models` set, the server installs LoRAs (including LyCORIS and DoRA) from
+[Civitai](https://civitai.com) or [Civitai.red](https://civitai.red) into
+`loras/image-desk/civitai-<version>.safetensors` of the models folder of ComfyUI. A LoRA is asked
+for by the address of its model (`https://civitai.com/models/12345`, with `?modelVersionId=` or
+not), by the address of a download (`/api/download/models/<version>`), by the number of its model,
+or as `<model>@<version>`. A `version` given beside it takes the place of the one in the address;
+without one, the latest version of the model is installed. Only its SafeTensors file is fetched,
+and its SHA-256 is checked against what Civitai tells.
+
+The fetches run in the background, one after another, in the order they were asked for. A fetch
+stopped, cut off on the way or by a stop of the server keeps what came, and takes up from there;
+a file that does not match what Civitai tells is thrown away. The fetch the server was running
+when it stopped is taken up again at its next start. Progress is told by `GET /api/loras`, so a
+page opened again sees where each fetch is.
+
+Each LoRA has a name that a prompt writes it by: lowercase letters, digits, `_`, `.` and `-`,
+beginning with a letter or digit, at most 64 characters, and none other's. It is made of the
+title of the model unless one is given, and can be changed. A prompt draws with a LoRA by naming
+it as an item of its own, anywhere in the prompt:
+
+```text
+a lighthouse on a cliff, <lora:sea_view:0.8>, blue sky
+```
+
+Without a strength (`<lora:sea_view>`) the LoRA's own is used: 1, unless it was changed (from
+-5 to 5) with `PATCH /api/loras/{id}`. The item is not sent as text: the line breaks around it stay,
+and the model is drawn with the LoRA, after the LoRAs of the catalog, at the strength written.
+The drafts of a gacha and their finished pictures are drawn with the same LoRAs. A LoRA named in
+either prompt is drawn with once, at the strength it was first named with. A gacha is refused,
+with the reason, when a LoRA it names is not installed, not yet fetched, of no family known, or
+of another family than its model; `POST /api/prompts/preview` tells the same of each item.
+Choosing a LoRA from `GET /api/tags/suggest` writes it with its strength and its trained words.
+
+The family of a LoRA comes from the base model Civitai tells:
+
+| Base model on Civitai | Family | Loaded by | Why |
+| --- | --- | --- | --- |
+| `SDXL 1.0`, `SDXL 0.9`, `SDXL Lightning`, `SDXL Hyper`, `SDXL Distilled`, `Pony`, `Illustrious`, `NoobAI` | `sdxl` | `LoraLoader`, on the model and the CLIP encoders at the same strength | A LoRA of SDXL trains its CLIP encoders as well, and `<lora:name:w>` weighs both in the front ends that wrote it first |
+| `Anima` | `anima` | `LoraLoaderModelOnly` | ComfyUI's workflow templates of these models load LoRAs on the model alone: their text encoders are language models a LoRA of them does not train |
+| `Krea 2` | `krea2` | `LoraLoaderModelOnly` | As above |
+| `MOSS Image` | `moss-image` | `LoraLoaderModelOnly` | As above |
+
+Any other base model leaves the family undecided: such a LoRA is installed but not drawn with
+until the user chooses its family with `PATCH /api/loras/{id}`.
+
+Civitai and Civitai.red answer the same API (`/api/v1/models/{id}`,
+`/api/v1/model-versions/{id}`) with the same fields; a LoRA is fetched from the site it was asked
+at. Some LoRAs are downloaded only by a signed-in user: the download is then sent to the sign-in
+page, and the fetch fails asking for an API key. The key, made in the account settings of
+Civitai, is kept in the database with `PUT /api/civitai/key`, and is sent only to Civitai and
+Civitai.red over HTTPS, as an `Authorization` header, never in an address. The API tells only
+whether a key is kept, and the key is not written to the log or to an error.
+
+The `preview` of a LoRA is the first of its images for all ages while the
+[restricted categories](#restricted-categories) are off, and the first of its images while they
+are on.
 
 ## Tag dictionary
 
@@ -639,7 +711,7 @@ a GitHub Release.
 │                       #   download of the models and the start of the server
 ├── crates/paths/       # Where the server and the launcher keep their files on each system
 ├── src/                # The server: HTTP routes, the queue and its worker, settings, database,
-│                       #   the tag dictionary (src/tags/)
+│                       #   the tag dictionary (src/tags/), the LoRAs (src/loras/)
 ├── tests/              # Integration tests against the real executable
 ├── Cargo.toml          # The server package and the Cargo workspace
 ├── catalog.yaml        # The built-in model catalog

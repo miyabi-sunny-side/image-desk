@@ -242,7 +242,7 @@ pub fn write(
 }
 
 /// What is said when a write was stopped: as a fetch says it.
-const STOPPED: &str = super::fetch::STOPPED;
+const STOPPED: &str = crate::fetch::STOPPED;
 
 /// The id of the tag at `at` of the entries.
 fn id(at: usize) -> i64 {

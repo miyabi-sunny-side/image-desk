@@ -16,6 +16,7 @@ use image_desk::{
     comfyui::ComfyUi,
     config, db,
     jobs::{self, Jobs},
+    loras::Loras,
     switches,
     tags::{Tags, pins},
     worker::Worker,
@@ -91,6 +92,13 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
         pins,
         switches.restricted_categories,
     )?;
+    // a folder named relative to the settings is in the folder of the settings
+    let models = config.comfyui_models.as_ref().map(|path| folder.join(path));
+    let loras = Loras::new(
+        db::open(&state.join(db::FILE))?,
+        models.clone(),
+        switches.restricted_categories,
+    )?;
     info!(
         config = %config_path.display(),
         state = %state.display(),
@@ -98,6 +106,7 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
         restricted_categories = switches.restricted_categories,
         comfyui = %config.comfyui,
         manage_models = config.manage_models,
+        comfyui_models = ?models,
         models = catalog.models.len(),
         catalogs = 1 + config.catalogs.len(),
         "the desk is open"
@@ -108,7 +117,9 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
         comfyui: ComfyUi::new(&config.comfyui, http),
         jobs,
         tags,
+        loras,
     };
+    let fetches = tokio::spawn(desk.loras.clone().work());
     let worker = tokio::spawn(
         Worker {
             jobs: desk.jobs.clone(),
@@ -131,8 +142,9 @@ async fn serve(config: Option<PathBuf>, state: Option<PathBuf>) -> Result<(), St
         .await
         .map_err(|error| error.to_string())?;
 
-    // the job being drawn is taken up again at the next start
+    // the job being drawn, and the LoRA being fetched, are taken up again at the next start
     worker.abort();
+    fetches.abort();
     info!("server stopped");
     Ok(())
 }

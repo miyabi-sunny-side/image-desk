@@ -7,6 +7,7 @@ use serde::Serialize;
 use super::dictionary::{self, Field};
 use super::lookup::{Candidate, Found, Refused, forms, ranked};
 use super::text::{fold, hiragana, is_japanese, is_kana};
+use crate::loras::FoundLora;
 
 type Result<T> = std::result::Result<T, Refused>;
 
@@ -53,6 +54,7 @@ pub struct FoundSet {
 pub enum Suggestion {
     Tag(Found),
     Set(FoundSet),
+    Lora(FoundLora),
 }
 
 /// The sets, the last changed first.
@@ -251,10 +253,15 @@ pub fn search(conn: &Connection, typed: &str, most: usize) -> Result<Vec<(u8, Fo
     Ok(sets)
 }
 
-/// The candidates of a completion: the `sets` found from a beginning, then the `tags`, then the
-/// sets found inside, at most `most` sets in all, which push out no tag.
+/// The candidates of a completion: the `sets` found from a beginning, the `loras`, the `tags`,
+/// then the sets found inside, at most `most` sets in all, which push out no tag.
 #[must_use]
-pub fn merge(sets: Vec<(u8, FoundSet)>, tags: Vec<Found>, most: usize) -> Vec<Suggestion> {
+pub fn merge(
+    sets: Vec<(u8, FoundSet)>,
+    loras: Vec<FoundLora>,
+    tags: Vec<Found>,
+    most: usize,
+) -> Vec<Suggestion> {
     let (first, inside): (Vec<_>, Vec<_>) = sets
         .into_iter()
         .take(most)
@@ -262,6 +269,7 @@ pub fn merge(sets: Vec<(u8, FoundSet)>, tags: Vec<Found>, most: usize) -> Vec<Su
     first
         .into_iter()
         .map(|(_, set)| Suggestion::Set(set))
+        .chain(loras.into_iter().map(Suggestion::Lora))
         .chain(tags.into_iter().map(Suggestion::Tag))
         .chain(inside.into_iter().map(|(_, set)| Suggestion::Set(set)))
         .collect()
@@ -503,14 +511,31 @@ mod tests {
             .map(|suggestion| match suggestion {
                 Suggestion::Tag(found) => found.tag.name.as_str(),
                 Suggestion::Set(set) => set.label.as_str(),
+                Suggestion::Lora(lora) => lora.name.as_str(),
             })
             .collect()
     }
 
     #[test]
+    fn the_loras_come_after_the_sets_found_from_a_beginning_and_before_the_tags() {
+        let lora = FoundLora {
+            kind: Candidate::Lora,
+            id: 1,
+            name: "sea_view".into(),
+            title: "Sea View".into(),
+            strength: 0.8,
+            insert: "<lora:sea_view:0.8>".into(),
+        };
+        let sets = vec![(1, set("start")), (2, set("inside"))];
+        let merged = merge(sets, vec![lora], vec![tag("a")], MOST);
+        assert_eq!(names(&merged), ["start", "sea_view", "a", "inside"]);
+        assert_eq!(serde_json::to_value(&merged[1]).unwrap()["kind"], "lora");
+    }
+
+    #[test]
     fn the_sets_found_from_a_beginning_come_before_the_tags_and_the_others_after() {
         let sets = vec![(0, set("whole")), (1, set("start")), (2, set("inside"))];
-        let merged = merge(sets, vec![tag("a"), tag("b")], MOST);
+        let merged = merge(sets, Vec::new(), vec![tag("a"), tag("b")], MOST);
         assert_eq!(names(&merged), ["whole", "start", "a", "b", "inside"]);
     }
 
@@ -519,7 +544,7 @@ mod tests {
         let sets: Vec<(u8, FoundSet)> = (0..4)
             .map(|n| (u8::from(n > 1) + 1, set(&format!("s{n}"))))
             .collect();
-        let merged = merge(sets, vec![tag("a"), tag("b"), tag("c")], 3);
+        let merged = merge(sets, Vec::new(), vec![tag("a"), tag("b"), tag("c")], 3);
         assert_eq!(names(&merged), ["s0", "s1", "a", "b", "c", "s2"]);
         let json = serde_json::to_value(&merged).unwrap();
         assert_eq!(json[0]["kind"], "set");

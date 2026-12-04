@@ -46,7 +46,7 @@ impl From<Refused> for Failure {
             Refused::NotFound(why) => Self(StatusCode::NOT_FOUND, why),
             Refused::Conflict(why) => Self(StatusCode::CONFLICT, why),
             Refused::Failed(why) => {
-                tracing::error!(%why, "the tag dictionary failed");
+                tracing::error!(%why, "the dictionary or the LoRAs failed");
                 Self(StatusCode::INTERNAL_SERVER_ERROR, why)
             }
         }
@@ -80,15 +80,28 @@ async fn cancel(State(desk): State<Desk>) -> Result<Json<Status>, Failure> {
 struct Typed {
     q: String,
     limit: Option<usize>,
+    /// The model chosen: the LoRAs of its family are candidates too.
+    model: Option<String>,
 }
 
-/// `GET /api/tags/suggest?q=&limit=`: the candidates of what is typed, each with its `kind`.
+/// `GET /api/tags/suggest?q=&limit=&model=`: the candidates of what is typed, each with its
+/// `kind`.
 async fn suggest(
     State(desk): State<Desk>,
     Asking(typed): Asking<Typed>,
 ) -> Result<Json<Value>, Failure> {
     let limit = typed.limit.unwrap_or(SUGGESTED).clamp(1, SUGGESTED_MAX);
-    let found = desk.tags.suggest(&typed.q, limit)?;
+    let loras = match &typed.model {
+        Some(id) => {
+            let model = desk
+                .catalog
+                .model(id)
+                .ok_or_else(|| bad(format!("model: there is no model `{id}` in the catalogs")))?;
+            desk.loras.suggest(&typed.q, model.family)?
+        }
+        None => Vec::new(),
+    };
+    let found = desk.tags.suggest(&typed.q, limit, loras)?;
     Ok(Json(json!({ "suggestions": found })))
 }
 

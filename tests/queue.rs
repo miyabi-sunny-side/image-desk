@@ -14,6 +14,10 @@ mod listing;
 mod painter;
 #[path = "support/painter_control.rs"]
 mod painter_control;
+#[path = "support/painter_graphs.rs"]
+mod painter_graphs;
+#[path = "support/painter_held.rs"]
+mod painter_held;
 #[path = "support/server.rs"]
 mod server;
 

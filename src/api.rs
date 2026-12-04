@@ -496,6 +496,8 @@ async fn preview(
         ))
     })?;
     let family = model.family;
+    prompt::checked("positive", &written.positive).map_err(bad)?;
+    prompt::checked("negative", &written.negative).map_err(bad)?;
     let weights = prompt::syntax(family).weights;
     let read = |text: &str| -> Result<Read, Failure> {
         let (items, rendered) = rendered(&desk, text, family)?;

@@ -146,6 +146,13 @@ pub fn changed(character: &Character, changes: Changes) -> Given {
 /// `given` as it is kept: its name, and the rest trimmed. A picture is held once.
 fn checked(given: &Given) -> Result<(Named, Given)> {
     let named = sets::named(&given.name, given.reading.as_deref(), "name")?;
+    for (name, text) in [
+        ("memo", &given.memo),
+        ("tags", &given.tags),
+        ("description", &given.description),
+    ] {
+        crate::prompt::checked(name, text).map_err(Refused::Bad)?;
+    }
     let trimmed = |text: &str| text.trim().to_owned();
     if let Some(twice) = given.pictures.iter().enumerate().find_map(|(at, picked)| {
         given.pictures[..at]
@@ -578,6 +585,23 @@ mod tests {
             Refused::Conflict(_)
         ));
         assert!(matches!(refused(given(" ", Vec::new())), Refused::Bad(_)));
+        let long = "a, ".repeat(crate::prompt::MOST);
+        for given in [
+            Given {
+                tags: long.clone(),
+                ..given("Two", Vec::new())
+            },
+            Given {
+                description: long.clone(),
+                ..given("Two", Vec::new())
+            },
+            Given {
+                memo: long.clone(),
+                ..given("Two", Vec::new())
+            },
+        ] {
+            assert!(matches!(refused(given), Refused::Bad(_)));
+        }
         assert!(matches!(
             refused(Given {
                 reading: Some("mihon".into()),

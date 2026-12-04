@@ -385,6 +385,10 @@ Any other bracket is part of the item, as in `akagi (kancolle)`, as is a bracket
 that closes nothing. `\(`, `\)`, `\,` and `\\` write a bracket, a comma and a backslash. Without a
 dictionary every item is text; the brackets and weights are read all the same. While the
 [restricted categories](#restricted-categories) are off, their tags are read as text.
+Brackets deeper than 32 are part of the item too. A prompt (the positive, the negative, the
+instruction of an edit), the prompt of a [prompt set](#prompt-sets), and the memo, tags and
+description of a [character](#characters) are 20,000 characters each at most; a longer one is
+refused with 400, naming it.
 
 When a gacha is asked for, the server keeps its prompts as written and writes them for the
 family of its model; its drafts and their finished pictures are all sent that text. A gacha of

@@ -162,6 +162,7 @@ fn checked(given: &Given) -> Result<(String, String, Option<String>, String)> {
         folded,
         reading,
     } = named(&given.label, given.reading.as_deref(), "label")?;
+    crate::prompt::checked("body", &given.body).map_err(Refused::Bad)?;
     if crate::prompt::parse(&given.body).is_empty() {
         return Err(Refused::Bad("body: a set holds a prompt".to_owned()));
     }
@@ -353,6 +354,16 @@ mod tests {
             reading: reading.map(str::to_owned),
             body: body.into(),
         }
+    }
+
+    #[test]
+    fn a_prompt_set_longer_than_its_bound_is_refused() {
+        let conn = desk();
+        let long = "a, ".repeat(crate::prompt::MOST);
+        let Err(Refused::Bad(why)) = create(&conn, &given("Long", None, &long), 1) else {
+            panic!("kept")
+        };
+        assert!(why.starts_with("body:"), "{why}");
     }
 
     fn desk() -> Connection {

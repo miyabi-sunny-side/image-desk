@@ -613,3 +613,39 @@ async fn a_request_of_the_wrong_form_is_refused() {
     let (code, _) = get(&server, "/api/tags/entry?name=missing").await;
     assert_eq!(code, 404);
 }
+
+#[tokio::test]
+async fn brackets_as_deep_as_a_prompt_can_be_are_read_at_once_and_a_longer_prompt_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let (_publisher, pins) = sources::publish(&home.path().join("work"));
+    let server = start(home.path(), &pins, false);
+    // brackets as deep as a prompt can be, or left open, are read at once; a longer prompt is
+    // refused by its name
+    let deepest = format!("{}a{}", "(".repeat(9_999), ")".repeat(9_999));
+    for (positive, code) in [
+        (deepest, 200),
+        ("(".repeat(20_000), 200),
+        (
+            format!("{}a{}", "(".repeat(20_000), ")".repeat(20_000)),
+            400,
+        ),
+        ("(".repeat(80_000), 400),
+    ] {
+        let begun = Instant::now();
+        let (got, read) = send(
+            &server,
+            reqwest::Method::POST,
+            "/api/prompts/preview",
+            Some(json!({"model": "illustrious-xl-v2.0", "positive": positive})),
+        )
+        .await;
+        assert_eq!(got, code, "{read}");
+        assert!(
+            begun.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            begun.elapsed()
+        );
+    }
+    let (code, _) = get(&server, "/api/info").await;
+    assert_eq!(code, 200, "the desk goes on");
+}

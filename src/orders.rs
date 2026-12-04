@@ -258,6 +258,8 @@ pub fn gacha(
     if asked.positive.trim().is_empty() {
         return Err("positive: the prompt is empty".into());
     }
+    crate::prompt::checked("positive", &asked.positive)?;
+    crate::prompt::checked("negative", &asked.negative)?;
     if !(1..=COUNT_MAX).contains(&asked.count) {
         return Err(format!(
             "count: {} is not from 1 to {COUNT_MAX}",
@@ -333,6 +335,8 @@ pub fn inpaint(
     if asked.positive.trim().is_empty() {
         return Err("positive: the prompt is empty".into());
     }
+    crate::prompt::checked("positive", &asked.positive)?;
+    crate::prompt::checked("negative", &asked.negative)?;
     let seeds = seeds(asked.count, asked.seed, random)?;
     let (sent, loras) = rendered(&asked.positive, &asked.negative, model.family, render)?;
     let recipe = Recipe {
@@ -442,6 +446,7 @@ pub fn edit(
     if asked.prompt.trim().is_empty() {
         return Err("prompt: the instruction is empty".into());
     }
+    crate::prompt::checked("prompt", &asked.prompt)?;
     if !(1..=EDIT_COUNT_MAX).contains(&asked.count) {
         return Err(format!(
             "count: {} is not from 1 to {EDIT_COUNT_MAX}",
@@ -795,6 +800,57 @@ models:
             count: 3,
             seed: Some(1000),
         }
+    }
+
+    #[test]
+    fn a_prompt_longer_than_its_bound_is_refused_by_its_name() {
+        let long = "a, ".repeat(crate::prompt::MOST);
+        let error = gacha(
+            &catalog(),
+            Asked {
+                positive: long.clone(),
+                ..asked()
+            },
+            0,
+            &plain(),
+        )
+        .unwrap_err();
+        assert!(error.starts_with("positive:"), "{error}");
+        let error = gacha(
+            &catalog(),
+            Asked {
+                negative: long.clone(),
+                ..asked()
+            },
+            0,
+            &plain(),
+        )
+        .unwrap_err();
+        assert!(error.starts_with("negative:"), "{error}");
+        let error = inpaint(
+            &catalog(),
+            InpaintAsked {
+                negative: long.clone(),
+                ..inpaint_asked("xl")
+            },
+            0,
+            &plain(),
+            (64, 64),
+        )
+        .unwrap_err();
+        assert!(error.starts_with("negative:"), "{error}");
+        let error = edit(
+            &catalog(),
+            EditAsked {
+                prompt: long,
+                ..edit_asked("editor", &[])
+            },
+            0,
+            &plain(),
+            None,
+        )
+        .unwrap_err();
+        assert!(error.starts_with("prompt:"), "{error}");
     }
 
     #[test]

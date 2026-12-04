@@ -5,6 +5,8 @@
 //! text that is sent as it is. Brackets weigh, as ComfyUI reads them: `(item:w)` sets the weight
 //! `w` of what it holds, wherever it is, and `(item)` multiplies it by 1.1 when it is the whole
 //! item. Other brackets are part of the item (`akagi (kancolle)`), as are `\(`, `\)` and `\,`.
+//! Brackets deeper than [`DEEPEST`] are part of the item as well, and a prompt is [`MOST`]
+//! characters at most.
 //!
 //! [`syntax`] holds the rules of each family in one place: how tags are written, whether the
 //! weights are sent and how brackets are escaped.
@@ -16,6 +18,25 @@ use crate::tags::restricted::Kind;
 
 /// What the weight of an item multiplies by in `(item)`.
 const EMPHASIS: f64 = 1.1;
+
+/// How deep brackets weigh: deeper ones are text, as no prompt is written so.
+pub const DEEPEST: usize = 32;
+
+/// The most characters of a prompt (and of a prompt set, and of what a character holds).
+pub const MOST: usize = 20_000;
+
+/// Refuses `text`, written as `name`, when it is longer than [`MOST`] characters.
+///
+/// # Errors
+///
+/// Tells, with its name, how long it is.
+pub fn checked(name: &str, text: &str) -> Result<(), String> {
+    let length = text.chars().count();
+    if length > MOST {
+        return Err(format!("{name}: it is {length} characters, {MOST} at most"));
+    }
+    Ok(())
+}
 
 /// An item as it was written: its text, without the escapes and the brackets that weigh it, its
 /// weight, and whether a line break follows it.
@@ -49,32 +70,67 @@ pub fn parse(prompt: &str) -> Vec<Raw> {
             _ => written.push((c, false)),
         }
     }
+    let closings = closings(&written);
     let mut raws = Vec::new();
-    walk(&written, 1.0, &mut raws);
+    walk(&written, &closings, 0..written.len(), (1.0, 0), &mut raws);
     raws
 }
 
 /// A character as it was written, and whether it was escaped.
 type Written = (char, bool);
 
-/// Adds the items of `written`, at `weight`, to `raws`.
-fn walk(written: &[Written], weight: f64, raws: &mut Vec<Raw>) {
+/// Where each bracket of `written` that is closed is closed, by where it opens: found once, for
+/// every bracket.
+fn closings(written: &[Written]) -> Vec<Option<usize>> {
+    let mut closings = vec![None; written.len()];
+    let mut open = Vec::new();
+    for (at, (c, escaped)) in written.iter().enumerate() {
+        match (c, escaped) {
+            ('(', false) => open.push(at),
+            (')', false) => {
+                if let Some(opened) = open.pop() {
+                    closings[opened] = Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    closings
+}
+
+/// Adds the items of `written` in `range`, at the weight and the depth of brackets of `at`, to
+/// `raws`. `closings`: as [`closings`] finds them.
+fn walk(
+    written: &[Written],
+    closings: &[Option<usize>],
+    range: std::ops::Range<usize>,
+    (weight, depth): (f64, usize),
+    raws: &mut Vec<Raw>,
+) {
     let mut item = String::new();
-    let mut at = 0;
-    while at < written.len() {
+    // something but spaces is written in the item
+    let mut filled = false;
+    let mut at = range.start;
+    // what is inside the brackets being walked, and nothing after them
+    let within = &written[..range.end];
+    while at < range.end {
         let (c, escaped) = written[at];
         if escaped {
             item.push(c);
+            filled = true;
             at += 1;
             continue;
         }
         match c {
-            ',' => finish(&mut item, weight, false, raws),
-            '\n' => finish(&mut item, weight, true, raws),
-            '<' if lora_at(written, at).is_some() => {
-                if let Some((named, end)) = lora_at(written, at) {
+            ',' | '\n' => {
+                finish(&mut item, weight, c == '\n', raws);
+                filled = false;
+            }
+            '<' if lora_at(within, at).is_some() => {
+                if let Some((named, end)) = lora_at(within, at) {
                     // a LoRA stands alone: it ends the item before it
                     finish(&mut item, weight, false, raws);
+                    filled = false;
                     raws.push(Raw {
                         text: written[at..=end].iter().map(|(c, _)| c).collect(),
                         weight,
@@ -86,24 +142,41 @@ fn walk(written: &[Written], weight: f64, raws: &mut Vec<Raw>) {
                 }
             }
             '(' => {
-                if let Some(end) = closing(written, at) {
+                if let Some(end) = closings[at].filter(|_| depth < DEEPEST) {
                     let inside = &written[at + 1..end];
                     if let Some((set, colon)) = explicit(inside) {
                         // a weight set wherever it stands ends the item before it
                         finish(&mut item, weight, false, raws);
-                        walk(&inside[..colon], set, raws);
+                        filled = false;
+                        walk(
+                            written,
+                            closings,
+                            at + 1..at + 1 + colon,
+                            (set, depth + 1),
+                            raws,
+                        );
                         at = end + 1;
                         continue;
                     }
-                    if item.trim().is_empty() && blank_until_separator(&written[end + 1..]) {
-                        walk(inside, weight * EMPHASIS, raws);
+                    if !filled && blank_until_separator(&within[end + 1..]) {
+                        walk(
+                            written,
+                            closings,
+                            at + 1..end,
+                            (weight * EMPHASIS, depth + 1),
+                            raws,
+                        );
                         at = end + 1;
                         continue;
                     }
                 }
                 item.push('(');
+                filled = true;
             }
-            c => item.push(c),
+            c => {
+                item.push(c);
+                filled |= !c.is_whitespace();
+            }
         }
         at += 1;
     }
@@ -165,24 +238,6 @@ fn finish(item: &mut String, weight: f64, newline: bool, raws: &mut Vec<Raw>) {
         });
     }
     item.clear();
-}
-
-/// Where the bracket that the one at `open` opens is closed, if it is.
-fn closing(written: &[Written], open: usize) -> Option<usize> {
-    let mut depth = 0_usize;
-    for (at, (c, escaped)) in written.iter().enumerate().skip(open) {
-        match (c, escaped) {
-            ('(', false) => depth += 1,
-            (')', false) => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(at);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// The weight `inside` brackets ends with (`:1.2`), and where its colon is.
@@ -811,6 +866,45 @@ mod tests {
         assert_eq!(texts("red hair), smile"), ["red hair)", "smile"]);
         // the bracket left open keeps the one after it from being the whole item
         assert_eq!(parse("((red hair)"), [raw("((red hair)", 1.0)]);
+    }
+
+    #[test]
+    fn brackets_deeper_than_comfyui_is_ever_written_are_text() {
+        let deep = format!("{}a{}", "(".repeat(20_000), ")".repeat(20_000));
+        let raws = parse(&deep);
+        assert_eq!(raws.len(), 1, "one item");
+        let weight = EMPHASIS.powi(i32::try_from(DEEPEST).unwrap());
+        assert!((raws[0].weight - weight).abs() < 1e-9, "{}", raws[0].weight);
+        assert!(raws[0].text.starts_with('(') && raws[0].text.contains('a'));
+        // as deep as that, they weigh as before
+        let shallow = format!("{}a{}", "(".repeat(DEEPEST), ")".repeat(DEEPEST));
+        assert_eq!(texts(&shallow), ["a"]);
+    }
+
+    #[test]
+    fn many_brackets_left_open_or_items_with_brackets_are_read_in_time() {
+        let begun = std::time::Instant::now();
+        let open = "(".repeat(200_000);
+        assert_eq!(texts(&open), std::slice::from_ref(&open));
+        let many = format!("x{}", "(a)".repeat(70_000));
+        assert_eq!(parse(&many).len(), 1);
+        let weights = "(a:1.2)".repeat(30_000);
+        assert_eq!(parse(&weights).len(), 30_000);
+        assert!(
+            begun.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            begun.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_prompt_longer_than_its_bound_is_refused_by_its_name() {
+        assert_eq!(checked("positive", &"a".repeat(MOST)), Ok(()));
+        let told = checked("negative", &"字".repeat(MOST + 1)).unwrap_err();
+        assert!(
+            told.starts_with("negative:") && told.contains(&MOST.to_string()),
+            "{told}"
+        );
     }
 
     #[test]

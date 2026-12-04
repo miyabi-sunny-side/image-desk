@@ -211,6 +211,20 @@ def run(name, force):
     return name, "ok" if code == 0 else "FAILED", time.monotonic() - began
 
 
+def why(log):
+    """What a failed stage tells in a line: the tests that failed, each once (as libtest and the
+    page tests tell them, `test <name> ... FAILED`), or else the last line of its log."""
+    failed = []
+    for line in log.splitlines():
+        found = re.match(r"test (.+?) \.\.\. FAILED(?::|$)", line)
+        if found and found.group(1) not in failed:
+            failed.append(found.group(1))
+    if failed:
+        return "failed: " + "; ".join(failed)
+    lines = [line.strip() for line in log.splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", nargs="?", choices=["quick", "full"], default="full")
@@ -236,9 +250,12 @@ def main():
     for name in names:
         result, seconds = done.get(name, ("not run", 0.0))
         failed = failed or result not in ("ok", "same")
-        print(f"{name:12} {result:8} {seconds:6.1f}s")
-        if result == "FAILED":
-            sys.stdout.write((MEMO / f"{name}.log").read_text(errors="replace")[-8000:])
+        if result != "FAILED":
+            print(f"{name:12} {result:8} {seconds:6.1f}s")
+            continue
+        log = (MEMO / f"{name}.log").read_text(errors="replace")
+        print(f"{name:12} {result:8} {seconds:6.1f}s  {why(log)}")
+        sys.stdout.write(log[-8000:])
     print(f"{args.stage:12} {'FAILED' if failed else 'ok':8} {time.monotonic() - began:6.1f}s")
     return 1 if failed else 0
 

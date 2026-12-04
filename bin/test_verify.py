@@ -130,6 +130,23 @@ class Command(unittest.TestCase):
         self.assertEqual(verify.STAGES["build"][0][-1], "bin/page-build")
 
 
+class Why(unittest.TestCase):
+    def test_a_failed_stage_names_the_tests_that_failed_each_once(self):
+        log = "\n".join([
+            "test tags::a ... ok",
+            "test queue_waits ... FAILED",
+            "test the menu hangs from its button ... FAILED: not so after 60s",
+            "---- Running tests queue failed ----",
+            "test queue_waits ... FAILED",
+            "tests FAILED: 10 run, failed: queue, page",
+        ])
+        self.assertEqual(verify.why(log), "failed: queue_waits; the menu hangs from its button")
+
+    def test_another_tells_its_last_line(self):
+        self.assertEqual(verify.why("Checking image-desk\nerror: could not compile `image-desk`\n\n"), "error: could not compile `image-desk`")
+        self.assertEqual(verify.why(""), "")
+
+
 class Digest(unittest.TestCase):
     FILES = [("a.ts", "1111"), ("b.ts", "2222")]
 

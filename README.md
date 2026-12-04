@@ -1017,8 +1017,9 @@ bin/verify --force  # also the stages that passed on the same files before
 `designmd lint` on [`DESIGN.md`](DESIGN.md), the unit tests, the jsdom tests of the page
 (`client/src/**/*.test.ts`), and the Rust integration tests. Stages that do not wait for each
 other run side by side, and a stage is not run again on files it passed on. The logs of the
-stages are in `target/verify/`. Run it before every commit: GitHub Actions does not run these
-checks.
+stages are in `target/verify/`; a stage that failed tells on its line the tests that failed (or
+the last line of its log), with the end of its log below. Run it before every commit: GitHub
+Actions does not run these checks.
 
 Two scripts keep it quick. [`bin/page-build`](bin/page-build) builds the page as `npm run build`
 does, but leaves each file of `client/dist` whose bytes did not change as it is, so that the

@@ -11,6 +11,7 @@
   import { bundling } from "./bundling.svelte";
   import { heldBy, holders } from "./characters";
   import { edit } from "./edit.svelte";
+  import { sending } from "./sending.svelte";
   import { feed } from "./feed.svelte";
   import Icon from "./Icon.svelte";
   import { action, editable } from "./keys";
@@ -318,6 +319,16 @@
                   onclick={() => onbundle?.(final.id)}
                 >
                   キャラクターへ足す
+                </button>
+              {/if}
+              {#if sending.on}
+                <button
+                  class="btn"
+                  type="button"
+                  data-send
+                  onclick={() => sending.open({ pictures: [final.id] })}
+                >
+                  video-desk へ送る
                 </button>
               {/if}
               {#if source !== null}

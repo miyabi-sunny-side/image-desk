@@ -12,6 +12,7 @@
   import { imports } from "./imports.svelte";
   import { loadModels } from "./models.svelte";
   import { selection } from "./selection.svelte";
+  import { sending } from "./sending.svelte";
   import { kindOf, KIND_NAMES } from "./shelf";
   import { stateName } from "./words";
 
@@ -204,6 +205,17 @@
       >
         キャラクターへ足す
       </button>
+      {#if sending.on}
+        <button
+          class="btn"
+          type="button"
+          data-send
+          disabled={selection.ids.length === 0}
+          onclick={() => sending.open({ pictures: [...selection.ids] })}
+        >
+          video-desk へ送る
+        </button>
+      {/if}
       <button
         class="icon-btn"
         type="button"

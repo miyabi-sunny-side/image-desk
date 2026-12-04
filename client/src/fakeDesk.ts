@@ -211,6 +211,14 @@ export class FakeDesk {
   inpaint = true;
   /** The characters, the last changed first. */
   characters: Character[] = [];
+  /** Whether pictures are handed on to a video-desk, and why it cannot be asked when it cannot. */
+  videoDesk = false;
+  videoDeskDown: string | null = null;
+  /** The labels of the video-desk, and the pictures it holds by the ids of their assets. */
+  labels: { id: string; name: string }[] = [];
+  assets = new Map<string, string[]>();
+  /** The pictures the video-desk refuses, with why. */
+  refusedPictures = new Map<number, string>();
 
   /** Has a picture of the shelf of `kind`, drawn, first in the list. */
   shelved(kind: "gacha" | "edit" | "import", more: Partial<Final> = {}): Final {
@@ -407,6 +415,58 @@ export class FakeDesk {
       default:
         return null;
     }
+  }
+
+  /** The routes of handing pictures on to video-desk. */
+  #handing(route: string, body: unknown): Response | null {
+    if (!route.includes("/api/video-desk/")) {
+      return null;
+    }
+    if (!this.videoDesk) {
+      return json({ error: "IMAGE_DESK_VIDEO_DESK gives no address" }, 409);
+    }
+    if (this.videoDeskDown !== null) {
+      return json({ error: this.videoDeskDown }, 502);
+    }
+    if (route === "GET /api/video-desk/labels") {
+      return json({ labels: structuredClone(this.labels) });
+    }
+    if (route !== "POST /api/video-desk/send") {
+      return null;
+    }
+    const asked = body as {
+      label: string;
+      pictures?: number[];
+      character?: number;
+    };
+    const held =
+      asked.character === undefined
+        ? []
+        : (this.characters
+            .find((one) => one.id === asked.character)
+            ?.pictures.map((one) => one.id) ?? []);
+    const pictures = [...new Set([...held, ...(asked.pictures ?? [])])];
+    if (pictures.length === 0) {
+      return json({ error: "pictures: no picture is named" }, 400);
+    }
+    if (!this.labels.some((label) => label.id === asked.label)) {
+      return json({ error: "label: video-desk has no such label" }, 400);
+    }
+    const sent = pictures.map((picture) => {
+      const why =
+        this.refusedPictures.get(picture) ??
+        (this.finals.some((final) => final.id === picture)
+          ? undefined
+          : `no picture ${picture}`);
+      if (why !== undefined) {
+        return { picture, existed: false, error: why };
+      }
+      const asset = `asset-${picture}`;
+      const labels = this.assets.get(asset);
+      this.assets.set(asset, [...new Set([...(labels ?? []), asked.label])]);
+      return { picture, asset, existed: labels !== undefined };
+    });
+    return json({ label: asked.label, sent });
   }
 
   /** Has the history hold three prompts, the last used first. */
@@ -996,13 +1056,17 @@ export class FakeDesk {
     if (persons !== null) {
       return persons;
     }
+    const handing = this.#handing(route, body);
+    if (handing !== null) {
+      return handing;
+    }
     switch (route) {
       case "GET /api/info":
         return this.infoDown
           ? new Response("", { status: 502 })
           : json({
               version: "0.1.0",
-              video_desk: false,
+              video_desk: this.videoDesk,
               restricted_categories: false,
               llm: this.llm,
             });

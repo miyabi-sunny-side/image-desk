@@ -12,6 +12,7 @@
   import CharacterEditor from "./CharacterEditor.svelte";
   import ConfirmModal from "./ConfirmModal.svelte";
   import Icon from "./Icon.svelte";
+  import { sending } from "./sending.svelte";
   import { onDate } from "./words";
 
   let characters = $state<Character[]>([]);
@@ -131,6 +132,23 @@
               <p class="memo">{character.memo}</p>
             {/if}
           </div>
+          {#if sending.on}
+            <button
+              class="icon-btn"
+              type="button"
+              data-send
+              aria-label="「{character.name}」の束を video-desk へ送る"
+              title="video-desk へ送る"
+              disabled={character.pictures.length === 0}
+              onclick={() =>
+                sending.open({
+                  character: character.id,
+                  name: character.name,
+                })}
+            >
+              <Icon name="send" />
+            </button>
+          {/if}
           <button
             class="icon-btn"
             type="button"
@@ -274,6 +292,10 @@
   .error
     color: var(--c-danger)
     font-size: var(--fs-sm)
+
+  .icon-btn:disabled
+    opacity: 0.5
+    cursor: default
 
   .state-line
     display: flex

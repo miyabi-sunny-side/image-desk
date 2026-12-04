@@ -137,6 +137,14 @@ and may name LoRAs. A name another character has, told apart neither by case nor
 the model takes, telling how many do not go in. A picture a character holds is not deleted from
 the shelf, and its viewer tells which characters hold it.
 
+Where `IMAGE_DESK_VIDEO_DESK` gives a video-desk, a picture is [handed on to
+it](#handing-pictures-on-to-video-desk) from its viewer, the pictures chosen on the shelf from
+the bar of what is chosen, and a character's pictures from its row on the characters screen
+(video-desk へ送る): the labels of video-desk are offered by their names, the one chosen last
+first, and what came of each picture is told after, one that failed with why. While video-desk
+cannot be asked, the dialog tells why and lets it be asked again; the rest of the page goes on.
+Without the address, nothing of video-desk is shown.
+
 A part of a picture of the shelf is drawn again by painting a mask over it (一部を描き直す, from
 its viewer or the edit): a brush and an eraser of any width, by mouse, touch or pen, each hand
 undone and done again, and all cleared. The mask is sent at the picture's own size, its edges

@@ -673,7 +673,7 @@ work whose files ComfyUI has.
 | Does | Built-in tool (`kind`) | Nodes | Files |
 | --- | --- | --- | --- |
 | `upscale` | Kandinsky ImageSR 2.0 (`kandinsky-imagesr`) | `KandinskySRModelLoader`, `KandinskySRUpscale` of [ComfyUI-KSR-Unofficial](https://github.com/the-aSak/ComfyUI-KSR-Unofficial) (commit `d4d6038c91edf41ce6785ab36b848fe557d4c55e`) | `diffusion_models/kandinsky_imagesr_2.0.safetensors` (10.3 GB, [Kandinsky Lab's model](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0) as one file, MIT), the FLUX.1 VAE `vae/ae.safetensors` (335 MB, Apache-2.0) |
-| `cutout` | BEN3 (`ben3`) | `BEN3RemoveBackground` | `ben3/ben3.pth` (465 MB, [PramaLLC/BEN3](https://huggingface.co/PramaLLC/BEN3), MIT) |
+| `cutout` | BEN3 (`ben3`) | `BEN3RemoveBackground` of image-desk's own node ([`crates/launcher/nodes/image-desk-ben3`](crates/launcher/nodes/image-desk-ben3)) | `ben3/ben3.pth` (465 MB, [PramaLLC/BEN3](https://huggingface.co/PramaLLC/BEN3), MIT) |
 
 An upscale is run as its makers' reference runs it: twice, at creativity 4 of 8, its tiles
 overlapping by a quarter, one tile at a time, its weights as they are (bf16). It is refused when
@@ -690,9 +690,21 @@ is given to (uploaded as it is) and video-desk it is handed to.
 `GET /api/models` tells of each tool whether ComfyUI has its files and its nodes; a tool that
 lacks either is refused with the reason. `BEN3RemoveBackground` takes `image`, `model_name` (a
 file of `models/ben3/`), `background` (`transparent`, `white`, `black` or `green`), `batch_size`
-and `precision` (`fp16` or `fp32`), and answers the picture and its mask; no package of ComfyUI
-that has a node of that name is published yet, so a cutout is run where ComfyUI has one of its
-own.
+and `precision` (`fp16` or `fp32`), and answers the picture and its mask. Its node is
+image-desk's own, in [`crates/launcher/nodes/image-desk-ben3`](crates/launcher/nodes/image-desk-ben3):
+BEN3's network (a DINOv3 ViT-B/16 encoder of transformers and its DPT head, following
+[BEN3's code](https://github.com/PramaLLC/BEN3), MIT) run in ComfyUI's own memory management.
+The [launcher](#launcher) installs it with the nodes of the upscale. Into a ComfyUI of your own,
+copy the folder into `ComfyUI/custom_nodes/` and install what its `requirements.txt` lists
+(transformers 4.56 or later and OpenCV) with ComfyUI's Python, then start ComfyUI again:
+
+```sh
+cp -r crates/launcher/nodes/image-desk-ben3 /path/to/ComfyUI/custom_nodes/
+/path/to/ComfyUI/venv/bin/python -m pip install -r /path/to/ComfyUI/custom_nodes/image-desk-ben3/requirements.txt
+```
+
+When ComfyUI's Python imports `cv2` already (from `opencv-python`), install
+`"transformers>=4.56.0"` alone instead, so that two builds of OpenCV do not lie side by side.
 
 ## Templates and flows
 
@@ -874,7 +886,7 @@ update ComfyUI, to press **まとめて起動**, or that both have to be 稼働�
 launcher with other versions), 導入中 (being installed), 停止中 (stopped), 起動しています (started, not
 answering yet), 稼働中 (it answers), 異常終了 (it ended on its own, with its exit code and, when
 it failed, the last error it wrote) or 削除中 (being removed). **導入** installs ComfyUI into the
-install folder in eight stages, showing the stage, how much of each download has come and how
+install folder in ten stages, showing the stage, how much of each download has come and how
 long the stage has taken.
 
 1. [uv](https://github.com/astral-sh/uv) 0.12.10, a single executable that installs the rest
@@ -884,11 +896,17 @@ long the stage has taken.
 4. The custom node [Inpaint Crop and Stitch](https://github.com/lquesada/ComfyUI-Inpaint-CropAndStitch)
    (commit `6005efc`, GPL-3.0), whose `InpaintCropImproved` and `InpaintStitchImproved` the
    server's inpainting draws with; it is pure Python and needs no package beyond ComfyUI's
-5. Python 3.12.14, a standalone build fetched by uv
-6. A Python environment for ComfyUI
-7. PyTorch 2.14.1 for CUDA 13.0, from the PyTorch index (an NVIDIA driver for CUDA 13.0 is
+5. The custom node [ComfyUI-KSR-Unofficial](https://github.com/the-aSak/ComfyUI-KSR-Unofficial)
+   (commit `d4d6038`, MIT), whose `KandinskySRModelLoader` and `KandinskySRUpscale` run the
+   [upscale](#upscales-and-cutouts); it is pure Python and needs no package beyond ComfyUI's
+6. image-desk's own node of the [cutout](#upscales-and-cutouts) (`image-desk-ben3`), carried in
+   the launcher and written from it, so it is always of the launcher's version; it needs
+   transformers and OpenCV
+7. Python 3.12.14, a standalone build fetched by uv
+8. A Python environment for ComfyUI
+9. PyTorch 2.14.1 for CUDA 13.0, from the PyTorch index (an NVIDIA driver for CUDA 13.0 is
    needed to run it)
-8. The packages ComfyUI and its custom nodes need
+10. The packages ComfyUI and its custom nodes need
 
 PyTorch and the packages are installed from locks that pin every package to its version and to
 the SHA-256 of its files ([`crates/launcher/locks/`](crates/launcher/locks)), so an install made
@@ -899,7 +917,8 @@ install; it goes on from the stage it stopped at when **続きから導入** is 
 failure or after the launcher was closed. A newer launcher that installs other versions, or more
 (such as a custom node pinned anew), shows 要更新, and **更新** does what changed or is new alone,
 with what builds on it: a custom node that needs no package leaves the environment as it is. The
-custom nodes are fetched from their publishers as ComfyUI is, not carried in the launcher. **起動** starts ComfyUI on
+custom nodes of others are fetched from their publishers as ComfyUI is, not carried in the
+launcher. **起動** starts ComfyUI on
 this machine alone, at
 `http://127.0.0.1:8188`, and **停止** stops it with every process it started. The window shows
 the last lines the install or ComfyUI wrote out, and **ログを開く** opens the whole log, also the
@@ -1211,7 +1230,9 @@ bin/verify --force  # also the stages that passed on the same files before
 
 `bin/verify` runs the formatters and linters of both languages, the type check of the page,
 `designmd lint` on [`DESIGN.md`](DESIGN.md), the unit tests, the jsdom tests of the page
-(`client/src/**/*.test.ts`), and the Rust integration tests. Stages that do not wait for each
+(`client/src/**/*.test.ts`), the Rust integration tests, and the tests of the
+[node of the cutout](#upscales-and-cutouts) with Python's `unittest` (those that need PyTorch are
+skipped where `python3` has none; ComfyUI's Python runs them all). Stages that do not wait for each
 other run side by side, and a stage is not run again on files it passed on. The logs of the
 stages are in `target/verify/`; a stage that failed tells on its line the tests that failed (or
 the last line of its log), under it where each panicked and what it saw, and then the end of its
@@ -1260,7 +1281,8 @@ a GitHub Release.
 ├── crates/catalog/     # The model catalog: the built-in one, its types, reading and checking
 ├── crates/config/      # The settings file of the server, read by it and written by the launcher
 ├── crates/launcher/    # The launcher: its GPUI window, settings, the install of ComfyUI, the
-│                       #   download of the models and the start of the server
+│                       #   download of the models and the start of the server; nodes/ holds
+│                       #   the ComfyUI node of the cutout it installs
 ├── crates/paths/       # Where the server and the launcher keep their files on each system
 ├── src/                # The server: HTTP routes, the queue and its worker, settings, database,
 │                       #   the edits, the tag dictionary (src/tags/), the LoRAs (src/loras/)
@@ -1276,4 +1298,5 @@ programs join it under `crates/`.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The ComfyUI node of the cutout follows BEN3's architecture, under its MIT
+License: both notices are in [its folder](crates/launcher/nodes/image-desk-ben3/LICENSE).

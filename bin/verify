@@ -47,6 +47,9 @@ STAGES = {
     "build": (["python3", "-B", "bin/page-build"], ["deps"], CLIENT + PAGE_BUILD, True),
     "fmt": (["cargo", "fmt", "--all", "--check"], [], RUST, True),
     "self": (["python3", "-B", "-m", "unittest", "discover", "-s", "bin", "-p", "test_*.py"], [], ["bin"], True),
+    # the tests of the ComfyUI node the launcher carries; those that need PyTorch are skipped
+    # where the Python that runs them has none (ComfyUI's Python runs them all)
+    "nodes": (["python3", "-B", "-m", "unittest", "discover", "-s", "crates/launcher/nodes/image-desk-ben3", "-p", "test_*.py"], [], ["crates/launcher/nodes"], True),
     "compile": (CARGO_TEST + ["--no-run"], ["build"], None, True),
     "clippy": (CLIPPY, ["compile"], RUST, True),
     # the unit tests, of the server too, which holds the page

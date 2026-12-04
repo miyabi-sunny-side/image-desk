@@ -4,7 +4,8 @@
 //! are written when it is asked for, so that a template changed meanwhile changes no run; a
 //! step's first input is filled in once the step before has made it. A run is in the database
 //! whole, so the desk takes it up again after a restart, and it stops at the first step that
-//! makes no picture (failed or cancelled).
+//! makes no picture (failed or cancelled). How each step ended is kept as it ended: a picture
+//! deleted from the shelf since changes no record, and is told deleted.
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
@@ -69,12 +70,14 @@ pub enum RunState {
     Cancelled,
 }
 
-/// Where a step of a run stands: not begun, or as its pictures stand.
+/// Where a step of a run stands: not begun, or as its pictures stand, or how it ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StepState {
     /// The step before has not made its picture yet.
     Pending,
+    /// The run stopped before it: it was never asked for.
+    Skipped,
     Waiting,
     Running,
     Done,
@@ -90,8 +93,9 @@ pub struct Run {
     pub flow: Option<i64>,
     /// The name of the flow when it was run.
     pub name: String,
-    /// The picture of the shelf it began from.
+    /// The picture of the shelf it began from, and whether it was deleted from the shelf since.
     pub picture: i64,
+    pub picture_deleted: bool,
     pub state: RunState,
     /// Why it failed: which step, and what that step was told.
     pub error: Option<String>,
@@ -111,8 +115,10 @@ pub struct RunStep {
     pub model: String,
     /// The edit it made, once it began.
     pub edit: Option<i64>,
-    /// The picture it handed on, once it made it.
+    /// The picture it handed on, once it made it, and whether it was deleted from the shelf
+    /// since.
     pub picture: Option<i64>,
+    pub picture_deleted: bool,
     pub state: StepState,
 }
 
@@ -399,15 +405,27 @@ pub fn advance(conn: &mut Connection, now: i64) -> Result<bool> {
             )?;
             Ok(())
         };
+        // how the step ended, kept as it ended
+        let step_ended = |word: &str, picture: Option<i64>| -> Result<()> {
+            tx.execute(
+                "UPDATE flow_run_steps SET state = ?3, picture = ?4 \
+                 WHERE run_id = ?1 AND position = ?2",
+                params![run, at, word, picture],
+            )?;
+            Ok(())
+        };
         match outcome {
             Outcome::Going => continue,
-            Outcome::Cancelled => ended(RunState::Cancelled, None)?,
-            Outcome::Failed(why) => ended(RunState::Failed, Some(named(&why)))?,
+            Outcome::Cancelled => {
+                step_ended("cancelled", None)?;
+                ended(RunState::Cancelled, None)?;
+            }
+            Outcome::Failed(why) => {
+                step_ended("failed", None)?;
+                ended(RunState::Failed, Some(named(&why)))?;
+            }
             Outcome::Made(picture) => {
-                tx.execute(
-                    "UPDATE flow_run_steps SET picture = ?3 WHERE run_id = ?1 AND position = ?2",
-                    params![run, at, picture],
-                )?;
+                step_ended("done", Some(picture))?;
                 match planned.get(index + 1) {
                     None => ended(RunState::Done, None)?,
                     Some(next) => {
@@ -473,6 +491,11 @@ pub fn cancel(conn: &mut Connection, id: i64, now: i64) -> Result<Vec<i64>> {
         .query_map([id], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     let cancelled = store::cancel(&tx, &open, now)?;
+    // the step it is at, which made no picture yet
+    tx.execute(
+        "UPDATE flow_run_steps SET state = 'cancelled' WHERE run_id = ?1 AND state IS NULL",
+        [id],
+    )?;
     tx.execute(
         "UPDATE flow_runs SET state = 'cancelled', updated = ?2 WHERE id = ?1",
         params![id, now],
@@ -502,36 +525,71 @@ fn standing(made: &[(i64, State, Option<String>)]) -> StepState {
     }
 }
 
+/// A step of a run that was asked for, as the database keeps it.
+struct Begun {
+    position: i64,
+    edit: Option<i64>,
+    picture: Option<i64>,
+    /// How it ended, once it did.
+    ended: Option<String>,
+    /// Whether its picture was deleted from the shelf since.
+    deleted: bool,
+}
+
 fn run(conn: &Connection, row: &Row) -> Result<Run> {
     let id: i64 = row.get("id")?;
     let steps: String = row.get("steps")?;
     let planned: Vec<Planned> = serde_json::from_str(&steps).unwrap_or_default();
-    let state: String = row.get("state")?;
-    let begun: Vec<(i64, Option<i64>, Option<i64>)> = conn
+    let state = match row.get::<_, String>("state")?.as_str() {
+        "done" => RunState::Done,
+        "failed" => RunState::Failed,
+        "cancelled" => RunState::Cancelled,
+        _ => RunState::Running,
+    };
+    let begun: Vec<Begun> = conn
         .prepare_cached(
-            "SELECT position, order_id, picture FROM flow_run_steps WHERE run_id = ?1 \
-             ORDER BY position",
+            "SELECT position, order_id, picture, state, picture IS NOT NULL AND NOT EXISTS \
+             (SELECT 1 FROM jobs WHERE id = flow_run_steps.picture) AS deleted \
+             FROM flow_run_steps WHERE run_id = ?1 ORDER BY position",
         )?
-        .query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .query_map([id], |row| {
+            Ok(Begun {
+                position: row.get(0)?,
+                edit: row.get(1)?,
+                picture: row.get(2)?,
+                ended: row.get(3)?,
+                deleted: row.get(4)?,
+            })
+        })?
         .collect::<rusqlite::Result<_>>()?;
     let mut steps = Vec::with_capacity(planned.len());
     for (at, step) in planned.iter().enumerate() {
         let begun = begun
             .iter()
-            .find(|(position, _, _)| usize::try_from(*position).ok() == Some(at));
-        let (edit, picture) = begun.map_or((None, None), |(_, edit, picture)| (*edit, *picture));
-        let state = match edit {
-            Some(order) => standing(&made(conn, order)?),
-            None if begun.is_some() => StepState::Failed,
-            None => StepState::Pending,
+            .find(|begun| usize::try_from(begun.position).ok() == Some(at));
+        let state = match begun {
+            None if state == RunState::Running => StepState::Pending,
+            None => StepState::Skipped,
+            Some(Begun {
+                ended: Some(ended), ..
+            }) => match ended.as_str() {
+                "done" => StepState::Done,
+                "cancelled" => StepState::Cancelled,
+                _ => StepState::Failed,
+            },
+            Some(Begun {
+                edit: Some(order), ..
+            }) => standing(&made(conn, *order)?),
+            Some(_) => StepState::Failed,
         };
         steps.push(RunStep {
             template: step.template,
             name: step.name.clone(),
             does: does(&step.recipe),
             model: step.recipe.model.clone(),
-            edit,
-            picture,
+            edit: begun.and_then(|begun| begun.edit),
+            picture: begun.and_then(|begun| begun.picture),
+            picture_deleted: begun.is_some_and(|begun| begun.deleted),
             state,
         });
     }
@@ -540,12 +598,8 @@ fn run(conn: &Connection, row: &Row) -> Result<Run> {
         flow: row.get("flow_id")?,
         name: row.get("name")?,
         picture: row.get("picture")?,
-        state: match state.as_str() {
-            "done" => RunState::Done,
-            "failed" => RunState::Failed,
-            "cancelled" => RunState::Cancelled,
-            _ => RunState::Running,
-        },
+        picture_deleted: row.get("picture_deleted")?,
+        state,
         error: row.get("error")?,
         steps,
         created: row.get("created")?,
@@ -560,7 +614,8 @@ fn run(conn: &Connection, row: &Row) -> Result<Run> {
 /// [`Refused::Failed`] when the database fails.
 pub fn run_view(conn: &Connection, id: i64) -> Result<Option<Run>> {
     let mut found = conn.prepare(
-        "SELECT id, flow_id, name, picture, steps, state, error, created, updated \
+        "SELECT id, flow_id, name, picture, steps, state, error, created, updated, \
+         NOT EXISTS (SELECT 1 FROM jobs WHERE id = flow_runs.picture) AS picture_deleted \
          FROM flow_runs WHERE id = ?1",
     )?;
     let mut rows = found.query([id])?;
@@ -577,7 +632,8 @@ pub fn run_view(conn: &Connection, id: i64) -> Result<Option<Run>> {
 /// [`Refused::Failed`] when the database fails.
 pub fn runs(conn: &Connection, before: Option<i64>, limit: u32) -> Result<Vec<Run>> {
     let mut found = conn.prepare(
-        "SELECT id, flow_id, name, picture, steps, state, error, created, updated \
+        "SELECT id, flow_id, name, picture, steps, state, error, created, updated, \
+         NOT EXISTS (SELECT 1 FROM jobs WHERE id = flow_runs.picture) AS picture_deleted \
          FROM flow_runs WHERE ?1 IS NULL OR id < ?1 ORDER BY id DESC LIMIT ?2",
     )?;
     let mut rows = found.query(params![before, limit])?;
@@ -586,6 +642,30 @@ pub fn runs(conn: &Connection, before: Option<i64>, limit: u32) -> Result<Vec<Ru
         all.push(run(conn, row)?);
     }
     Ok(all)
+}
+
+/// Lets the record of run `id` go, which has ended. The pictures it made stay on the shelf.
+///
+/// # Errors
+///
+/// [`Refused::NotFound`] when there is no such run, [`Refused::Conflict`] while it goes (cancel
+/// it first), and [`Refused::Failed`] when the database fails.
+pub fn forget(conn: &Connection, id: i64) -> Result<()> {
+    let state: Option<String> = conn
+        .query_row("SELECT state FROM flow_runs WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    match state.as_deref() {
+        None => Err(Refused::NotFound(format!("there is no run {id}"))),
+        Some("running") => Err(Refused::Conflict(format!(
+            "run {id} is still going: cancel it first"
+        ))),
+        Some(_) => {
+            conn.execute("DELETE FROM flow_runs WHERE id = ?1", [id])?;
+            Ok(())
+        }
+    }
 }
 
 /// The runs still going that take finished picture `picture` in a step not begun yet.
@@ -794,7 +874,7 @@ mod tests {
             (
                 RunState::Cancelled,
                 StepState::Cancelled,
-                StepState::Pending
+                StepState::Skipped
             )
         );
         assert!(
@@ -820,6 +900,105 @@ mod tests {
             .collect();
         assert_eq!(listed, [elsewhere, cancelling, failing], "the last first");
         assert_eq!(runs(&conn, Some(elsewhere), 1).unwrap()[0].id, cancelling);
+    }
+
+    #[test]
+    fn a_run_that_ended_keeps_how_each_step_ended_though_its_pictures_are_deleted() {
+        let mut conn = db::memory();
+        let start_from = picture(&mut conn);
+        let planned = [
+            step("night", recipe(vec![start_from], None)),
+            step("cut", recipe(vec![0], Some(Operation::Cutout))),
+        ];
+        let id = start(&mut conn, None, "two", start_from, &planned, 10).unwrap();
+        for at in [11, 12] {
+            ended(&conn, id, "done", None);
+            advance(&mut conn, at).unwrap();
+        }
+        let done = run_view(&conn, id).unwrap().unwrap();
+        assert_eq!(done.state, RunState::Done);
+        let made: Vec<i64> = done.steps.iter().filter_map(|step| step.picture).collect();
+        assert!(done.steps.iter().all(|step| !step.picture_deleted));
+        // the pictures it made, and the one it began from, are deleted from the shelf
+        let mut all = made.clone();
+        all.push(start_from);
+        store::delete(&mut conn, &all).unwrap();
+        let after = run_view(&conn, id).unwrap().unwrap();
+        assert_eq!((after.state, after.picture_deleted), (RunState::Done, true));
+        let states: Vec<StepState> = after.steps.iter().map(|step| step.state).collect();
+        assert_eq!(states, [StepState::Done, StepState::Done], "as they ended");
+        let pictures: Vec<i64> = after.steps.iter().filter_map(|step| step.picture).collect();
+        assert_eq!(pictures, made, "the pictures they made, by their ids");
+        assert!(after.steps.iter().all(|step| step.picture_deleted));
+        assert!(!advance(&mut conn, 13).unwrap(), "nothing changes it");
+    }
+
+    #[test]
+    fn the_steps_a_run_that_stopped_never_asked_for_are_told_so() {
+        let mut conn = db::memory();
+        let start_from = picture(&mut conn);
+        let planned = [
+            step("night", recipe(vec![start_from], None)),
+            step("cut", recipe(vec![0], Some(Operation::Cutout))),
+            step("again", recipe(vec![0], None)),
+        ];
+        let cancelling = start(&mut conn, None, "three", start_from, &planned, 10).unwrap();
+        let going = run_view(&conn, cancelling).unwrap().unwrap();
+        assert_eq!(going.steps[2].state, StepState::Pending, "while it goes");
+        cancel(&mut conn, cancelling, 11).unwrap();
+        let cancelled = run_view(&conn, cancelling).unwrap().unwrap();
+        let states: Vec<StepState> = cancelled.steps.iter().map(|step| step.state).collect();
+        assert_eq!(
+            states,
+            [StepState::Cancelled, StepState::Skipped, StepState::Skipped]
+        );
+        let failing = start(&mut conn, None, "three", start_from, &planned, 20).unwrap();
+        ended(&conn, failing, "failed", Some("CUDA out of memory"));
+        advance(&mut conn, 21).unwrap();
+        let failed = run_view(&conn, failing).unwrap().unwrap();
+        let states: Vec<StepState> = failed.steps.iter().map(|step| step.state).collect();
+        assert_eq!(
+            states,
+            [StepState::Failed, StepState::Skipped, StepState::Skipped]
+        );
+        // the edit of the step that failed deleted, it failed all the same
+        let edit = failed.steps[0].edit.unwrap();
+        let jobs: Vec<i64> = conn
+            .prepare("SELECT id FROM jobs WHERE order_id = ?1")
+            .unwrap()
+            .query_map([edit], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        store::delete(&mut conn, &jobs).unwrap();
+        assert_eq!(
+            run_view(&conn, failing).unwrap().unwrap().steps[0].state,
+            StepState::Failed
+        );
+    }
+
+    #[test]
+    fn the_record_of_a_run_that_ended_is_let_go_of_and_its_pictures_stay() {
+        let mut conn = db::memory();
+        let start_from = picture(&mut conn);
+        let planned = [step("night", recipe(vec![start_from], None))];
+        let id = start(&mut conn, None, "one", start_from, &planned, 10).unwrap();
+        assert!(
+            matches!(forget(&conn, id), Err(Refused::Conflict(_))),
+            "while it goes"
+        );
+        ended(&conn, id, "done", None);
+        advance(&mut conn, 11).unwrap();
+        let made = run_view(&conn, id).unwrap().unwrap().steps[0]
+            .picture
+            .unwrap();
+        forget(&conn, id).unwrap();
+        assert!(run_view(&conn, id).unwrap().is_none());
+        assert!(
+            store::final_view(&conn, made).unwrap().is_some(),
+            "its picture stays"
+        );
+        assert!(matches!(forget(&conn, id), Err(Refused::NotFound(_))));
     }
 
     #[test]

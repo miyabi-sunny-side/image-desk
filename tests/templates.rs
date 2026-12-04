@@ -469,6 +469,70 @@ async fn a_flow_has_each_step_edit_what_the_step_before_made_and_keeps_every_pic
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_record_of_a_run_stays_as_it_ended_and_is_let_go_of_once_it_ended() {
+    let rig = Rig::start(false).await;
+    let picture = rig.brought(64, 48).await;
+    let cut = rig
+        .template(&json!({"name": "cut", "tool": "cutout"}))
+        .await;
+    let (_, flow) = rig
+        .post(
+            "/api/flows",
+            &json!({"name": "cut twice", "steps": [cut, cut]}),
+        )
+        .await;
+    let runs = format!("/api/flows/{}/runs", flow["id"]);
+    let (_, run) = rig.post(&runs, &json!({"picture": picture})).await;
+    let run = rig.run_in(&run["id"], "done").await;
+    // its pictures deleted from the shelf, it is done as it was, and tells them deleted
+    for step in run["steps"].as_array().unwrap() {
+        let (status, _) = rig
+            .delete(&format!("/api/finals/{}", step["picture"]))
+            .await;
+        assert_eq!(status, 204);
+    }
+    let (_, after) = rig.get(&format!("/api/runs/{}", run["id"])).await;
+    assert_eq!(after["state"], "done");
+    assert_eq!(steps(&after), ["done", "done"]);
+    for (before, now) in run["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(after["steps"].as_array().unwrap())
+    {
+        assert_eq!(
+            (&now["picture"], &now["picture_deleted"]),
+            (&before["picture"], &json!(true))
+        );
+    }
+    assert_eq!(
+        after["picture_deleted"], false,
+        "the picture it began from is there"
+    );
+    // its record let go of; one still going is not
+    let (status, _) = rig.delete(&format!("/api/runs/{}", run["id"])).await;
+    assert_eq!(status, 204);
+    let (status, _) = rig.get(&format!("/api/runs/{}", run["id"])).await;
+    assert_eq!(status, 404);
+    rig.held(true);
+    let (_, going) = rig.post(&runs, &json!({"picture": picture})).await;
+    let (status, refused) = rig.delete(&format!("/api/runs/{}", going["id"])).await;
+    assert_eq!(status, 409, "{refused}");
+    let (_, cancelled) = rig
+        .post(&format!("/api/runs/{}/cancel", going["id"]), &json!({}))
+        .await;
+    assert_eq!(
+        steps(&cancelled),
+        ["cancelled", "skipped"],
+        "the one never asked for"
+    );
+    let (status, _) = rig.delete(&format!("/api/runs/{}", going["id"])).await;
+    assert_eq!(status, 204);
+    let (_, shelf) = rig.get(&format!("/api/finals/{picture}")).await;
+    assert_eq!(shelf["id"], picture, "the pictures stay");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_goes_on_after_a_restart_and_stops_where_a_step_failed_or_was_cancelled() {
     let mut rig = Rig::start(true).await;
     let picture = rig.brought(64, 48).await;
@@ -533,7 +597,7 @@ async fn a_run_goes_on_after_a_restart_and_stops_where_a_step_failed_or_was_canc
         .await;
     assert_eq!(status, 200, "{cancelled}");
     assert_eq!(cancelled["state"], "cancelled");
-    assert_eq!(steps(&cancelled), ["cancelled", "pending"]);
+    assert_eq!(steps(&cancelled), ["cancelled", "skipped"]);
     rig.held(false);
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert_eq!(rig.given(), given, "nothing more was given");

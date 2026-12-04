@@ -391,6 +391,19 @@ const MIGRATIONS: &[&str] = &[
         received INTEGER NOT NULL
     );
     ",
+    // 14: how each step of a run ended, kept as it ended: a picture it made may be deleted
+    // since, and its edit with it; the steps of the runs of earlier builds are told by what is
+    // left of them
+    "
+    ALTER TABLE flow_run_steps ADD COLUMN state TEXT
+        CHECK (state IN ('done', 'failed', 'cancelled'));
+    UPDATE flow_run_steps SET state = 'done' WHERE picture IS NOT NULL;
+    UPDATE flow_run_steps SET state =
+        (SELECT r.state FROM flow_runs r WHERE r.id = flow_run_steps.run_id)
+        WHERE picture IS NULL AND
+        (SELECT r.state FROM flow_runs r WHERE r.id = flow_run_steps.run_id)
+        IN ('failed', 'cancelled');
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the
@@ -623,6 +636,42 @@ mod tests {
             .unwrap();
         assert_eq!(source, None);
         assert!(!tables(&conn).iter().any(|table| table.contains("next")));
+    }
+
+    #[test]
+    fn the_steps_of_the_runs_of_an_earlier_build_are_told_how_they_ended() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        // the step before the steps of the runs kept how they ended
+        migrate(&mut conn, &MIGRATIONS[..13]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO flow_runs (name, picture, steps, state, created, updated) \
+             VALUES ('done', 1, '[]', 'done', 1, 1), ('stopped', 1, '[]', 'cancelled', 1, 1), \
+             ('going', 1, '[]', 'running', 1, 1);
+             INSERT INTO flow_run_steps (run_id, position, picture) VALUES (1, 0, 7), (1, 1, 8), \
+             (2, 0, 9), (2, 1, NULL), (3, 0, NULL);",
+        )
+        .unwrap();
+        migrate(&mut conn, MIGRATIONS).unwrap();
+        let states: Vec<Option<String>> = conn
+            .prepare("SELECT state FROM flow_run_steps ORDER BY run_id, position")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let states: Vec<Option<&str>> = states.iter().map(Option::as_deref).collect();
+        assert_eq!(
+            states,
+            [
+                Some("done"),
+                Some("done"),
+                Some("done"),
+                Some("cancelled"),
+                None
+            ],
+            "the one still going is told by its pictures"
+        );
     }
 
     #[test]

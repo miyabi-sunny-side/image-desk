@@ -35,7 +35,7 @@ pub fn routes() -> Router<Desk> {
         )
         .route("/flows/{id}/runs", post(run_flow))
         .route("/runs", get(list_runs))
-        .route("/runs/{id}", get(run))
+        .route("/runs/{id}", get(run).delete(forget_run))
         .route("/runs/{id}/cancel", post(cancel_run))
 }
 
@@ -325,6 +325,13 @@ async fn run(State(desk): State<Desk>, Id(id): Id) -> Result<Json<Run>, Failure>
         .with_db(|conn| flows::run_view(conn, id))?
         .map(Json)
         .ok_or_else(|| Refused::NotFound(format!("there is no run {id}")).into())
+}
+
+/// `DELETE /api/runs/{id}`: lets the record of a run that ended go; the pictures it made stay
+/// on the shelf. A run still going is cancelled first.
+async fn forget_run(State(desk): State<Desk>, Id(id): Id) -> Result<StatusCode, Failure> {
+    desk.jobs.changing(|conn| flows::forget(conn, id))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `POST /api/runs/{id}/cancel`: stops run `id` at the step it is at, cancelling its pictures

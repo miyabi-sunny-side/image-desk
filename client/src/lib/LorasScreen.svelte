@@ -175,10 +175,12 @@
       </button>
     </div>
     <details>
-      <summary>版と名前</summary>
+      <summary>バージョンと名前</summary>
       <div class="more">
         <div class="field">
-          <label class="label" for="lora-version">版のID（省くと最新）</label>
+          <label class="label" for="lora-version"
+            >バージョンのID（省くと最新）</label
+          >
           <input
             id="lora-version"
             type="text"

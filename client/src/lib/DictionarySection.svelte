@@ -51,11 +51,11 @@
         {:else if status.current}
           導入済み（最新）
         {:else}
-          導入済み・新しい版があります
+          導入済み・新しいバージョンがあります
         {/if}
       </dd>
       {#if status.installed !== null}
-        <dt>版</dt>
+        <dt>バージョン</dt>
         <dd class="code">{status.installed.version}</dd>
         <dt>語数</dt>
         <dd>{status.installed.tags.toLocaleString("en-US")} 語</dd>
@@ -63,7 +63,7 @@
         <dd>{onDate(status.installed.built)}</dd>
       {/if}
       {#if !status.current}
-        <dt>最新の版</dt>
+        <dt>最新のバージョン</dt>
         <dd class="code">{status.latest}</dd>
       {/if}
       <dt>制限カテゴリ</dt>

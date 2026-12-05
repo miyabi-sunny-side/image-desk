@@ -136,7 +136,9 @@ describe("the settings", () => {
     await settings(desk);
     const part = section("タグ辞典");
     expect(part.dataset.standing).toBe("outdated");
-    expect(within(part).getByText("導入済み・新しい版があります")).toBeTruthy();
+    expect(
+      within(part).getByText("導入済み・新しいバージョンがあります"),
+    ).toBeTruthy();
     expect(
       (within(part).getByRole("button", { name: "更新" }) as HTMLButtonElement)
         .disabled,

@@ -20,7 +20,6 @@ import { loras } from "./lib/loras.svelte";
 import { go } from "./lib/router.svelte";
 import { selection } from "./lib/selection.svelte";
 import { thumbs } from "./lib/thumbs.svelte";
-import { handOn } from "./viewing";
 import { toScreen } from "./shell";
 
 async function opened(desk: FakeDesk) {

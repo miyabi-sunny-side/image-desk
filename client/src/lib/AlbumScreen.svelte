@@ -191,7 +191,7 @@
       <span class="spinner" aria-hidden="true"></span>読み込み中…
     </p>
   {:else if reading === "error"}
-    <p class="msg">
+    <p class="msg error" role="alert">
       読み込めませんでした
       <button class="btn compact" type="button" onclick={() => void load()}
         >再試行</button

@@ -300,7 +300,7 @@
           />
           一時解除
         </label>
-        <button type="button" class="btn small" onclick={clearPose}>
+        <button type="button" class="btn compact" onclick={clearPose}>
           紐付け解除
         </button>
       </div>

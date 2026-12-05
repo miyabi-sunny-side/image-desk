@@ -380,6 +380,7 @@
     padding: var(--sp-1) var(--sp-2)
     overflow-y: auto
     border-right: 1px solid var(--c-border)
+    border-radius: 0 var(--radius-lg) var(--radius-lg) 0
     background: var(--c-surface-raised)
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25)
     animation: slide 150ms ease-out

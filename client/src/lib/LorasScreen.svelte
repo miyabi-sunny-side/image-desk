@@ -266,7 +266,7 @@
         <span class="spinner" aria-hidden="true"></span>読み込み中…
       </p>
     {:else if loras.state === "error"}
-      <p class="msg">
+      <p class="msg error" role="alert">
         読み込めませんでした
         <button
           class="btn compact"
@@ -331,7 +331,7 @@
             <div class="actions">
               {#if lora.state === "waiting" || lora.state === "fetching"}
                 <button
-                  class="icon-btn"
+                  class="icon-btn danger"
                   type="button"
                   data-fetch
                   aria-label="「{lora.name}」の取得を中止"

@@ -220,14 +220,34 @@ describe("the history of the prompts", () => {
     );
   });
 
-  it("opens over the settings too, going back to the gachas", async () => {
+  it("opens over the settings without leaving them behind, and navigates only when restoring", async () => {
     const desk = new FakeDesk();
     desk.remembered();
     await opened(desk);
-    go("settings");
+    await toScreen("設定");
     await waitFor(() => expect(router.screen).toBe("settings"));
+    const button = await screen.findByRole("button", {
+      name: "プロンプト履歴",
+    });
+    button.focus();
+    await fireEvent.click(button);
+    await screen.findByRole("dialog", { name: "プロンプト履歴" });
+    await waitFor(() => expect(shown().length).toBeGreaterThan(0));
+    expect(router.screen).toBe("settings");
+
+    await fireEvent.keyDown(search(), { key: "Escape" });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "プロンプト履歴" }),
+      ).toBeNull(),
+    );
+    expect(router.screen).toBe("settings");
+    await waitFor(() => expect(document.activeElement).toBe(button));
+
     await openHistory();
-    expect(router.screen).toBe("gacha");
+    expect(router.screen).toBe("settings");
+    await fireEvent.keyDown(search(), { key: "Enter" });
+    await waitFor(() => expect(router.screen).toBe("gacha"));
   });
 
   it("restores an img2img history entry into Img2ImgDialog without routing to EditForm or losing SDXL settings", async () => {
@@ -276,7 +296,7 @@ describe("the history of the prompts", () => {
     await opened(desk);
     await fireEvent.keyDown(document.body, { key: "r", ctrlKey: true });
     const modal = await screen.findByRole("dialog", { name: "プロンプト履歴" });
-    await fireEvent.click(within(modal).getByRole("button", { name: "加工" }));
+    await fireEvent.click(within(modal).getByRole("radio", { name: "加工" }));
     await waitFor(() => expect(shown()).toEqual(["1girl, sunset, rooftop"]));
 
     await fireEvent.keyDown(search(), { key: "Enter" });
@@ -332,7 +352,7 @@ describe("the history of the prompts", () => {
     await opened(desk);
     await fireEvent.keyDown(document.body, { key: "r", ctrlKey: true });
     const modal = await screen.findByRole("dialog", { name: "プロンプト履歴" });
-    await fireEvent.click(within(modal).getByRole("button", { name: "加工" }));
+    await fireEvent.click(within(modal).getByRole("radio", { name: "加工" }));
     await waitFor(() => expect(shown()).toEqual(["1girl, winter coat"]));
 
     await fireEvent.keyDown(search(), { key: "Enter" });

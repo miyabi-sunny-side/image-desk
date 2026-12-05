@@ -444,14 +444,24 @@
       <div class="mode-group" role="group" aria-label="編集モード">
         <button
           type="button"
-          class="btn small"
+          class="btn compact"
           aria-pressed={editMode === "fk"}
           onclick={() => switchMode("fk")}
         >
           FK 回転
         </button>
+        <button
+          type="button"
+          class="btn compact"
+          aria-pressed={editMode === "ik"}
+          onclick={() => switchMode("ik")}
+        >
+          IK ドラッグ
+        </button>
+      </div>
+      <div class="model-group" role="group" aria-label="3D モデル">
         <select
-          class="compact model-select"
+          class="compact"
           aria-label="3D モデル切替"
           data-pose-model-select
           value={selectedModelId}
@@ -464,14 +474,6 @@
             >
           {/each}
         </select>
-        <button
-          type="button"
-          class="btn small"
-          aria-pressed={editMode === "ik"}
-          onclick={() => switchMode("ik")}
-        >
-          IK ドラッグ
-        </button>
       </div>
       {#if editMode === "fk"}
         <select
@@ -503,14 +505,14 @@
       {/if}
       <button
         type="button"
-        class="btn small"
+        class="btn compact"
         onclick={() => resetPose("standing")}
       >
         立ちリセット
       </button>
       <button
         type="button"
-        class="btn small"
+        class="btn compact"
         onclick={() => resetPose("t-pose")}
       >
         Tポーズ
@@ -587,7 +589,7 @@
             <option value={clip.id}>{clip.name}</option>
           {/each}
         </select>
-        <label class="btn small file-btn">
+        <label class="btn compact file-btn">
           BVH / VRMA を読む
           <input
             type="file"
@@ -596,10 +598,10 @@
             onchange={onMotionFile}
           />
         </label>
-        <button type="button" class="btn small" onclick={togglePlay}>
+        <button type="button" class="btn compact" onclick={togglePlay}>
           {playing ? "一時停止" : "再生"}
         </button>
-        <button type="button" class="btn small" onclick={extractCurrentFrame}>
+        <button type="button" class="btn compact" onclick={extractCurrentFrame}>
           このフレームを切り出す
         </button>
       </div>
@@ -745,14 +747,15 @@
     align-items: center
     gap: var(--sp-2)
 
-  .mode-group
+  .mode-group, .model-group
     display: inline-flex
+    align-items: center
     gap: var(--sp-1)
 
-    button[aria-pressed="true"]
-      border-color: var(--c-accent)
-      background: var(--c-accent-subtle)
-      color: var(--c-accent-text)
+  .mode-group button[aria-pressed="true"]
+    border-color: var(--c-accent)
+    background: var(--c-accent-subtle)
+    color: var(--c-accent-text)
 
   .viewport-wrap
     position: relative

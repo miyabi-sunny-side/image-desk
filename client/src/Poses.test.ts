@@ -198,4 +198,39 @@ describe("PosesScreen and GachaForm pose integration", () => {
     await fireEvent.click(toggle);
     expect(form.draft.apply_pose_tags).toBe(false);
   });
+
+  it("focuses h1, keeps at most one primary button, and confirms pose deletion in ConfirmModal", async () => {
+    let deleted = false;
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/poses/42" && init?.method === "DELETE") {
+          deleted = true;
+          poses = [];
+          return new Response(null, { status: 204 });
+        }
+        return baseFetch(input, init);
+      }),
+    );
+
+    const { container } = render(PosesScreen);
+    expect(await screen.findByText("見上げ立ち")).toBeTruthy();
+    expect(document.activeElement).toBe(
+      screen.getByRole("heading", { name: "ポーズ", level: 1 }),
+    );
+    expect(container.querySelectorAll(".btn.primary").length).toBe(1);
+    expect(container.querySelector(".btn.small")).toBeNull();
+
+    await fireEvent.click(
+      container.querySelector<HTMLButtonElement>("[data-delete-pose]")!,
+    );
+    const dialog = await screen.findByRole("dialog", { name: "ポーズを削除" });
+    expect(deleted).toBe(false);
+    expect(document.activeElement?.textContent?.trim()).toBe("キャンセル");
+    await fireEvent.click(screen.getByRole("button", { name: "削除する" }));
+    await waitFor(() => expect(deleted).toBe(true));
+    expect(dialog.isConnected).toBe(false);
+  });
 });

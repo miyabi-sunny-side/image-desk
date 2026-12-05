@@ -6,17 +6,20 @@
   import { deleteCivitaiKey, fetchCivitai, putCivitaiKey } from "./api";
   import ConfirmModal from "./ConfirmModal.svelte";
 
-  let kept = $state<boolean | null>(null);
+  let reading = $state<"loading" | "ready" | "error">("loading");
+  let kept = $state(false);
   let key = $state("");
   let saving = $state(false);
   let failed = $state<string | null>(null);
   let removing = $state(false);
 
   async function load() {
+    reading = "loading";
     try {
       kept = (await fetchCivitai()).key;
+      reading = "ready";
     } catch {
-      kept = null;
+      reading = "error";
     }
   }
 
@@ -59,12 +62,24 @@
 <section class="card section" aria-labelledby="civitai-title">
   <div class="card-head">
     <h2 id="civitai-title">CivitaiのAPIキー</h2>
-    <p class="msg" role="status">
-      {kept === null ? "読み込めませんでした" : kept ? "登録済み" : "未登録"}
-    </p>
+    {#if reading === "loading"}
+      <p class="msg" role="status">
+        <span class="spinner" aria-hidden="true"></span>読み込み中…
+      </p>
+    {:else if reading === "error"}
+      <p class="msg error" role="alert">
+        読み込めませんでした
+        <button class="btn compact" type="button" onclick={() => void load()}>
+          再試行
+        </button>
+      </p>
+    {:else}
+      <p class="msg" role="status">{kept ? "登録済み" : "未登録"}</p>
+    {/if}
   </div>
   <form {onsubmit}>
-    <label class="label" for="civitai-key">{kept ? "新しいキー" : "キー"}</label
+    <label class="label" for="civitai-key"
+      >{reading === "ready" && kept ? "新しいキー" : "キー"}</label
     >
     <!-- the key kept is let go of only while there is one -->
     <div class="row">
@@ -83,7 +98,7 @@
       >
         {#if saving}<span class="spinner" aria-hidden="true"></span>{/if}登録
       </button>
-      {#if kept === true}
+      {#if reading === "ready" && kept}
         <button
           class="btn danger"
           type="button"

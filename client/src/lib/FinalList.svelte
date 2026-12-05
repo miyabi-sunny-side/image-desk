@@ -129,14 +129,14 @@
             {:else if final.state === "running"}
               <span class="spinner" aria-hidden="true"></span>
             {:else if final.state === "waiting"}
-              <span class="note" aria-hidden="true"><Icon name="clock" /></span>
+              <span aria-hidden="true"><Icon name="clock" /></span>
             {:else if final.state === "failed"}
               <span class="failed" aria-hidden="true">
                 <Icon name="triangle-alert" />
                 <span class="why">{final.error ?? "失敗"}</span>
               </span>
             {:else}
-              <span class="note" aria-hidden="true">取り消し</span>
+              <span aria-hidden="true">取り消し</span>
             {/if}
             {#if kindOf(final) !== "gacha"}
               <span class="mark" aria-hidden="true"

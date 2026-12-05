@@ -252,7 +252,7 @@
         <span class="spinner" aria-hidden="true"></span>読み込み中…
       </p>
     {:else if reading === "error"}
-      <p class="state">
+      <p class="state error" role="alert">
         読み込めませんでした
         <button class="btn compact" type="button" onclick={() => void load()}>
           再試行
@@ -320,7 +320,7 @@
               {#if body !== ""}
                 <p class="preview">{body}</p>
               {:else}
-                <p class="preview muted">描写テキストなし</p>
+                <p class="preview">描写テキストなし</p>
               {/if}
             </div>
             <button
@@ -421,6 +421,9 @@
     margin: 0
     color: var(--c-muted)
     font-size: var(--fs-sm)
+
+    &.error
+      color: var(--c-danger)
 
   .error
     margin: 0

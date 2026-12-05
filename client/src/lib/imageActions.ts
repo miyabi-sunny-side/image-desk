@@ -10,6 +10,9 @@ export function relayChoice(run: () => void): Choice {
   return { label: "加工へ渡す", mark: "data-relay", run };
 }
 
+/** Reason shown when ComfyUI lacks the nodes needed for inpainting. */
+export const INPAINT_UNAVAILABLE = "ComfyUIに描き直しのノードがありません";
+
 /** Draws a part of the picture again; `why` it cannot be, when it cannot. */
 export function inpaintChoice(
   run: () => void,
@@ -156,7 +159,7 @@ export function finalChoices(
             { ...relayChoice(does.relay), key: "a" },
             inpaintChoice(
               does.inpaint,
-              can.inpaint ? null : "ComfyUIに描き直しのノードがありません",
+              can.inpaint ? null : INPAINT_UNAVAILABLE,
             ),
             ...(does.img2img === undefined
               ? []

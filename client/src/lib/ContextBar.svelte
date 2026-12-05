@@ -43,7 +43,7 @@
       class="icon-btn"
       type="button"
       aria-label="入力パネル"
-      title={covered
+      title={panels.tags
         ? "語を選んでいる間は入力パネルを表示します"
         : panels.side
           ? "入力パネルを閉じる"

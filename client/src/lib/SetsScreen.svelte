@@ -11,6 +11,7 @@
   import SetEditor from "./SetEditor.svelte";
   import { onDate } from "./words";
 
+  let title = $state<HTMLElement | undefined>();
   let sets = $state<PromptSet[]>([]);
   let reading = $state<"loading" | "ready" | "error">("loading");
   let tab = $state<PresetTab>("all");
@@ -56,6 +57,7 @@
   }
 
   $effect(() => {
+    title?.focus({ preventScroll: true });
     void load();
   });
 
@@ -93,7 +95,7 @@
 
 <section class="screen sets" aria-labelledby="sets-title">
   <div class="screen-bar">
-    <h1 id="sets-title">プロンプトセット</h1>
+    <h1 id="sets-title" tabindex="-1" bind:this={title}>プロンプトセット</h1>
     <div class="end">
       <button
         class="btn compact"
@@ -136,7 +138,7 @@
       <span class="spinner" aria-hidden="true"></span>読み込み中…
     </p>
   {:else if reading === "error"}
-    <p class="msg">
+    <p class="msg error" role="alert">
       読み込めませんでした
       <button class="btn compact" type="button" onclick={() => void load()}
         >再試行</button

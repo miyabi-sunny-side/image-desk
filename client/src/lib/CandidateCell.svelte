@@ -74,7 +74,7 @@
         <span class="why">{candidate.error ?? "失敗"}</span>
       </span>
     {:else if candidate.state === "cancelled"}
-      <span class="note" aria-hidden="true">取り消し</span>
+      <span aria-hidden="true">取り消し</span>
     {/if}
     {#if final !== null && final.state !== "cancelled"}
       <span class="badge" data-final={final.state} aria-hidden="true">

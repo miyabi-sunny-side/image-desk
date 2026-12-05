@@ -521,4 +521,55 @@ describe("Models3dScreen & PoseEditor 3D model integration", () => {
     await vi.advanceTimersByTimeAsync(6000);
     expect(polls).toBe(pollsWhenSettled);
   });
+
+  it("enforces single primary button, screen-bar h1 focus, shared Modal, and separated PoseEditor model selector", async () => {
+    mockFetch({
+      "GET /api/models-3d": () =>
+        jsonResp({ models: [sampleModel({ id: 1 }), sampleModel({ id: 2 })] }),
+      "GET /api/characters": () => jsonResp({ characters: [] }),
+      "GET /api/finals": () => jsonResp({ finals: [] }),
+      "GET /api/turnarounds": () => jsonResp({ turnarounds: [] }),
+    });
+
+    const { container } = render(Models3dScreen);
+    await waitFor(() => {
+      expect(container.querySelectorAll("[data-model3d-id]").length).toBe(2);
+    });
+
+    expect(container.querySelector(".screen-bar")).toBeTruthy();
+    expect(document.activeElement).toBe(
+      screen.getByRole("heading", { name: "3D モデル", level: 1 }),
+    );
+    expect(container.querySelectorAll(".btn.primary").length).toBe(1);
+    expect(container.querySelector(".btn.small")).toBeNull();
+
+    // Create modal uses shared Modal (aria-modal="true") and closes on Escape
+    await fireEvent.click(
+      container.querySelector<HTMLButtonElement>("[data-open-create-3d]")!,
+    );
+    const createDialog = await screen.findByRole("dialog", {
+      name: "画像 / ターンアラウンドから 3D モデルを作成",
+    });
+    expect(createDialog.getAttribute("aria-modal")).toBe("true");
+    await fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", {
+          name: "画像 / ターンアラウンドから 3D モデルを作成",
+        }),
+      ).toBeNull(),
+    );
+
+    // PoseEditor separates the 3D model selector from the FK/IK mode group
+    cleanup();
+    render(PoseEditor, { oncancel: () => {} });
+    const modeGroup = screen.getByRole("group", { name: "編集モード" });
+    expect(modeGroup.querySelector("select")).toBeNull();
+    expect(
+      [...modeGroup.querySelectorAll("button")].map((b) =>
+        b.textContent?.trim(),
+      ),
+    ).toEqual(["FK 回転", "IK ドラッグ"]);
+    expect(document.querySelector("[data-pose-model-select]")).toBeTruthy();
+  });
 });

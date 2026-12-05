@@ -180,7 +180,7 @@ its own screen (棚, from the rail, at `/shelf`). Pictures are brought onto it b
 to the gachas and to the edits (`/edit`): an edit takes a model that
 edits pictures, the pictures of the shelf in the order its instruction counts them
 (`<Picture 1>`, ...), the instruction, written as a prompt is, how many and the seed. A picture
-is handed on to an edit from its viewer (渡す, then 加工へ渡す, or <kbd>a</kbd> there), by <kbd>a</kbd> on its cell, or chosen from
+is handed on to an edit from its viewer (使う, then 加工へ渡す, or <kbd>a</kbd> there), by <kbd>a</kbd> on its cell, or chosen from
 the shelf in the edit; what an edit makes goes onto the shelf, and can be handed on to the next.
 <kbd>g</kbd> and <kbd>e</kbd> go to the desks as well; the button that
 asks for an edit waits for its instruction, and says so. A picture deleted from the shelf leaves

@@ -10,6 +10,10 @@ export interface Point {
 export interface Asking {
   type: string;
   shiftKey: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  isComposing?: boolean;
   key?: string;
   clientX?: number;
   clientY?: number;
@@ -17,8 +21,8 @@ export interface Asking {
 
 /** Where the menu of a picture opens for `event` on its cell, which lies where `box` tells: at
  * the pointer that asked for it, or for the keys (the menu key, Shift+F10) at the middle of the
- * cell. Null for any other key, and for a pointer with Shift, which leaves the browser its own
- * menu. */
+ * cell. Null for any other key, for keys with Ctrl/Alt/Meta or while composing, and for a
+ * pointer with Shift, which leaves the browser its own menu. */
 export function menuPoint(
   event: Asking,
   box: () => { left: number; top: number; width: number; height: number },
@@ -28,7 +32,13 @@ export function menuPoint(
       ? null
       : { x: event.clientX ?? 0, y: event.clientY ?? 0 };
   }
-  if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) {
+  if (
+    event.isComposing ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey))
+  ) {
     return null;
   }
   const { left, top, width, height } = box();

@@ -499,4 +499,41 @@ describe("the menu of a picture", () => {
     await waitFor(() => expect(desk.album).toEqual([]));
     expect(await screen.findByText(/アルバムはまだ空です/)).toBeTruthy();
   });
+
+  it("ignores modifier chords while open and lets outside pointerdown move focus to another focusable control", async () => {
+    const desk = new FakeDesk();
+    const gacha = desk.gacha(2);
+    await opened(desk);
+    const first = cell("candidates", gacha.candidates[0].id);
+
+    await ask(first);
+    await waitFor(() => expect(nameOf(document.activeElement)).toBe("拡大"));
+    await fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(nameOf(document.activeElement)).toBe("本番出力");
+
+    // Ctrl+K / Ctrl+J / Alt+ArrowLeft must not step the menu or swallow Alt navigation
+    await fireEvent.keyDown(document.activeElement!, {
+      key: "k",
+      ctrlKey: true,
+    });
+    expect(nameOf(document.activeElement)).toBe("本番出力");
+    await fireEvent.keyDown(document.activeElement!, {
+      key: "j",
+      ctrlKey: true,
+    });
+    expect(nameOf(document.activeElement)).toBe("本番出力");
+    expect(
+      await fireEvent.keyDown(document.activeElement!, {
+        key: "ArrowLeft",
+        altKey: true,
+      }),
+    ).toBe(true);
+    expect(menu()).not.toBeNull();
+
+    // Pressing on another focusable control closes the menu without ripping focus back to `first`
+    const prompt = screen.getByLabelText("プロンプト");
+    await fireEvent.pointerDown(prompt);
+    expect(menu()).toBeNull();
+    expect(document.activeElement).not.toBe(first);
+  });
 });

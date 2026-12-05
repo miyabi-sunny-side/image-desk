@@ -265,7 +265,7 @@
           </label>
           <button
             type="button"
-            class="btn small"
+            class="btn compact"
             onclick={() => form.clearPose()}
           >
             紐付け解除

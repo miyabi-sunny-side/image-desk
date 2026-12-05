@@ -18,6 +18,7 @@
   import Modal from "./Modal.svelte";
   import { models } from "./models.svelte";
   import { onMac } from "./platform";
+  import Segments from "./Segments.svelte";
   import { when } from "./words";
 
   let {
@@ -36,6 +37,11 @@
 
   /** How long typing rests before the history is read again, in milliseconds. */
   const REST = 120;
+
+  const KINDS: readonly { value: "gacha" | "edit"; label: string }[] = [
+    { value: "gacha", label: "ガチャ" },
+    { value: "edit", label: "加工" },
+  ];
 
   const mac = onMac();
   let kind = $state<"gacha" | "edit">(untrack(() => first));
@@ -158,17 +164,14 @@
 
 <Modal title="プロンプト履歴" size="wide" {onclose}>
   <div class="history">
-    <div class="kinds" role="group" aria-label="履歴の種類">
-      <button
-        type="button"
-        aria-pressed={kind === "gacha"}
-        onclick={() => (kind = "gacha")}>ガチャ</button
-      >
-      <button
-        type="button"
-        aria-pressed={kind === "edit"}
-        onclick={() => (kind = "edit")}>加工</button
-      >
+    <div class="kinds">
+      <Segments
+        kind="radio"
+        label="履歴の種類"
+        options={KINDS}
+        value={kind}
+        onchoose={(next) => (kind = next)}
+      />
     </div>
     <input
       id="history-search"
@@ -195,10 +198,12 @@
         <span class="spinner" aria-hidden="true"></span>読み込み中…
       </p>
     {:else if reading === "error"}
-      <p class="state-line">
+      <p class="state-line error" role="alert">
         読み込めませんでした
-        <button class="btn" type="button" onclick={() => void read(false)}
-          >再試行</button
+        <button
+          class="btn compact"
+          type="button"
+          onclick={() => void read(false)}>再試行</button
         >
       </p>
     {:else if reading === "ready" && entries.length === 0}
@@ -310,31 +315,8 @@
     flex-direction: column
     gap: var(--sp-2)
 
-  // the kinds of the history side by side, the one shown pressed in
   .kinds
-    display: flex
     align-self: flex-start
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-sm)
-    overflow: hidden
-
-    button
-      min-height: 32px
-      padding: 0 var(--sp-3)
-      border: none
-      background: var(--c-surface-raised)
-      color: var(--c-muted)
-      font: inherit
-      font-size: var(--fs-sm)
-      cursor: pointer
-
-      & + button
-        border-left: 1px solid var(--c-border)
-
-      &[aria-pressed="true"]
-        background: var(--c-accent-subtle)
-        color: var(--c-on-surface)
-        font-weight: 600
 
   .inputs
     display: flex
@@ -446,4 +428,7 @@
     margin: var(--sp-3) 0
     color: var(--c-muted)
     font-size: var(--fs-sm)
+
+    &.error
+      color: var(--c-danger)
 </style>

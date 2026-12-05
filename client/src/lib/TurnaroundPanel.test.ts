@@ -241,9 +241,16 @@ describe("SAM 3D Body & MiniMini-H3 + VGGT UI", () => {
       "[data-delete-turnaround]",
     )!;
     await fireEvent.click(delBtn);
+    const confirmDialog = await screen.findByRole("dialog", {
+      name: "ターンアラウンドを削除",
+    });
+    expect(deleteCalled).toBe(false);
+    expect(document.activeElement?.textContent?.trim()).toBe("キャンセル");
+    await fireEvent.click(screen.getByRole("button", { name: "削除する" }));
     await waitFor(() => {
       expect(deleteCalled).toBe(true);
     });
+    expect(confirmDialog.isConnected).toBe(false);
   });
 
   it("starts SAM 3D Body extraction from PosesScreen shelf picker", async () => {

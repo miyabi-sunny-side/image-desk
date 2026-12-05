@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ALL_GROUPS,
   completing,
   GROUPS,
   shortcuts,
@@ -175,6 +176,14 @@ describe("the keys listed on each screen", () => {
       );
     }
     expect(on("gacha")).not.toContain("Delete");
+  });
+
+  it("includes list keys for album, history keys for models3d, and all groups in ALL_GROUPS", () => {
+    expect(GROUPS.album).toContain("一覧");
+    expect(GROUPS.models3d).toContain("履歴");
+    const everyGroup = new Set(shortcuts(false).map((s) => s.group));
+    expect(new Set(ALL_GROUPS)).toEqual(everyGroup);
+    expect(ALL_GROUPS.length).toBe(everyGroup.size);
   });
 
   it("name the button of the viewer as it is named", () => {

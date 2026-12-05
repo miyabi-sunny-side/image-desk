@@ -77,10 +77,25 @@ describe("menuPoint", () => {
     expect(menuPoint(pointer(true), box)).toBeNull();
   });
 
-  it("is the middle of the cell for the menu key and for Shift+F10, and nowhere for another key", () => {
+  it("is the middle of the cell for the menu key and for Shift+F10, and nowhere for another key or with Ctrl/Alt/Meta/IME", () => {
     expect(menuPoint(key("ContextMenu"), box)).toEqual({ x: 130, y: 220 });
     expect(menuPoint(key("F10", true), box)).toEqual({ x: 130, y: 220 });
     expect(menuPoint(key("F10"), box)).toBeNull();
     expect(menuPoint(key("Enter"), box)).toBeNull();
+    for (const more of [
+      { ctrlKey: true },
+      { metaKey: true },
+      { altKey: true },
+      { isComposing: true },
+    ]) {
+      expect(
+        menuPoint({ ...key("ContextMenu"), ...more }, box),
+        `ContextMenu ${JSON.stringify(more)}`,
+      ).toBeNull();
+      expect(
+        menuPoint({ ...key("F10", true), ...more }, box),
+        `Shift+F10 ${JSON.stringify(more)}`,
+      ).toBeNull();
+    }
   });
 });

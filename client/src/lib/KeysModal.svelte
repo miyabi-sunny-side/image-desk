@@ -1,21 +1,27 @@
 <script lang="ts">
-  import { GROUPS, shortcuts } from "./keys";
+  import { ALL_GROUPS, GROUPS, shortcuts } from "./keys";
   import Modal from "./Modal.svelte";
   import { onMac } from "./platform";
 
   let {
     screen = "gacha",
+    all: showAll = false,
     onclose,
-  }: { screen?: keyof typeof GROUPS; onclose: () => void } = $props();
+  }: {
+    screen?: keyof typeof GROUPS;
+    /** When true, lists all major shortcut groups rather than only the current screen's. */
+    all?: boolean;
+    onclose: () => void;
+  } = $props();
 
-  // the keys of the screen shown, of the system the page runs on
-  const all = $derived(
+  // the keys of the screen shown (or all major groups when opened from Settings), of the system the page runs on
+  const list = $derived(
     shortcuts(onMac(), screen === "edit" ? "edit" : "gacha"),
   );
   const groups = $derived(
-    GROUPS[screen].map((group) => ({
+    (showAll ? ALL_GROUPS : GROUPS[screen]).map((group) => ({
       group,
-      shortcuts: all.filter((shortcut) => shortcut.group === group),
+      shortcuts: list.filter((shortcut) => shortcut.group === group),
     })),
   );
 </script>

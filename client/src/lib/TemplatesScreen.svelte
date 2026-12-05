@@ -42,6 +42,7 @@
     onopen?: (id: number) => void;
   } = $props();
 
+  let title = $state<HTMLElement | undefined>();
   let templates = $state<Template[]>([]);
   let flows = $state<Flow[]>([]);
   let runs = $state<Run[]>([]);
@@ -98,6 +99,7 @@
   }
 
   $effect(() => {
+    title?.focus({ preventScroll: true });
     void loadModels();
     void load();
   });
@@ -231,7 +233,7 @@
   <!-- the templates, the flows of them and the flows run, one of the three at a time; what
        makes a new one of what is shown, at the end of the row -->
   <div class="screen-bar">
-    <h1 tabindex="-1">型と流れ</h1>
+    <h1 tabindex="-1" bind:this={title}>型と流れ</h1>
     <Segments
       kind="tabs"
       label="型と流れの表示"
@@ -280,7 +282,7 @@
         <span class="spinner" aria-hidden="true"></span>読み込み中…
       </p>
     {:else if reading === "error"}
-      <p class="msg">
+      <p class="msg error" role="alert">
         読み込めませんでした
         <button class="btn compact" type="button" onclick={() => void load()}
           >再試行</button

@@ -433,7 +433,7 @@
           <span class="cn-slot-title">スロット {index + 1}</span>
           <button
             type="button"
-            class="btn small danger"
+            class="btn compact danger"
             {disabled}
             onclick={() => removeSlot(key)}
           >
@@ -466,7 +466,7 @@
             <div class="cn-placeholder">画像なし</div>
           {/if}
           {#if installed.length > 0}
-            <label class="btn small cn-file-label">
+            <label class="btn compact cn-file-label">
               {#if uploading}
                 送信中…
               {:else if slot.image_id > 0}
@@ -628,7 +628,7 @@
         {#if installed.length > 0}
           <button
             type="button"
-            class="btn small cn-add"
+            class="btn compact cn-add"
             disabled={disabled || slots.length >= MAX_CONTROLNET_SLOTS}
             onclick={addSlot}
           >
@@ -638,7 +638,7 @@
         {#if slots.length > 0}
           <button
             type="button"
-            class="btn small danger"
+            class="btn compact danger"
             {disabled}
             onclick={clearSlots}
           >
@@ -648,7 +648,7 @@
         {#if onpickpose !== undefined}
           <button
             type="button"
-            class="btn small"
+            class="btn compact"
             {disabled}
             onclick={onpickpose}
           >

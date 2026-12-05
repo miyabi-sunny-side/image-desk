@@ -325,4 +325,39 @@ describe("the settings", () => {
     await dictionary.load();
     await waitFor(() => expect(row()?.textContent).toContain("辞典: 赤髪"));
   });
+
+  it("shows loading state rather than a false error while Civitai key status is pending", async () => {
+    const desk = new FakeDesk();
+    let resolveCivitai!: (response: Response) => void;
+    const baseFetch = desk.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/civitai" && (init?.method ?? "GET") === "GET") {
+          return new Promise<Response>((resolve) => {
+            resolveCivitai = resolve;
+          });
+        }
+        return baseFetch(input, init);
+      }),
+    );
+    render(App);
+    await waitFor(() =>
+      expect(screen.getByRole("main").dataset.state).toBe("ready"),
+    );
+    go("settings");
+    await screen.findByRole("heading", { name: "設定", level: 1 });
+    const part = section("CivitaiのAPIキー");
+    expect(within(part).queryByText("読み込めませんでした")).toBeNull();
+    expect(within(part).getByText("読み込み中…")).toBeTruthy();
+
+    resolveCivitai(
+      new Response(JSON.stringify({ key: false }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await waitFor(() => expect(within(part).getByText("未登録")).toBeTruthy());
+  });
 });

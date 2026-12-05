@@ -2,7 +2,7 @@
   // Reusable 360-degree turnaround & VGGT geometry estimation panel.
   // Lists turnarounds, shows Step 1 / VGGT progress, previews extracted frames,
   // and lets the user run/re-run VGGT, cancel, or delete.
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
 
   import {
     cancelTurnaround,
@@ -14,6 +14,7 @@
     turnaroundVideoUrl,
     type Turnaround,
   } from "./api";
+  import ConfirmModal from "./ConfirmModal.svelte";
   import { feed } from "./feed.svelte";
   import { models } from "./models.svelte";
   import { toolUnavailableReason } from "./tools";
@@ -33,6 +34,7 @@
   let loading = $state(true);
   let error = $state<string | null>(null);
   let busyId = $state<number | null>(null);
+  let deleting = $state<Turnaround | null>(null);
 
   const vggtUnavailable = $derived(
     toolUnavailableReason(models.tools, "vggt-geometry"),
@@ -139,7 +141,10 @@
     }
   }
 
-  async function removeItem(item: Turnaround) {
+  async function confirmRemove() {
+    if (deleting === null) return;
+    const item = deleting;
+    deleting = null;
     busyId = item.id;
     error = null;
     try {
@@ -156,7 +161,7 @@
 <section class="turnaround-panel" aria-label="360度ターンアラウンド一覧">
   <header class="panel-head">
     <h2>360 度ターンアラウンド &amp; VGGT</h2>
-    <button type="button" class="btn small" onclick={() => void load()}>
+    <button type="button" class="btn compact" onclick={() => void load()}>
       更新
     </button>
   </header>
@@ -212,7 +217,8 @@
               {#if onselect !== undefined && item.state === "done" && item.frames.length > 0}
                 <button
                   type="button"
-                  class="btn small primary"
+                  class="btn compact accent"
+                  aria-pressed={selectedId === item.id}
                   onclick={() => onselect?.(item)}
                 >
                   {selectedId === item.id ? "選択中" : "これを使う"}
@@ -221,7 +227,7 @@
               {#if item.state === "waiting" || item.state === "running" || item.vggt_state === "waiting" || item.vggt_state === "running"}
                 <button
                   type="button"
-                  class="btn small"
+                  class="btn compact danger"
                   disabled={busyId === item.id}
                   onclick={() => void stopItem(item)}
                 >
@@ -230,7 +236,7 @@
               {:else if item.state === "done" && item.frames.length > 0}
                 <button
                   type="button"
-                  class="btn small"
+                  class="btn compact"
                   data-run-vggt
                   disabled={busyId === item.id || vggtUnavailable !== null}
                   title={vggtUnavailable ?? undefined}
@@ -241,10 +247,10 @@
               {/if}
               <button
                 type="button"
-                class="btn small danger"
+                class="btn compact danger"
                 data-delete-turnaround
                 disabled={busyId === item.id}
-                onclick={() => void removeItem(item)}
+                onclick={() => (deleting = item)}
               >
                 削除
               </button>
@@ -291,6 +297,27 @@
     </ul>
   {/if}
 </section>
+
+{#if deleting !== null}
+  {@const target = deleting}
+  <ConfirmModal
+    title="ターンアラウンドを削除"
+    message="ターンアラウンド #{target.id} を削除します。抽出されたフレームと動画も削除されます。"
+    action="削除する"
+    onconfirm={() => void confirmRemove()}
+    onclose={() => {
+      const id = target.id;
+      deleting = null;
+      void tick().then(() =>
+        document
+          .querySelector<HTMLElement>(
+            `[data-turnaround-id="${id}"] [data-delete-turnaround]`,
+          )
+          ?.focus(),
+      );
+    }}
+  />
+{/if}
 
 <style lang="sass">
   .turnaround-panel

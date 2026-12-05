@@ -2,7 +2,7 @@
   // 3D character model management screen (`/models-3d`): list/filter registered 3D models,
   // import `.glb` / `.fbx` / `.vrm`, generate via TRELLIS.2 / Hunyuan3D + UniRig /
   // Make-It-Animatable auto-rigging, re-rig, link character, download, delete, or open in PoseEditor.
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
 
   import {
     deleteModel3d,
@@ -25,6 +25,7 @@
   } from "./api";
   import ConfirmModal from "./ConfirmModal.svelte";
   import { feed } from "./feed.svelte";
+  import Modal from "./Modal.svelte";
   import { models } from "./models.svelte";
   import {
     openPoseEditorWithModel,
@@ -35,6 +36,7 @@
 
   const POLL_MS = 2000;
 
+  let title = $state<HTMLElement | undefined>();
   let list = $state<Model3d[]>([]);
   let characters = $state<Character[]>([]);
   let filterCharacter = $state<string>(
@@ -164,6 +166,10 @@
     setModels3dCharacterFilter(charId);
     void load();
   }
+
+  $effect(() => {
+    title?.focus({ preventScroll: true });
+  });
 
   onMount(() => {
     void load();
@@ -408,9 +414,9 @@
   }
 </script>
 
-<div class="models3d-screen">
-  <header class="head-bar">
-    <h1>3D モデル</h1>
+<div class="screen models3d-screen" data-screen="models3d">
+  <div class="screen-bar">
+    <h1 tabindex="-1" bind:this={title}>3D モデル</h1>
     <select
       class="compact"
       aria-label="キャラクターで絞り込み"
@@ -422,43 +428,66 @@
         <option value={String(char.id)}>{char.name}</option>
       {/each}
     </select>
-    <label class="btn small file-btn">
-      {importing ? "取り込み中…" : ".glb / .fbx / .vrm を取り込む"}
-      <input
-        type="file"
-        accept=".glb,.fbx,.vrm"
-        class="sr-only"
-        disabled={importing}
-        onchange={(e) => void onImportFile(e)}
-      />
-    </label>
-    <button
-      type="button"
-      class="btn primary"
-      data-open-create-3d
-      onclick={() => void openCreateModal()}
-    >
-      画像/ターンアラウンドから作成
-    </button>
-  </header>
+    <div class="end">
+      <label class="btn compact file-btn">
+        {importing ? "取り込み中…" : ".glb / .fbx / .vrm を取り込む"}
+        <input
+          type="file"
+          accept=".glb,.fbx,.vrm"
+          class="sr-only"
+          disabled={importing}
+          onchange={(e) => void onImportFile(e)}
+        />
+      </label>
+      <button
+        type="button"
+        class="btn primary compact"
+        data-open-create-3d
+        onclick={() => void openCreateModal()}
+      >
+        画像/ターンアラウンドから作成
+      </button>
+    </div>
+  </div>
 
   {#if notice !== null}
     <p class="notice" role="status">{notice}</p>
   {/if}
-  {#if error !== null}
-    <p class="error" role="alert">{error}</p>
+  {#if error !== null && !creating && rerigging === null}
+    <p class="msg error" role="alert">
+      {error}
+      <button class="btn compact" type="button" onclick={() => void load()}>
+        再試行
+      </button>
+    </p>
   {/if}
 
   {#if creating}
-    <div class="card create-modal" role="dialog" aria-label="3D モデルを作成">
-      <h2>画像 / ターンアラウンドから 3D モデルを作成</h2>
-      <form class="create-form" onsubmit={(e) => void submitGenerate(e)}>
+    <Modal
+      title="画像 / ターンアラウンドから 3D モデルを作成"
+      size="wide"
+      onclose={() => {
+        creating = false;
+        void tick().then(() =>
+          document.querySelector<HTMLElement>("[data-open-create-3d]")?.focus(),
+        );
+      }}
+    >
+      <form
+        id="create-model3d-form"
+        class="create-form"
+        onsubmit={(e) => void submitGenerate(e)}
+      >
+        {#if error !== null}
+          <p class="msg error" role="alert">{error}</p>
+        {/if}
         <div class="row">
           <label>
             モデル名
             <input
               type="text"
               required
+              data-autofocus
               bind:value={genName}
               placeholder="例: キャラA 3D"
             />
@@ -607,71 +636,103 @@
             {/if}
           </label>
         </fieldset>
-
-        <div class="modal-actions">
-          <button
-            type="button"
-            class="btn small"
-            onclick={() => (creating = false)}
-          >
-            キャンセル
-          </button>
-          <button
-            type="submit"
-            class="btn small primary"
-            data-submit-generate-3d
-            disabled={submitting ||
-              selectedMeshUnavailable !== null ||
-              selectedRigUnavailable !== null}
-          >
-            {submitting ? "送信中…" : "3D モデルを生成"}
-          </button>
-        </div>
       </form>
-    </div>
+      {#snippet footer()}
+        <button
+          type="button"
+          class="btn"
+          onclick={() => {
+            creating = false;
+            void tick().then(() =>
+              document
+                .querySelector<HTMLElement>("[data-open-create-3d]")
+                ?.focus(),
+            );
+          }}
+        >
+          キャンセル
+        </button>
+        <button
+          type="submit"
+          form="create-model3d-form"
+          class="btn primary"
+          data-submit-generate-3d
+          disabled={submitting ||
+            selectedMeshUnavailable !== null ||
+            selectedRigUnavailable !== null}
+        >
+          {submitting ? "送信中…" : "3D モデルを生成"}
+        </button>
+      {/snippet}
+    </Modal>
   {/if}
 
   {#if rerigging !== null}
-    <div
-      class="card create-modal"
-      role="dialog"
-      aria-label="別方式でリギングし直す"
+    {@const target = rerigging}
+    <Modal
+      title="別方式でリギングし直す"
+      onclose={() => {
+        const id = target.id;
+        rerigging = null;
+        void tick().then(() =>
+          document
+            .querySelector<HTMLElement>(
+              `[data-model3d-id="${id}"] [data-rerig-model]`,
+            )
+            ?.focus(),
+        );
+      }}
     >
-      <h2>「{rerigging.name}」を別方式でリギングし直す</h2>
-      <fieldset class="choice-group">
-        <legend>自動リギング方式</legend>
-        <label class:disabled={unirigUnavailable !== null}>
-          <input
-            type="radio"
-            name="rerig-backend"
-            value="unirig"
-            disabled={unirigUnavailable !== null}
-            bind:group={rerigBackend}
-          />
-          UniRig
-        </label>
-        <label class:disabled={miaUnavailable !== null}>
-          <input
-            type="radio"
-            name="rerig-backend"
-            value="make-it-animatable"
-            disabled={miaUnavailable !== null}
-            bind:group={rerigBackend}
-          />
-          Make-It-Animatable
-        </label>
-      </fieldset>
-      <div class="modal-actions">
+      <div class="create-form">
+        <p class="msg">「{target.name}」を別方式でリギングし直します。</p>
+        {#if error !== null}
+          <p class="msg error" role="alert">{error}</p>
+        {/if}
+        <fieldset class="choice-group">
+          <legend>自動リギング方式</legend>
+          <label class:disabled={unirigUnavailable !== null}>
+            <input
+              type="radio"
+              name="rerig-backend"
+              value="unirig"
+              disabled={unirigUnavailable !== null}
+              bind:group={rerigBackend}
+            />
+            UniRig
+          </label>
+          <label class:disabled={miaUnavailable !== null}>
+            <input
+              type="radio"
+              name="rerig-backend"
+              value="make-it-animatable"
+              disabled={miaUnavailable !== null}
+              bind:group={rerigBackend}
+            />
+            Make-It-Animatable
+          </label>
+        </fieldset>
+      </div>
+      {#snippet footer()}
         <button
           type="button"
-          class="btn small"
-          onclick={() => (rerigging = null)}
+          class="btn"
+          onclick={() => {
+            const id = target.id;
+            rerigging = null;
+            void tick().then(() =>
+              document
+                .querySelector<HTMLElement>(
+                  `[data-model3d-id="${id}"] [data-rerig-model]`,
+                )
+                ?.focus(),
+            );
+          }}
         >
           キャンセル
         </button>
         <button
           type="button"
-          class="btn small primary"
+          class="btn primary"
           data-confirm-rerig
           disabled={(rerigBackend === "unirig"
             ? unirigUnavailable
@@ -680,8 +741,8 @@
         >
           再リギングを実行
         </button>
-      </div>
-    </div>
+      {/snippet}
+    </Modal>
   {/if}
 
   {#if deleting !== null}
@@ -750,7 +811,7 @@
             </select>
             <button
               type="button"
-              class="btn small primary"
+              class="btn compact accent"
               data-open-in-pose-editor
               disabled={item.state !== "ready" || !item.rigged}
               onclick={() => openPoseEditorWithModel(item.id)}
@@ -760,7 +821,7 @@
             {#if canRerig(item)}
               <button
                 type="button"
-                class="btn small"
+                class="btn compact"
                 data-rerig-model
                 disabled={busyId === item.id ||
                   (unirigUnavailable !== null && miaUnavailable !== null)}
@@ -776,7 +837,7 @@
               </button>
             {/if}
             <a
-              class="btn small"
+              class="btn compact"
               href={model3dFileUrl(item.id)}
               download={`${item.name}.${item.format}`}
             >
@@ -784,7 +845,7 @@
             </a>
             <button
               type="button"
-              class="btn small danger"
+              class="btn compact danger"
               data-delete-model3d
               disabled={busyId === item.id}
               onclick={() => (deleting = item)}
@@ -799,22 +860,8 @@
 </div>
 
 <style lang="sass">
-  .models3d-screen
-    display: flex
-    flex-direction: column
-    gap: var(--sp-4)
-    width: 100%
-
-  .head-bar
-    display: flex
+  .screen-bar > .end
     flex-wrap: wrap
-    align-items: center
-    gap: var(--sp-3)
-
-    h1
-      margin: 0
-      font-size: var(--fs-lg)
-      margin-right: auto
 
   .file-btn
     position: relative
@@ -827,19 +874,19 @@
     overflow: hidden
     clip: rect(0, 0, 0, 0)
 
-  .create-modal
-    display: flex
-    flex-direction: column
-    gap: var(--sp-3)
-
-    h2
-      margin: 0
-      font-size: var(--fs-md)
-
   .create-form
     display: flex
     flex-direction: column
     gap: var(--sp-3)
+
+    input[type="text"], select
+      min-height: 44px
+      padding: var(--sp-2) var(--sp-3)
+      border: 1px solid var(--c-border-strong)
+      border-radius: var(--radius-sm)
+      background: var(--c-input)
+      color: var(--c-on-surface)
+      font: inherit
 
   .row
     display: flex
@@ -897,11 +944,6 @@
       width: 100%
       height: 100%
       object-fit: cover
-
-  .modal-actions
-    display: flex
-    justify-content: flex-end
-    gap: var(--sp-2)
 
   .model-list
     list-style: none

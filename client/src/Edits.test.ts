@@ -480,8 +480,8 @@ describe("the shelf and the edits", () => {
     });
     expect(
       within(dialog)
-        .getByRole("button", { name: "加工" })
-        .getAttribute("aria-pressed"),
+        .getByRole("radio", { name: "加工" })
+        .getAttribute("aria-checked"),
     ).toBe("true");
     await waitFor(() =>
       expect(within(dialog).getAllByRole("option")).toHaveLength(1),

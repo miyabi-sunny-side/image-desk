@@ -103,12 +103,15 @@
 </span>
 
 <style lang="sass">
-  // clear of the field below, the label's row as high as it was
+  // wrap cleanly within narrow panels and 320px viewports without horizontal overflow
   .tools
     display: flex
+    flex-wrap: wrap
     align-items: center
-    gap: 2px
-    margin: -4px -5px -4px 0
+    justify-content: flex-end
+    gap: var(--sp-1)
+    min-width: 0
+    max-width: 100%
 
   .browse
     width: 26px

@@ -132,6 +132,18 @@ const TESTS: &[Test] = &[
         "the menu of a picture opens back from the right and the bottom edge of the window, and in a small window lies within it, scrolling within itself",
         menu_of_a_picture
     ),
+    test!(
+        "prompt tools with llm and lora badge wrap without overflow, and preset and lora pickers fit and restore focus in wide and narrow windows",
+        prompt_tools_and_pickers_in_the_windows
+    ),
+    test!(
+        "controlnet slots and guided ranges fit without overflow in gacha and img2img across wide and narrow windows",
+        controlnet_and_guided_range_in_the_windows
+    ),
+    test!(
+        "poses, pose editor, and 3d models screens focus their heading, keep one primary button, and stay within wide and narrow windows",
+        poses_and_models3d_in_the_windows
+    ),
 ];
 
 /// The gachas the tests look at. The last asked for, of squares: how many candidates it has,
@@ -532,6 +544,7 @@ return {
   over: rows[0].contains(document.elementFromPoint(
     first.left + first.width / 2, first.top + first.height / 2)),
   expanded: document.querySelector('[aria-controls=menu]').getAttribute('aria-expanded'),
+  radii: [getComputedStyle(menu).borderTopRightRadius, getComputedStyle(menu).borderBottomRightRadius],
 };";
 const DIALOG_JS: &str = "
 const dialog = document.querySelector('[role=dialog]')?.getBoundingClientRect();
@@ -604,6 +617,11 @@ async fn menu_and_theme(page: Arc<Page>, server: Arc<Server>) {
             (&at["inside"], &at["over"], &at["expanded"]),
             (&json!(true), &json!(true), &json!("true")),
             "{look}: the menu is not whole in the window over the page, told as open: {at}"
+        );
+        assert_eq!(
+            at["radii"],
+            json!(["12px", "12px"]),
+            "{look}: the mobile drawer does not use 12px border radius: {at}"
         );
         click(&page, "nav.menu button", "テーマ").await;
         theme_in_the_window(&page, width, &look).await;
@@ -2665,6 +2683,497 @@ async fn drawn_in_a_narrow_window(page: Arc<Page>, server: Arc<Server>) {
         .send()
         .await
         .unwrap();
+}
+
+async fn assert_prompt_tools_layout(page: &Page, width: u32, look: &str) {
+    // Write a prompt referencing the LoRA so the LoRA badge renders as `LoRA (1)`.
+    page.js(
+        "const field = document.querySelector('#positive'); \
+         field.value = '<lora:style_a:0.8>, blue sky'; \
+         field.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertFromPaste'}));",
+        Value::Null,
+    )
+    .await;
+    let tools_at = page
+        .until(
+            "PromptTools renders llm buttons and LoRA badge",
+            "const btn = document.querySelector('.gacha-form [data-loras-open]'); \
+             const card = document.querySelector('#positive')?.closest('.card'); \
+             const row = card?.querySelector('.label-row'); \
+             if (!btn || !btn.textContent.includes('(1)') || !row) return null; \
+             const cardBox = card.getBoundingClientRect(); \
+             const overflowed = [...row.querySelectorAll('button')].some((b) => { \
+               const r = b.getBoundingClientRect(); \
+               return r.left < cardBox.left - 0.5 || r.right > cardBox.right + 0.5; \
+             }); \
+             return { \
+               pageWidth: document.documentElement.scrollWidth, \
+               overflowed, \
+               buttons: [...row.querySelectorAll('button')].map((b) => b.textContent.trim() || b.getAttribute('aria-label')), \
+             };",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        tools_at["pageWidth"], width,
+        "{look}: PromptTools with llm + LoRA badge widens the page: {tools_at}"
+    );
+    assert_eq!(
+        tools_at["overflowed"], false,
+        "{look}: PromptTools buttons overflow the prompt card: {tools_at}"
+    );
+}
+
+async fn assert_picker_modal(
+    page: &Page,
+    width: u32,
+    look: &str,
+    trigger: &str,
+    dialog_label: &str,
+    search_id: &str,
+) {
+    page.js(
+        "const btn = document.querySelector(arguments[0]); btn.focus(); btn.click();",
+        json!(trigger),
+    )
+    .await;
+    let modal_at = page
+        .until(
+            &format!("{dialog_label} opens with autofocus on {search_id}"),
+            "const {label, search} = arguments[0]; \
+             const dialog = document.querySelector(`[role=dialog][aria-label=\"${label}\"]`); \
+             const input = document.getElementById(search); \
+             if (!dialog || document.activeElement !== input) return null; \
+             const box = dialog.getBoundingClientRect(); \
+             return { \
+               pageWidth: document.documentElement.scrollWidth, \
+               inside: box.left >= 15.5 && box.right <= innerWidth - 15.5 && box.top >= 0 && box.bottom <= innerHeight, \
+             };",
+            json!({"label": dialog_label, "search": search_id}),
+        )
+        .await;
+    assert_eq!(
+        modal_at["pageWidth"], width,
+        "{look}: {dialog_label} widens the page: {modal_at}"
+    );
+    assert_eq!(
+        modal_at["inside"], true,
+        "{look}: {dialog_label} leaves the viewport: {modal_at}"
+    );
+    page.keys(&[ESCAPE]).await;
+    page.until(
+        &format!("{dialog_label} closes and restores focus to trigger"),
+        "return document.querySelector('[role=dialog]') === null \
+            && document.activeElement === document.querySelector(arguments[0]);",
+        json!(trigger),
+    )
+    .await;
+}
+
+async fn prompt_tools_and_pickers_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
+    // Enable llm: true and provide an installed Anima LoRA so PromptTools shows every control
+    // (presets, LoRA badge, LLM convert buttons, and icon buttons) at once.
+    let hook = page
+        .before_each_page(
+            "(() => { \
+               const sent = window.fetch; \
+               window.fetch = async (input, init) => { \
+                 const url = String(input); \
+                 const answer = await sent(input, init); \
+                 if (url.endsWith('/api/info')) { \
+                   const info = await answer.json(); \
+                   info.llm = true; \
+                   return new Response(JSON.stringify(info), \
+                     {status: 200, headers: {'content-type': 'application/json'}}); \
+                 } \
+                 if (url.endsWith('/api/loras')) { \
+                   return new Response(JSON.stringify({ \
+                     installs: true, \
+                     loras: [{ \
+                       id: 1, name: 'style_a', title: 'Style A', family: 'anima', \
+                       strength: 0.8, trained_words: ['watercolor'], state: 'ready', \
+                       error: null, progress: null, preview: null, \
+                       insert: '<lora:style_a:0.8>, watercolor' \
+                     }] \
+                   }), {status: 200, headers: {'content-type': 'application/json'}}); \
+                 } \
+                 return answer; \
+               }; \
+             })();",
+        )
+        .await;
+
+    for (width, height, theme) in [
+        (1280, 720, "dark"),
+        (1280, 720, "light"),
+        (375, 812, "dark"),
+        (320, 640, "light"),
+    ] {
+        let look = format!("{width}x{height} {theme}");
+        page.look(theme, width, height).await;
+        open(&page, &server).await;
+        assert_prompt_tools_layout(&page, width, &look).await;
+        assert_picker_modal(
+            &page,
+            width,
+            &look,
+            ".gacha-form [data-presets]",
+            "プリセット",
+            "preset-search",
+        )
+        .await;
+        assert_picker_modal(
+            &page,
+            width,
+            &look,
+            ".gacha-form [data-loras-open]",
+            "LoRA を選ぶ",
+            "lora-search",
+        )
+        .await;
+    }
+
+    page.forget(hook).await;
+}
+
+async fn assert_controlnet_and_guided_range(page: &Page, width: u32, look: &str) {
+    // Switch model to SDXL, unfold ControlNetPanel, and add a slot.
+    page.js(
+        "const select = document.querySelector('form.gacha-form select'); \
+         select.value = 'sample-sdxl'; \
+         select.dispatchEvent(new Event('change', {bubbles: true}));",
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "ControlNet fold appears for SDXL",
+        "const fold = document.querySelector('details[data-fold=controlnet]'); \
+         if (!fold) return false; \
+         fold.open = true; \
+         const add = fold.querySelector('.cn-add'); \
+         if (!add) return false; \
+         add.click(); \
+         return true;",
+        Value::Null,
+    )
+    .await;
+    let cn_at = page
+        .until(
+            "ControlNet slot and GuidedRange render within card",
+            "const slot = document.querySelector('[data-cn-slot=\"0\"]'); \
+             const card = slot?.closest('.card'); \
+             if (!slot || !card) return null; \
+             const cardBox = card.getBoundingClientRect(); \
+             const slotBox = slot.getBoundingClientRect(); \
+             const range = slot.querySelector('.guided-range input[type=range]'); \
+             const pills = [...slot.querySelectorAll('.guided-range .pill')]; \
+             if (!range || pills.length === 0) return null; \
+             pills[0].click(); \
+             return { \
+               pageWidth: document.documentElement.scrollWidth, \
+               withinCard: slotBox.left >= cardBox.left - 0.5 && slotBox.right <= cardBox.right + 0.5, \
+               noSmallBtn: card.querySelector('.btn.small') === null, \
+             };",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        cn_at["pageWidth"], width,
+        "{look}: ControlNetPanel + GuidedRange widens the page: {cn_at}"
+    );
+    assert_eq!(
+        cn_at["withinCard"], true,
+        "{look}: ControlNet slot overflows its card: {cn_at}"
+    );
+    assert_eq!(
+        cn_at["noSmallBtn"], true,
+        "{look}: ControlNetPanel contains undefined .btn.small: {cn_at}"
+    );
+
+    // Verify GuidedRange out-of-range warning state triggers visually.
+    let warn_at = page
+        .until(
+            "GuidedRange marks out-of-range values with warn state",
+            "const range = document.querySelector('[data-cn-slot=\"0\"] .guided-range input[type=range]'); \
+             range.value = '1.4'; \
+             range.dispatchEvent(new Event('input', {bubbles: true})); \
+             const host = range.closest('.guided-range'); \
+             return host.dataset.warn === 'true' && host.textContent.includes('推奨外') \
+               ? {pageWidth: document.documentElement.scrollWidth, warn: true} : null;",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        warn_at["pageWidth"], width,
+        "{look}: GuidedRange warn readout widens the page: {warn_at}"
+    );
+}
+
+async fn assert_img2img_dialog(page: &Page, width: u32, look: &str) {
+    // Open Img2ImgDialog from a finished picture and verify GuidedRange + modal layout.
+    page.js("document.getElementById('tab-shelf').click();", Value::Null)
+        .await;
+    page.until(
+        "finished picture opens in viewer",
+        "const cell = document.querySelector('[data-region=finals] [data-cell][data-state=done]'); \
+         if (!cell) return false; cell.click(); return true;",
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "viewer menu opens Img2ImgDialog",
+        "const menuBtn = document.querySelector('[role=dialog] [data-menu]'); \
+         if (!menuBtn) return false; \
+         if (!document.querySelector('[data-img2img]')) { menuBtn.click(); return false; } \
+         document.querySelector('[data-img2img]').click(); \
+         return true;",
+        Value::Null,
+    )
+    .await;
+    let img2img_at = page
+        .until(
+            "Img2ImgDialog renders GuidedRange within viewport",
+            "const dialog = document.querySelector('[role=dialog][aria-label=\"差分を作る (img2img)\"]'); \
+             const range = dialog?.querySelector('#img2img-denoise'); \
+             if (!dialog || !range) return null; \
+             const box = dialog.getBoundingClientRect(); \
+             return { \
+               pageWidth: document.documentElement.scrollWidth, \
+               inside: box.left >= 15.5 && box.right <= innerWidth - 15.5 && box.top >= 0 && box.bottom <= innerHeight, \
+             };",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        img2img_at["pageWidth"], width,
+        "{look}: Img2ImgDialog widens the page: {img2img_at}"
+    );
+    assert_eq!(
+        img2img_at["inside"], true,
+        "{look}: Img2ImgDialog leaves the viewport: {img2img_at}"
+    );
+    page.keys(&[ESCAPE]).await;
+}
+
+async fn controlnet_and_guided_range_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
+    let hook = page
+        .before_each_page(
+            "(() => { \
+               const sent = window.fetch; \
+               window.fetch = async (input, init) => { \
+                 const answer = await sent(input, init); \
+                 if (!String(input).includes('/api/models')) return answer; \
+                 const told = await answer.json(); \
+                 told.models = told.models.map((model) => model.family === 'sdxl' \
+                   ? {...model, available: true, missing: []} : model); \
+                 told.controlnets = [{ \
+                   id: 'sdxl-union', family: 'sdxl', name: 'SDXL Union ProMax', \
+                   kind: 'union', types: ['openpose', 'depth', 'normal'], \
+                   available: true, missing: [] \
+                 }]; \
+                 return new Response(JSON.stringify(told), \
+                   {status: 200, headers: {'content-type': 'application/json'}}); \
+               }; \
+             })();",
+        )
+        .await;
+
+    for (width, height, theme) in [(1280, 720, "dark"), (375, 812, "light"), (320, 640, "dark")] {
+        let look = format!("{width}x{height} {theme}");
+        page.look(theme, width, height).await;
+        open(&page, &server).await;
+        assert_controlnet_and_guided_range(&page, width, &look).await;
+        assert_img2img_dialog(&page, width, &look).await;
+    }
+
+    page.forget(hook).await;
+}
+
+async fn assert_poses_screen_and_editor(page: &Page, server: &Server, width: u32, look: &str) {
+    page.open(&server.url("/poses")).await;
+    let poses_at = page
+        .until(
+            "PosesScreen loads and focuses h1",
+            "const screen = document.querySelector('main[data-screen=poses] .poses-screen'); \
+             const h1 = screen?.querySelector('.screen-bar h1'); \
+             if (!screen || !h1 || screen.querySelector('.state .spinner')) return null; \
+             return { \
+               pageWidth: document.documentElement.scrollWidth, \
+               h1Focused: document.activeElement === h1, \
+               primaries: screen.querySelectorAll('.btn.primary').length, \
+               smalls: screen.querySelectorAll('.btn.small').length, \
+             };",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        poses_at["pageWidth"], width,
+        "{look}: PosesScreen widens the page: {poses_at}"
+    );
+    assert_eq!(
+        poses_at["h1Focused"], true,
+        "{look}: PosesScreen did not focus h1 on navigation: {poses_at}"
+    );
+    assert!(
+        poses_at["primaries"].as_u64().unwrap_or(99) <= 1,
+        "{look}: PosesScreen has multiple primary buttons: {poses_at}"
+    );
+    assert_eq!(
+        poses_at["smalls"], 0,
+        "{look}: PosesScreen has undefined .btn.small: {poses_at}"
+    );
+
+    // Open PoseEditor and verify layout & mode group separation.
+    click(page, ".poses-screen button", "新しく 3D ポーズを作る").await;
+    let editor_at = page
+        .until(
+            "PoseEditor renders cleanly",
+            "const editor = document.querySelector('.pose-editor'); \
+             const modeGroup = editor?.querySelector('[aria-label=編集モード]'); \
+             if (!editor || !modeGroup) return null; \
+             return { \
+               pageWidth: document.documentElement.scrollWidth, \
+               selectInModeGroup: modeGroup.querySelector('select') !== null, \
+               hasModelSelect: editor.querySelector('[data-pose-model-select]') !== null, \
+               primaries: document.querySelector('.poses-screen').querySelectorAll('.btn.primary').length, \
+               smalls: editor.querySelectorAll('.btn.small').length, \
+             };",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        editor_at["pageWidth"], width,
+        "{look}: PoseEditor widens the page: {editor_at}"
+    );
+    assert_eq!(
+        editor_at["selectInModeGroup"], false,
+        "{look}: PoseEditor still has select wedged in mode-group: {editor_at}"
+    );
+    assert_eq!(
+        editor_at["hasModelSelect"], true,
+        "{look}: PoseEditor missing model selector: {editor_at}"
+    );
+    assert_eq!(
+        editor_at["primaries"], 1,
+        "{look}: PoseEditor should have exactly 1 primary button: {editor_at}"
+    );
+    assert_eq!(
+        editor_at["smalls"], 0,
+        "{look}: PoseEditor has undefined .btn.small: {editor_at}"
+    );
+}
+
+async fn assert_models3d_screen_and_modal(page: &Page, server: &Server, width: u32, look: &str) {
+    page.open(&server.url("/models-3d")).await;
+    let models_at = page
+        .until(
+            "Models3dScreen loads with 2 rows and focuses h1",
+            "const screen = document.querySelector('main[data-screen=models3d] .models3d-screen'); \
+             const h1 = screen?.querySelector('.screen-bar h1'); \
+             if (!screen || !h1 || screen.querySelectorAll('[data-model3d-id]').length !== 2) return null; \
+             return { \
+               pageWidth: document.documentElement.scrollWidth, \
+               h1Focused: document.activeElement === h1, \
+               primaries: screen.querySelectorAll('.btn.primary').length, \
+               smalls: screen.querySelectorAll('.btn.small').length, \
+             };",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        models_at["pageWidth"], width,
+        "{look}: Models3dScreen widens the page: {models_at}"
+    );
+    assert_eq!(
+        models_at["h1Focused"], true,
+        "{look}: Models3dScreen did not focus h1 on navigation: {models_at}"
+    );
+    assert_eq!(
+        models_at["primaries"], 1,
+        "{look}: Models3dScreen should have at most 1 primary button: {models_at}"
+    );
+    assert_eq!(
+        models_at["smalls"], 0,
+        "{look}: Models3dScreen has undefined .btn.small: {models_at}"
+    );
+
+    // Open create Modal: verify shared aria-modal dialog, autofocus, layout, and Escape focus restore.
+    page.js(
+        "const btn = document.querySelector('[data-open-create-3d]'); btn.focus(); btn.click();",
+        Value::Null,
+    )
+    .await;
+    let modal_at = page
+        .until(
+            "Models3d create Modal opens with autofocus",
+            "const dialog = document.querySelector('[role=dialog][aria-modal=true]'); \
+             const input = dialog?.querySelector('input[type=text]'); \
+             if (!dialog || !input || document.activeElement !== input) return null; \
+             const box = dialog.getBoundingClientRect(); \
+             return { \
+               pageWidth: document.documentElement.scrollWidth, \
+               inside: box.left >= 15.5 && box.right <= innerWidth - 15.5 && box.top >= 0 && box.bottom <= innerHeight, \
+               smalls: dialog.querySelectorAll('.btn.small').length, \
+             };",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        modal_at["pageWidth"], width,
+        "{look}: Models3d create Modal widens the page: {modal_at}"
+    );
+    assert_eq!(
+        modal_at["inside"], true,
+        "{look}: Models3d create Modal leaves the viewport: {modal_at}"
+    );
+    assert_eq!(
+        modal_at["smalls"], 0,
+        "{look}: Models3d create Modal has undefined .btn.small: {modal_at}"
+    );
+    page.keys(&[ESCAPE]).await;
+    page.until(
+        "Models3d create Modal closes and restores focus",
+        "return document.querySelector('[role=dialog]') === null \
+            && document.activeElement === document.querySelector('[data-open-create-3d]');",
+        Value::Null,
+    )
+    .await;
+}
+
+async fn poses_and_models3d_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
+    let hook = page
+        .before_each_page(
+            "(() => { \
+               const sent = window.fetch; \
+               window.fetch = async (input, init) => { \
+                 const url = String(input); \
+                 if (url.startsWith('/api/models-3d') && (!init || (init.method ?? 'GET') === 'GET')) { \
+                   return new Response(JSON.stringify({ \
+                     models: [ \
+                       { id: 1, name: 'Alice 3D', reading: 'ありす', character_id: null, source_picture: null, source_turnaround: null, mesh_backend: 'trellis2', rig_backend: 'unirig', format: 'fbx', rigged: true, has_raw: true, state: 'ready', error: null, created: 1, updated: 1 }, \
+                       { id: 2, name: 'Bob 3D', reading: 'ぼぶ', character_id: null, source_picture: null, source_turnaround: null, mesh_backend: 'import', rig_backend: 'none', format: 'vrm', rigged: true, has_raw: false, state: 'ready', error: null, created: 1, updated: 1 } \
+                     ] \
+                   }), {status: 200, headers: {'content-type': 'application/json'}}); \
+                 } \
+                 return sent(input, init); \
+               }; \
+             })();",
+        )
+        .await;
+
+    for (width, height, theme) in [
+        (1440, 900, "dark"),
+        (1280, 720, "light"),
+        (375, 812, "dark"),
+        (320, 640, "light"),
+    ] {
+        let look = format!("{width}x{height} {theme}");
+        page.look(theme, width, height).await;
+        assert_poses_screen_and_editor(&page, &server, width, &look).await;
+        assert_models3d_screen_and_modal(&page, &server, width, &look).await;
+    }
+
+    page.forget(hook).await;
 }
 
 const CONTROL: &str = "\u{E009}";

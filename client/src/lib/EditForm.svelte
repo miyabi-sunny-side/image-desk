@@ -215,7 +215,7 @@
           <span class="head-actions">
             {#if oninpaint !== undefined}
               <button
-                class="btn small"
+                class="btn compact"
                 type="button"
                 data-inpaint-first
                 disabled={edit.draft.inputs.length === 0}
@@ -226,7 +226,7 @@
               </button>
             {/if}
             <button
-              class="btn small"
+              class="btn compact"
               type="button"
               data-pick
               disabled={edit.draft.inputs.length >= edit.limit}
@@ -235,7 +235,7 @@
               棚から選ぶ
             </button>
             <button
-              class="btn small"
+              class="btn compact"
               type="button"
               data-from-character
               disabled={edit.draft.inputs.length >= edit.limit}
@@ -377,7 +377,7 @@
         </div>
         <!-- the edit as it is, kept under a name, to be applied to other pictures -->
         <button
-          class="btn small keep"
+          class="btn compact keep"
           type="button"
           data-keep-template
           disabled={model === null}
@@ -541,17 +541,6 @@
     margin-left: var(--sp-2)
     color: var(--c-muted)
     font-size: var(--fs-sm)
-
-  .small
-    display: inline-flex
-    align-items: center
-    gap: var(--sp-1)
-    padding: var(--sp-1) var(--sp-2)
-    font-size: var(--fs-sm)
-
-    :global(.icon)
-      width: 16px
-      height: 16px
 
   // each picture with the number the instruction names it by, and what is done to it
   .chips

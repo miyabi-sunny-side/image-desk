@@ -16,7 +16,6 @@
     type TagCompletion,
   } from "./api";
   import { dictionary } from "./dictionary.svelte";
-  import { form } from "./draft.svelte";
   import { edit } from "./edit.svelte";
   import { write } from "./editing";
   import { fields } from "./fields.svelte";
@@ -35,6 +34,7 @@
     removedLora,
   } from "./prompting";
   import { go, router } from "./router.svelte";
+  import Segments from "./Segments.svelte";
   import { categoryName, slotName } from "./slots";
   import { postCount } from "./words";
 
@@ -73,6 +73,11 @@
       // keeping it is best-effort
     }
   }
+
+  const SCOPES: readonly { value: "slot" | "all"; label: string }[] = [
+    { value: "slot", label: "この区分" },
+    { value: "all", label: "辞典全体" },
+  ];
 
   /** How long typing rests before the words are read again, in milliseconds. */
   const REST = 120;
@@ -554,18 +559,13 @@
       aria-label="語を絞り込む"
       bind:value={typed}
     />
-    <div class="scope" role="group" aria-label="絞り込む範囲">
-      <button
-        type="button"
-        aria-pressed={!everywhere}
-        onclick={() => (everywhere = false)}>この区分</button
-      >
-      <button
-        type="button"
-        aria-pressed={everywhere}
-        onclick={() => (everywhere = true)}>辞典全体</button
-      >
-    </div>
+    <Segments
+      kind="radio"
+      label="絞り込む範囲"
+      options={SCOPES}
+      value={everywhere ? "all" : "slot"}
+      onchoose={(next) => (everywhere = next === "all")}
+    />
   </div>
   <div class="panes">
     <ul class="places" aria-label="分類と区分">
@@ -630,10 +630,12 @@
           {/each}
         </ul>
       {:else if reading === "error"}
-        <p class="state-line">
+        <p class="state-line error" role="alert">
           読み込めませんでした
-          <button class="btn" type="button" onclick={() => void read(false)}
-            >再試行</button
+          <button
+            class="btn compact"
+            type="button"
+            onclick={() => void read(false)}>再試行</button
           >
         </p>
       {:else if reading === "ready" && words.length === 0}
@@ -757,11 +759,13 @@
 
   .filter
     display: flex
+    flex-wrap: wrap
+    align-items: center
     gap: var(--sp-2)
     padding-right: var(--sp-1)
 
     input
-      flex: 1
+      flex: 1 1 120px
       min-width: 0
       min-height: 44px
       padding: var(--sp-2) var(--sp-3)
@@ -770,33 +774,6 @@
       background: var(--c-input)
       color: var(--c-on-surface)
       font: inherit
-
-  // two choices side by side, the one in use pressed
-  .scope
-    display: flex
-    flex-shrink: 0
-
-    button
-      min-height: 44px
-      padding: 0 var(--sp-3)
-      border: 1px solid var(--c-border)
-      background: var(--c-surface-raised)
-      color: var(--c-muted)
-      font: inherit
-      font-size: var(--fs-sm)
-      cursor: pointer
-
-      &:first-child
-        border-radius: var(--radius-sm) 0 0 var(--radius-sm)
-
-      &:last-child
-        border-left: none
-        border-radius: 0 var(--radius-sm) var(--radius-sm) 0
-
-      &[aria-pressed="true"]
-        background: var(--c-accent-subtle)
-        color: var(--c-on-surface)
-        font-weight: 600
 
   .panes
     display: grid
@@ -944,4 +921,7 @@
     margin: var(--sp-3) var(--sp-2)
     color: var(--c-muted)
     font-size: var(--fs-sm)
+
+    &.error
+      color: var(--c-danger)
 </style>

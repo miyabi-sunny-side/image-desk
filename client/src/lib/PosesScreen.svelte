@@ -1,7 +1,7 @@
 <script lang="ts">
   // 3D Pose management screen (`/poses`): list/search saved poses, drag-and-drop external
   // PNG/ZIP import, create/edit poses with the Three.js PoseEditor, and send to Gacha ControlNet.
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
 
   import {
     controlImageUrl,
@@ -14,8 +14,10 @@
     type Final,
     type Pose,
   } from "./api";
+  import ConfirmModal from "./ConfirmModal.svelte";
   import { form } from "./draft.svelte";
   import { feed } from "./feed.svelte";
+  import Icon from "./Icon.svelte";
   import { models } from "./models.svelte";
   import { poseExtract } from "./poseExtract.svelte";
   import PoseEditor from "./PoseEditor.svelte";
@@ -23,6 +25,7 @@
   import { toolUnavailableReason } from "./tools";
   import TurnaroundPanel from "./TurnaroundPanel.svelte";
 
+  let title = $state<HTMLElement | undefined>();
   let poses = $state<Pose[]>([]);
   let query = $state("");
   let loading = $state(true);
@@ -34,6 +37,7 @@
     | { mode: "edit"; pose: Pose }
     | null
   >(null);
+  let deleting = $state<Pose | null>(null);
   let pickingExtract = $state(false);
   let shelfFinals = $state<Final[]>([]);
   let shelfLoading = $state(false);
@@ -92,6 +96,10 @@
     }
   }
 
+  $effect(() => {
+    title?.focus({ preventScroll: true });
+  });
+
   onMount(() => {
     void load();
     const detach = poseExtract.attach();
@@ -133,7 +141,10 @@
     go("gacha");
   }
 
-  async function removePose(pose: Pose) {
+  async function confirmRemovePose() {
+    if (deleting === null) return;
+    const pose = deleting;
+    deleting = null;
     error = null;
     try {
       await deletePose(pose.id);
@@ -141,6 +152,8 @@
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     }
+    await tick();
+    title?.focus({ preventScroll: true });
   }
 
   async function handleImport(files: FileList | File[] | null | undefined) {
@@ -180,9 +193,9 @@
   }
 </script>
 
-<div class="poses-screen">
-  <header class="head-bar">
-    <h1>ポーズ</h1>
+<div class="screen poses-screen" data-screen="poses">
+  <div class="screen-bar">
+    <h1 tabindex="-1" bind:this={title}>ポーズ</h1>
     {#if editing === null}
       <input
         type="search"
@@ -192,25 +205,27 @@
         bind:value={query}
         oninput={() => void load()}
       />
-      <button
-        type="button"
-        class="btn"
-        data-extract-from-picture
-        disabled={sam3dUnavailable !== null || extracting}
-        title={sam3dUnavailable ?? undefined}
-        onclick={() => void openExtractPicker()}
-      >
-        画像から 3D ポーズを抽出
-      </button>
-      <button
-        type="button"
-        class="btn primary"
-        onclick={() => (editing = { mode: "new" })}
-      >
-        新しく 3D ポーズを作る
-      </button>
+      <div class="end">
+        <button
+          type="button"
+          class="btn compact"
+          data-extract-from-picture
+          disabled={sam3dUnavailable !== null || extracting}
+          title={sam3dUnavailable ?? undefined}
+          onclick={() => void openExtractPicker()}
+        >
+          画像から 3D ポーズを抽出
+        </button>
+        <button
+          type="button"
+          class="btn primary compact"
+          onclick={() => (editing = { mode: "new" })}
+        >
+          新しく 3D ポーズを作る
+        </button>
+      </div>
     {/if}
-  </header>
+  </div>
 
   {#if editing === null && sam3dUnavailable !== null}
     <p class="hint">SAM 3D Body: {sam3dUnavailable}</p>
@@ -224,11 +239,12 @@
       <span>{poseExtract.notice.text}</span>
       <button
         type="button"
-        class="btn small"
+        class="icon-btn"
         aria-label="通知を閉じる"
+        title="通知を閉じる"
         onclick={() => poseExtract.dismiss()}
       >
-        ×
+        <Icon name="x" />
       </button>
     </div>
   {/if}
@@ -239,7 +255,7 @@
         <h2>3D ポーズを抽出する棚画像を選択</h2>
         <button
           type="button"
-          class="btn small"
+          class="btn compact"
           onclick={() => (pickingExtract = false)}
         >
           閉じる
@@ -295,7 +311,7 @@
         をドロップして取り込めます（OpenPose / Depth / Normal
         をファイル名から自動分類）。
       </p>
-      <label class="btn small file-btn">
+      <label class="btn compact file-btn">
         {importing ? "取り込み中…" : "PNG / ZIP を選択"}
         <input
           type="file"
@@ -352,22 +368,23 @@
             <div class="pose-actions">
               <button
                 type="button"
-                class="btn small"
+                class="btn compact"
                 onclick={() => (editing = { mode: "edit", pose })}
               >
                 編集
               </button>
               <button
                 type="button"
-                class="btn small accent-outline"
+                class="btn compact accent"
                 onclick={() => sendToGacha(pose)}
               >
                 ガチャへ送る
               </button>
               <button
                 type="button"
-                class="btn small danger"
-                onclick={() => void removePose(pose)}
+                class="btn compact danger"
+                data-delete-pose
+                onclick={() => (deleting = pose)}
               >
                 削除
               </button>
@@ -381,26 +398,35 @@
   {/if}
 </div>
 
+{#if deleting !== null}
+  {@const target = deleting}
+  <ConfirmModal
+    title="ポーズを削除"
+    message="「{target.name}」を削除します。"
+    action="削除する"
+    onconfirm={() => void confirmRemovePose()}
+    onclose={() => {
+      const id = target.id;
+      deleting = null;
+      void tick().then(() =>
+        document
+          .querySelector<HTMLElement>(
+            `[data-pose-id="${id}"] [data-delete-pose]`,
+          )
+          ?.focus(),
+      );
+    }}
+  />
+{/if}
+
 <style lang="sass">
-  .poses-screen
-    display: flex
-    flex-direction: column
-    gap: var(--sp-4)
-    width: 100%
-
-  .head-bar
-    display: flex
+  .screen-bar > .end
     flex-wrap: wrap
-    align-items: center
-    gap: var(--sp-3)
-
-    h1
-      margin: 0
-      font-size: var(--fs-lg)
 
   .search
     flex: 1 1 200px
-    min-height: 40px
+    min-width: 0
+    min-height: 36px
     padding: var(--sp-1) var(--sp-3)
     border: 1px solid var(--c-border-strong)
     border-radius: var(--radius-sm)
@@ -505,10 +531,6 @@
     display: flex
     flex-wrap: wrap
     gap: var(--sp-2)
-
-  .accent-outline
-    border-color: var(--c-accent)
-    color: var(--c-accent-text)
 
   .error
     margin: 0

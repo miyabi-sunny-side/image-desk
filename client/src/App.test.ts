@@ -797,15 +797,30 @@ describe("App", () => {
     await waitFor(() => expect(document.activeElement).toBe(before));
   });
 
-  it("opens the list of the keys from the settings, and goes back to its button there", async () => {
+  it("opens the list of the keys from the settings with all major groups, and goes back to its button there", async () => {
     const desk = new FakeDesk();
     await opened(desk);
     await toScreen("設定");
     const button = await screen.findByRole("button", { name: "キー操作" });
     button.focus();
     await fireEvent.click(button);
-    expect(screen.getByRole("dialog").getAttribute("aria-label")).toBe(
-      "キー操作",
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.getAttribute("aria-label")).toBe("キー操作");
+    const headings = [...dialog.querySelectorAll("h3")].map(
+      (h) => h.textContent,
+    );
+    expect(headings).toEqual(
+      expect.arrayContaining([
+        "一覧",
+        "拡大中",
+        "入力",
+        "補完の候補",
+        "描き直し",
+        "アルバム",
+        "履歴",
+        "語を探す",
+        "全般",
+      ]),
     );
     await key("Escape");
     await waitFor(() => expect(document.activeElement).toBe(button));
@@ -1015,5 +1030,93 @@ describe("App", () => {
         },
       },
     ]);
+  });
+
+  it("handles Esc from form and cell entry across recent shelf, edit, /shelf, /album, and blocks 'a' on unfinished pictures", async () => {
+    const desk = new FakeDesk();
+    const donePic = desk.shelved("gacha");
+    const waitingPic = desk.shelved("edit", { state: "waiting" });
+    desk.album.push({ id: donePic.id, added: 1, labels: [] });
+    await opened(desk);
+
+    // Recent shelf tab on gacha desk: Esc from prompt focuses a final cell, and 'a' ignores waiting cell
+    await showTab("最近の棚");
+    await waitFor(() => expect(finalCells()).toHaveLength(2));
+    const prompt = screen.getByLabelText("プロンプト");
+    prompt.focus();
+    await key("Escape");
+    await waitFor(() =>
+      expect(
+        (document.activeElement as HTMLElement)?.closest(
+          "[data-region=finals]",
+        ),
+      ).not.toBeNull(),
+    );
+
+    const waitingCell = document.querySelector<HTMLElement>(
+      `[data-region="finals"] [data-cell][data-id="${waitingPic.id}"]`,
+    )!;
+    waitingCell.focus();
+    await fireEvent.keyDown(waitingCell, { key: "a" });
+    expect(screen.getByRole("main").dataset.screen).toBe("gacha");
+
+    // Edit screen: Esc from instruction focuses a final cell
+    await toScreen("加工");
+    const instruction = await screen.findByLabelText("指示");
+    instruction.focus();
+    await key("Escape");
+    await waitFor(() =>
+      expect(
+        (document.activeElement as HTMLElement)?.closest(
+          "[data-region=finals]",
+        ),
+      ).not.toBeNull(),
+    );
+
+    // /shelf: arrow key from heading enters the shelf grid
+    await toScreen("棚");
+    const shelfHeading = await screen.findByRole("heading", { name: "棚" });
+    shelfHeading.focus();
+    await key("j");
+    await waitFor(() =>
+      expect(
+        (document.activeElement as HTMLElement)?.closest(
+          "[data-region=finals]",
+        ),
+      ).not.toBeNull(),
+    );
+
+    // /album: arrow key from heading enters the album grid
+    await toScreen("アルバム");
+    const albumHeading = await screen.findByRole("heading", {
+      name: "アルバム",
+    });
+    albumHeading.focus();
+    await key("j");
+    await waitFor(() =>
+      expect(
+        (document.activeElement as HTMLElement)?.closest("[data-region=album]"),
+      ).not.toBeNull(),
+    );
+  });
+
+  it("disables inpaint in FinalViewer use menu when ComfyUI lacks inpaint nodes", async () => {
+    const desk = new FakeDesk();
+    desk.inpaint = false;
+    const pic = desk.shelved("gacha");
+    await opened(desk);
+    await showTab("最近の棚");
+    await waitFor(() => expect(finalCells()).toHaveLength(1));
+    await fireEvent.click(finalCells()[0]);
+    const dialog = await screen.findByRole("dialog", { name: /^本番/ });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "使う" }));
+    const inpaintBtn = await within(dialog).findByRole("button", {
+      name: /一部を描き直す/,
+    });
+    expect(inpaintBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(inpaintBtn.textContent).toContain(
+      "ComfyUIに描き直しのノードがありません",
+    );
+    void pic;
   });
 });

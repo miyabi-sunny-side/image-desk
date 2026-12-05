@@ -100,6 +100,7 @@
             {
               label: "削除",
               mark: "data-delete",
+              danger: true,
               run: () => ondelete(gacha),
             },
           ]}

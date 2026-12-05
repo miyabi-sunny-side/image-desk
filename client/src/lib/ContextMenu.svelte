@@ -4,7 +4,7 @@
   // and what stands on it. The keys begin on the first choice that can be done and go through
   // them by ↑ ↓ (j k) and Home End. It closes once a choice is done, by Esc, by a press outside
   // it, and when the page scrolls or the window changes its size.
-  import { stepped, type Choice } from "./actionMenu";
+  import { menuKeyAction, type Choice } from "./actionMenu";
   import ChoiceItems from "./ChoiceItems.svelte";
   import { placeMenu, type Point } from "./contextMenu";
   import { portal } from "./portal";
@@ -58,11 +58,31 @@
     );
   }
 
+  /** Whether `target` is (or sits inside) another focusable control so clicking it should
+   * let focus move there rather than snapping focus back to the cell that opened the menu. */
+  function focusableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof Element)) {
+      return false;
+    }
+    if (
+      target.closest(
+        'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"]), [contenteditable="true"], [contenteditable=""]',
+      ) !== null
+    ) {
+      return true;
+    }
+    const label = target.closest("label");
+    const control = label?.control as HTMLInputElement | null | undefined;
+    return control != null && !control.disabled;
+  }
+
   $effect(() => {
     const away = (event: Event) => {
       // what scrolls within the menu, and a press on it, are its own
       if (!within(event)) {
-        onclose(true);
+        const back =
+          event.type === "pointerdown" ? !focusableTarget(event.target) : true;
+        onclose(back);
       }
     };
     document.addEventListener("pointerdown", away, true);
@@ -92,22 +112,28 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
+    if (event.keyCode === 229) {
+      return;
+    }
     const all = items();
-    const to = stepped(
-      event.key,
+    const act = menuKeyAction(
+      event,
       all.indexOf(document.activeElement as HTMLElement),
       all.length,
     );
-    if (to !== null) {
+    if (act === null) {
+      return;
+    }
+    if (act.kind === "move") {
       event.preventDefault();
-      all[to]?.focus();
-    } else if (event.key === "Escape") {
+      all[act.to]?.focus();
+    } else if (act.kind === "close") {
       event.preventDefault();
       onclose(true);
-    } else if (event.key === "Tab") {
+    } else if (act.kind === "tab") {
       // the keys go on from the picture
       onclose(true);
-    } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    } else if (act.kind === "block") {
       // what is around stays where it is while choosing
       event.preventDefault();
     }

@@ -348,6 +348,23 @@ export interface Shortcut {
     | "全般";
 }
 
+/** All major shortcut groups in display order, shown when opened from Settings. */
+export const ALL_GROUPS: readonly Shortcut["group"][] = [
+  "一覧",
+  "拡大中",
+  "入力",
+  "補完の候補",
+  "重み",
+  "語を選ぶ",
+  "描き直し",
+  "選ぶ",
+  "アルバム",
+  "並べ替え",
+  "語を探す",
+  "履歴",
+  "全般",
+];
+
 /** The groups of the keys each screen has, in the order the help lists them. */
 export const GROUPS: Record<Screen, Shortcut["group"][]> = {
   gacha: [
@@ -376,7 +393,7 @@ export const GROUPS: Record<Screen, Shortcut["group"][]> = {
     "全般",
   ],
   shelf: ["一覧", "選ぶ", "アルバム", "拡大中", "描き直し", "履歴", "全般"],
-  album: ["選ぶ", "アルバム", "拡大中", "履歴", "全般"],
+  album: ["一覧", "選ぶ", "アルバム", "拡大中", "履歴", "全般"],
   inbox: ["履歴", "全般"],
   characters: ["並べ替え", "補完の候補", "重み", "履歴", "全般"],
   templates: ["並べ替え", "補完の候補", "重み", "履歴", "全般"],
@@ -384,7 +401,7 @@ export const GROUPS: Record<Screen, Shortcut["group"][]> = {
   sets: ["履歴", "全般"],
   loras: ["履歴", "全般"],
   poses: ["補完の候補", "重み", "履歴", "全般"],
-  models3d: ["全般"],
+  models3d: ["履歴", "全般"],
 };
 
 /** The lines of the help, with the keys of macOS when `mac`, for the desk `desk` (the edits

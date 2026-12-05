@@ -76,6 +76,7 @@
   import { labeling } from "./lib/labeling.svelte";
   import { poseExtract } from "./lib/poseExtract.svelte";
   import ConfirmModal from "./lib/ConfirmModal.svelte";
+  import Icon from "./lib/Icon.svelte";
   import Modal from "./lib/Modal.svelte";
 
   type Region = "candidates" | "finals" | "album" | "runs";
@@ -88,6 +89,8 @@
     from?: Region;
   } | null>(null);
   let keysOpen = $state(false);
+  /** Whether the key list shows all major shortcut groups (opened from Settings). */
+  let keysAll = $state(false);
   let now = $state(Date.now());
   /** The cell the keys go back to once the viewer closes. */
   let back: { region: Region; id: number } | null = null;
@@ -181,10 +184,22 @@
     }
   }
 
+  /** The active picture grid region and focused cell ID for the current screen and tab. */
+  function activeGrid(): { region: Region; id: number | null } {
+    if (router.screen === "album") {
+      return { region: "album", id: null };
+    }
+    if (router.screen === "shelf" || view === "shelf") {
+      return { region: "finals", id: feed.currentFinal };
+    }
+    return { region: "candidates", id: feed.current };
+  }
+
   /** Back to the gachas: the keys go on from the cell they act on there. */
   function home() {
     go("gacha");
-    void focusCell("candidates", feed.current);
+    const target = activeGrid();
+    void focusCell(target.region, target.id);
   }
 
   /** Goes to the desk `to`; the keys go on from its prompt, else from the cell they act on. */
@@ -198,7 +213,8 @@
       // the keys stay where they were, beside the form
       return;
     }
-    void focusCell("candidates", feed.current);
+    const target = activeGrid();
+    void focusCell(target.region, target.id);
   }
 
   // the times of the gachas are told against a clock that moves
@@ -910,7 +926,10 @@
     ) {
       return;
     }
-    if (action(event, editable(target) ? "field" : "list") === "tags") {
+    if (
+      onDesk(router.screen) &&
+      action(event, editable(target) ? "field" : "list") === "tags"
+    ) {
       event.preventDefault();
       toggleTags(event.key === "t", target);
       return;
@@ -930,7 +949,8 @@
       } else if (act === "leave") {
         event.preventDefault();
         (target as HTMLElement).blur();
-        void focusCell("candidates", feed.current);
+        const grid = activeGrid();
+        void focusCell(grid.region, grid.id);
       }
       return;
     }
@@ -959,7 +979,8 @@
       case "down":
         event.preventDefault();
         if (cell === null) {
-          void focusCell("candidates", feed.current);
+          const grid = activeGrid();
+          void focusCell(grid.region, grid.id);
         } else {
           move(cell, act);
         }
@@ -976,14 +997,16 @@
         }
         return;
       case "prompt":
-        // the prompt of the desk shown: the gachas' or the instruction of the edits
-        event.preventDefault();
-        void toPrompt();
+        if (onDesk(router.screen)) {
+          // the prompt of the desk shown: the gachas' or the instruction of the edits
+          event.preventDefault();
+          void toPrompt();
+        }
         return;
       case "relay":
-        if (cell !== null && region !== "candidates") {
+        if (picture !== null) {
           event.preventDefault();
-          relay(Number(cell.dataset.id), false);
+          relay(picture, false);
         }
         return;
       // the pictures of the shelf are chosen, a drawn one at a time, to do one thing with
@@ -1048,17 +1071,12 @@
   /** What held the keys before the history opened. */
   let beforeHistory: HTMLElement | null = null;
 
-  /** Opens the history over the gachas, or puts the keys in it when it is open. */
+  /** Opens the history over the current screen without navigating away until an entry is restored. */
   function openHistory() {
     if (panels.history) {
       document.getElementById("history-search")?.focus();
       return;
     }
-    if (!onDesk(router.screen)) {
-      go("gacha");
-    }
-    // what is brought back is written into the form
-    panels.showSide(true);
     beforeHistory =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
@@ -1070,7 +1088,15 @@
     panels.history = false;
     const to = beforeHistory;
     beforeHistory = null;
-    void tick().then(() => (to?.isConnected ? to : form.prompt)?.focus());
+    void tick().then(() => {
+      if (to?.isConnected) {
+        to.focus();
+      } else if (form.prompt?.isConnected) {
+        form.prompt.focus();
+      } else {
+        placeKeys();
+      }
+    });
   }
 
   async function recall(entry: HistoryEntry, whole: boolean) {
@@ -1130,6 +1156,7 @@
     if (router.screen !== to) {
       go(to);
     }
+    panels.showSide(true);
     await tick();
     if (to === "edit") {
       await edit.recall(entry);
@@ -1162,17 +1189,19 @@
 
   /** Opens the list of the keys; once it closes, the keys go back to `back`, else to what
    * held them. */
-  function openKeys(back?: HTMLElement) {
+  function openKeys(all = false, back?: HTMLElement) {
     beforeKeys =
       back ??
       (document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null);
+    keysAll = all;
     keysOpen = true;
   }
 
   function closeKeys() {
     keysOpen = false;
+    keysAll = false;
     const to = beforeKeys;
     beforeKeys = null;
     void tick().then(() => to?.focus());
@@ -1233,7 +1262,7 @@
         </button>
       </div>
     {:else if router.screen === "settings"}
-      <Settings onhistory={openHistory} onkeys={() => openKeys()} />
+      <Settings onhistory={openHistory} onkeys={() => openKeys(true)} />
     {:else if router.screen === "sets"}
       <SetsScreen />
     {:else if router.screen === "loras"}
@@ -1415,7 +1444,7 @@
     {#if activeToast.linkToPoses}
       <button
         type="button"
-        class="btn small"
+        class="btn compact"
         onclick={() => {
           dismissToast();
           closeViewer();
@@ -1427,11 +1456,12 @@
     {/if}
     <button
       type="button"
-      class="btn small"
+      class="icon-btn"
       aria-label="通知を閉じる"
+      title="通知を閉じる"
       onclick={dismissToast}
     >
-      ×
+      <Icon name="x" />
     </button>
   </div>
 {/if}
@@ -1536,7 +1566,7 @@
 {/if}
 
 {#if keysOpen}
-  <KeysModal screen={router.screen} onclose={closeKeys} />
+  <KeysModal screen={router.screen} all={keysAll} onclose={closeKeys} />
 {/if}
 
 <style lang="sass">
@@ -1612,15 +1642,17 @@
     right: var(--sp-4)
     z-index: 40
     display: flex
+    flex-wrap: wrap
     align-items: center
     gap: var(--sp-2)
+    max-width: calc(100vw - 2 * var(--sp-4))
     padding: var(--sp-2) var(--sp-3)
     border: 1px solid var(--c-accent)
     border-radius: var(--radius-md)
     background: var(--c-surface-raised)
     color: var(--c-on-surface)
     font-size: var(--fs-sm)
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25)
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25)
 
     &.failed
       border-color: var(--c-danger)

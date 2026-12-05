@@ -374,13 +374,17 @@
     display: flex
     flex-direction: column
     gap: var(--sp-1)
+    min-width: 0
 
-  // a button beside the label does not make the row taller
+  // wrap tools cleanly onto a second row when the panel or viewport is narrow
   .label-row
     display: flex
+    flex-wrap: wrap
     align-items: center
     justify-content: space-between
-    height: 18px
+    gap: var(--sp-1) var(--sp-2)
+    min-height: 26px
+    min-width: 0
 
   .label
     font-size: var(--fs-md)

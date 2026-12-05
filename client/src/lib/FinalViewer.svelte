@@ -7,6 +7,7 @@
   import ActionMenu from "./ActionMenu.svelte";
   import type { Choice } from "./actionMenu";
   import {
+    INPAINT_UNAVAILABLE,
     applyChoice,
     bundleChoice,
     extractPoseChoice,
@@ -192,7 +193,12 @@
         : [relayChoice(() => onrelay?.(shown.id))]),
       ...(oninpaint === undefined
         ? []
-        : [inpaintChoice(() => oninpaint?.(shown))]),
+        : [
+            inpaintChoice(
+              () => oninpaint?.(shown),
+              models.inpaint ? null : INPAINT_UNAVAILABLE,
+            ),
+          ]),
       ...(onimg2img === undefined
         ? []
         : [

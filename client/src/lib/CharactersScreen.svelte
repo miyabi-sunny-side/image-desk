@@ -17,6 +17,7 @@
   import { openModels3dForCharacter } from "./router.svelte";
   import { onDate } from "./words";
 
+  let title = $state<HTMLElement | undefined>();
   let characters = $state<Character[]>([]);
   let linkedModels = $state<Model3d[]>([]);
   let reading = $state<"loading" | "ready" | "error">("loading");
@@ -40,6 +41,7 @@
   }
 
   $effect(() => {
+    title?.focus({ preventScroll: true });
     void load();
   });
 
@@ -83,7 +85,7 @@
 
 <section class="screen characters" aria-labelledby="characters-title">
   <div class="screen-bar">
-    <h1 id="characters-title">キャラクター</h1>
+    <h1 id="characters-title" tabindex="-1" bind:this={title}>キャラクター</h1>
     <div class="end">
       <button
         class="btn primary compact"
@@ -103,7 +105,7 @@
       <span class="spinner" aria-hidden="true"></span>読み込み中…
     </p>
   {:else if reading === "error"}
-    <p class="msg">
+    <p class="msg error" role="alert">
       読み込めませんでした
       <button class="btn compact" type="button" onclick={() => void load()}
         >再試行</button
@@ -137,16 +139,27 @@
             <p class="meta">
               <span>{character.pictures.length}枚</span>
               {#if linkedModels.some((m) => m.character_id === character.id)}
-                <button
-                  type="button"
-                  class="link-3d"
+                <a
+                  href="/models-3d?character_id={character.id}"
                   data-character-models3d
-                  onclick={() => openModels3dForCharacter(character.id)}
+                  onclick={(event) => {
+                    if (
+                      event.button !== 0 ||
+                      event.ctrlKey ||
+                      event.metaKey ||
+                      event.shiftKey ||
+                      event.altKey
+                    ) {
+                      return;
+                    }
+                    event.preventDefault();
+                    openModels3dForCharacter(character.id);
+                  }}
                 >
                   3Dモデル {linkedModels.filter(
                     (m) => m.character_id === character.id,
                   ).length}件
-                </button>
+                </a>
               {/if}
               <span>{onDate(character.updated)}</span>
             </p>
@@ -232,15 +245,4 @@
     line-clamp: 1
     color: var(--c-muted)
     font-size: var(--fs-sm)
-
-  .link-3d
-    padding: 0
-    border: none
-    background: transparent
-    color: var(--c-link)
-    font: inherit
-    cursor: pointer
-
-    &:hover
-      text-decoration: underline
 </style>

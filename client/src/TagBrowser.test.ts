@@ -204,7 +204,7 @@ describe("the words by their categories", () => {
     await waitFor(() => expect(words()).toEqual([]));
     expect(browser().textContent).toContain("当たる語がありません");
     await fireEvent.click(
-      within(browser()).getByRole("button", { name: "辞典全体" }),
+      within(browser()).getByRole("radio", { name: "辞典全体" }),
     );
     await waitFor(() => expect(words()).toEqual([["sunset", false]]));
     expect(word("sunset").textContent, "with its slot").toContain("場所");
@@ -308,8 +308,8 @@ describe("the words by their categories", () => {
     ).toBe(false);
     expect(
       within(browser())
-        .getByRole("button", { name: "辞典全体" })
-        .getAttribute("aria-pressed"),
+        .getByRole("radio", { name: "辞典全体" })
+        .getAttribute("aria-checked"),
     ).toBe("true");
     await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -328,8 +328,8 @@ describe("the words by their categories", () => {
     await waitFor(() => expect(current()).toBe("表情"));
     expect(
       within(browser())
-        .getByRole("button", { name: "辞典全体" })
-        .getAttribute("aria-pressed"),
+        .getByRole("radio", { name: "辞典全体" })
+        .getAttribute("aria-checked"),
     ).toBe("true");
   });
 

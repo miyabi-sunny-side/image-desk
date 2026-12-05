@@ -16,6 +16,7 @@
   import { go } from "./router.svelte";
   import { onDate } from "./words";
 
+  let title = $state<HTMLElement | undefined>();
   let items = $state<InboxItem[]>([]);
   let reading = $state<"loading" | "ready" | "error">("loading");
   let failed = $state<string | null>(null);
@@ -39,6 +40,7 @@
   }
 
   $effect(() => {
+    title?.focus({ preventScroll: true });
     void loadModels();
   });
 
@@ -139,7 +141,7 @@
 
 <section class="screen inbox" aria-labelledby="inbox-title">
   <div class="screen-bar">
-    <h1 id="inbox-title" tabindex="-1">受信箱</h1>
+    <h1 id="inbox-title" tabindex="-1" bind:this={title}>受信箱</h1>
   </div>
   {#if told !== null}
     <p class="msg told" role="status">{told}</p>
@@ -152,7 +154,7 @@
       <span class="spinner" aria-hidden="true"></span>読み込み中…
     </p>
   {:else if reading === "error"}
-    <p class="msg">
+    <p class="msg error" role="alert">
       読み込めませんでした
       <button class="btn compact" type="button" onclick={() => void load()}
         >再試行</button

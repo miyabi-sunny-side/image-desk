@@ -4,7 +4,7 @@
   // the button. A choice that cannot be done stays in its place, with why.
   import { tick } from "svelte";
 
-  import { stepped, type Choice } from "./actionMenu";
+  import { menuKeyAction, type Choice } from "./actionMenu";
   import ChoiceItems from "./ChoiceItems.svelte";
   import Icon from "./Icon.svelte";
 
@@ -88,6 +88,16 @@
   }
 
   function onbuttonkey(event: KeyboardEvent) {
+    if (
+      event.isComposing ||
+      event.keyCode === 229 ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.shiftKey
+    ) {
+      return;
+    }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       void show(event.key === "ArrowDown" ? 0 : -1);
@@ -98,19 +108,25 @@
   }
 
   function onlistkey(event: KeyboardEvent) {
+    if (event.keyCode === 229) {
+      return;
+    }
     const all = items();
-    const to = stepped(
-      event.key,
+    const act = menuKeyAction(
+      event,
       all.indexOf(document.activeElement as HTMLElement),
       all.length,
     );
-    if (to !== null) {
+    if (act === null) {
+      return;
+    }
+    if (act.kind === "move") {
       event.preventDefault();
-      all[to]?.focus();
-    } else if (event.key === "Escape") {
+      all[act.to]?.focus();
+    } else if (act.kind === "close") {
       event.preventDefault();
       close();
-    } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    } else if (act.kind === "block") {
       // what is around stays where it is while choosing
       event.preventDefault();
     }

@@ -260,7 +260,7 @@ places of the user's system, unless the command line names others.
   | Setting | Default | Meaning |
   | --- | --- | --- |
   | `comfyui` | `http://127.0.0.1:8188` | The ComfyUI API the server draws with and asks for its model files. |
-  | `catalogs` | none | More model catalogs, offered after the built-in one: file paths (relative to the folder of the settings file) or `https://` addresses (`http://` only to this machine: `127.0.0.1`, `[::1]` or `localhost`). |
+  | `catalogs` | none | Model catalogs, offered in order: file paths (relative to the folder of the settings file) or `https://` addresses (`http://` only to this machine: `127.0.0.1`, `[::1]` or `localhost`). |
   | `manage_models` | `true` | Whether the server asks ComfyUI to unload its models (`POST /free`) before it draws with a model of another family. Set it to `false` when a proxy in front of ComfyUI unloads models itself. |
   | `comfyui_models` | none | The `models` folder of the ComfyUI the server draws with (a path relative to the folder of the settings file, or an absolute one), into whose `loras/image-desk/<desk>/` [LoRAs](#loras) are installed. Without it no LoRA is installed; everything else works. |
   | `llm` | none | An LLM of an API like OpenAI's that [converts prompts](#converting-prompts) when asked: `url` (the base of its API, which `/chat/completions` follows, such as `http://127.0.0.1:8000/v1`), and as needed `model`, `api_key` (sent as a bearer token, and told nowhere else) and `timeout` (seconds, 120 when not told). Without it, nothing is converted; everything else works. |
@@ -932,11 +932,12 @@ tag of the user's own (`type` is `custom`), which a search ranks as a well-used 
 
 ## Models
 
-The models the server offers come from catalogs. [`catalog.yaml`](catalog.yaml) is built into the
-executable, and the `catalogs` setting adds more of the same form, read once at start. The
-[launcher](https://github.com/miyabisun/image-desk-launcher) builds in the catalog of the version of
-[`image-desk-catalog`](crates/catalog) it takes, and fetches the files of its models. A catalog
-that cannot be read or is not valid stops the start with its file or address named.
+The models the server offers come from the YAML catalogs named in the `catalogs` setting, read
+once at start. No model catalog is built into the executable; when `catalogs` is empty, the server
+starts with no models until a catalog is configured (for example by the
+[launcher](https://github.com/miyabisun/image-desk-launcher), which fetches a catalog to a local
+file and writes its path into `catalogs`). A catalog that cannot be read or is not valid stops the
+start with its file or address named.
 
 A catalog lists the files the models need under `files:`, each by its path inside the `models/`
 folder of ComfyUI, with the address it is downloaded from (`https://`, or `http://` to this
@@ -951,8 +952,7 @@ or `ben3`) and the files it loads, every one of them: one model file, in the fol
 loads it from (`diffusion_models/`, or `ben3/`, a folder of the models of tools alone), and for
 `kandinsky-imagesr` a VAE. No model and no other tool has the id of a tool. A model that
 edits pictures has no `gacha`, and may write down the noise levels it is sampled along
-(`sigmas`, falling to 0) in place of the steps of its scheduler; one of `p-h3-image` must. The comments at the top of `catalog.yaml`
-describe the form in full. Two catalogs that list the same id of a model or a tool, or different
+(`sigmas`, falling to 0) in place of the steps of its scheduler; one of `p-h3-image` must. Two catalogs that list the same id of a model or a tool, or different
 files at the same path, stop the start.
 
 A quick draft and the finished picture of the same seed are one picture: the draft runs the
@@ -967,8 +967,7 @@ finished picture is kept as the PNG ComfyUI made, at full size.
 A model can be chosen when ComfyUI lists every file it cannot do without. The server asks the
 loader nodes of ComfyUI for the files of their folders (`GET /object_info/{node}`), so it
 compares the names of the files, not their contents. Models whose files are missing stay in the
-list but cannot be chosen, and the page lists the missing files. The built-in catalog carries no
-model that its distributor presents as adult or uncensored.
+list but cannot be chosen, and the page lists the missing files.
 
 The [`image-desk-catalog`](crates/catalog) crate reads and checks catalogs. It has no network or
 file access, so other programs can share it.
@@ -1038,7 +1037,7 @@ archives with their `.sha256` files on a GitHub Release.
 ├── .github/workflows/  # Release builds for Linux and Windows
 ├── bin/                # bin/verify, the page build and the test runner it uses, and the download of the browser for the page tests
 ├── client/             # The page: Svelte 5, Vite, jsdom tests and the npm lockfile
-├── crates/catalog/     # The model catalog: the built-in one, its types, reading and checking
+├── crates/catalog/     # The model catalog: its types, reading and checking
 ├── crates/config/      # The settings file of the server, read by it and written by the launcher
 ├── crates/nodes/       # The files of the ComfyUI node of the cutout, built in for an installer
 ├── crates/paths/       # Where the server and the launcher keep their files on each system
@@ -1047,7 +1046,6 @@ archives with their `.sha256` files on a GitHub Release.
 │                       #   the edits, the tag dictionary (src/tags/), the LoRAs (src/loras/)
 ├── tests/              # Integration tests against the real executable
 ├── Cargo.toml          # The server package and the Cargo workspace
-├── catalog.yaml        # The built-in model catalog
 ├── tags.yaml           # The pinned sources of the tag dictionary and its restricted groups
 └── DESIGN.md           # The design rules of the page
 ```

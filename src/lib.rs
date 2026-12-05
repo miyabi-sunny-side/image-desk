@@ -55,7 +55,7 @@ static UI: include_dir::Dir<'_> = include_dir::include_dir!("$CARGO_MANIFEST_DIR
 #[derive(Debug, Clone)]
 pub struct Desk {
     pub switches: Switches,
-    /// The models offered: the built-in catalog and those the settings add.
+    /// The models offered, read from the catalogs the settings name.
     pub catalog: Arc<Catalog>,
     /// The ComfyUI the models are drawn with.
     pub comfyui: ComfyUi,

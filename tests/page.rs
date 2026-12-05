@@ -2238,6 +2238,94 @@ fn said(panic: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_default()
 }
 
+/// The catalog the page tests run against: two Anima models, an SDXL model, and an edit model.
+fn page_catalog() -> String {
+    let sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    format!(
+        "\
+files:
+  diffusion_models/anima-turbo-v1.2.safetensors:
+    url: https://example.com/anima-turbo-v1.2.safetensors
+    sha256: {sum}
+    size: 100
+    role: model
+  diffusion_models/anima-aesthetic-v1.1.safetensors:
+    url: https://example.com/anima-aesthetic-v1.1.safetensors
+    sha256: {sum}
+    size: 100
+    role: model
+  text_encoders/qwen_3_06b_base.safetensors:
+    url: https://example.com/qwen_3_06b_base.safetensors
+    sha256: {sum}
+    size: 100
+    role: text_encoder
+  vae/qwen_image_vae.safetensors:
+    url: https://example.com/qwen_image_vae.safetensors
+    sha256: {sum}
+    size: 100
+    role: vae
+  checkpoints/sample-sdxl.safetensors:
+    url: https://example.com/sample-sdxl.safetensors
+    sha256: {sum}
+    size: 100
+    role: model
+  diffusion_models/p-image.safetensors:
+    url: https://example.com/p-image.safetensors
+    sha256: {sum}
+    size: 100
+    role: model
+  diffusion_models/qwen-edit.safetensors:
+    url: https://example.com/qwen-edit.safetensors
+    sha256: {sum}
+    size: 100
+    role: model
+models:
+  - id: anima-turbo-v1.2
+    family: anima
+    name: Anima Turbo
+    files:
+      - path: diffusion_models/anima-turbo-v1.2.safetensors
+      - path: text_encoders/qwen_3_06b_base.safetensors
+      - path: vae/qwen_image_vae.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 20, cfg: 4, sampler: er_sde, scheduler: simple}}
+    gacha: {{cut: 0.4}}
+  - id: anima-aesthetic-v1.1
+    family: anima
+    name: Anima Aesthetic
+    files:
+      - path: diffusion_models/anima-aesthetic-v1.1.safetensors
+      - path: text_encoders/qwen_3_06b_base.safetensors
+      - path: vae/qwen_image_vae.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 20, cfg: 4, sampler: er_sde, scheduler: simple}}
+    gacha: {{cut: 0.4}}
+  - id: sample-sdxl
+    family: sdxl
+    name: Sample SDXL
+    files:
+      - path: checkpoints/sample-sdxl.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 20, cfg: 5, sampler: euler, scheduler: normal}}
+    gacha: {{cut: 0.3}}
+  - id: p-image-oss
+    family: p-h3-image
+    name: P-Image-OSS
+    files:
+      - path: diffusion_models/p-image.safetensors
+      - path: text_encoders/qwen_3_06b_base.safetensors
+      - path: vae/qwen_image_vae.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 10, cfg: 1, sampler: euler, scheduler: simple}}
+    sigmas: [1.0, 0.5, 0.0]
+  - id: qwen-image-2.1
+    family: qwen-image-2.1
+    name: Qwen-Image 2.1
+    files:
+      - path: diffusion_models/qwen-edit.safetensors
+      - path: text_encoders/qwen_3_06b_base.safetensors
+      - path: vae/qwen_image_vae.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 20, cfg: 4, sampler: euler, scheduler: simple}}
+"
+    )
+}
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -2276,8 +2364,17 @@ async fn main() -> std::process::ExitCode {
         true,
     )
     .await;
+    let catalog = home.path().join("catalog.yaml");
+    std::fs::write(&catalog, page_catalog()).unwrap();
     let settings = home.path().join("settings.yaml");
-    std::fs::write(&settings, format!("comfyui: {}\n", painter.address)).unwrap();
+    std::fs::write(
+        &settings,
+        format!(
+            "comfyui: {}\ncatalogs:\n  - catalog.yaml\n",
+            painter.address
+        ),
+    )
+    .unwrap();
     let server = Arc::new(Server::start(home.path(), |command| {
         command.arg("--config").arg(&settings);
     }));

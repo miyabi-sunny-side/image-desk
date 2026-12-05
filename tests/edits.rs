@@ -834,7 +834,7 @@ fn webp_alpha(webp: &[u8]) -> bool {
 async fn a_picture_is_cut_out_and_made_twice_as_large_keeping_what_is_transparent() {
     let rig = Rig::start().await;
     let (_, models) = rig.get("/api/models").await;
-    // the built-in tools, whose files the stand-in has not, and those of the test
+    // the tools of the test catalog, whose files the stand-in has
     let tools: Vec<(&Value, &Value, &Value)> = models["tools"]
         .as_array()
         .unwrap()
@@ -842,13 +842,12 @@ async fn a_picture_is_cut_out_and_made_twice_as_large_keeping_what_is_transparen
         .map(|tool| (&tool["id"], &tool["does"], &tool["available"]))
         .collect();
     assert_eq!(
-        tools[2..],
+        tools,
         [
             (&json!("test-sr"), &json!("upscale"), &json!(true)),
             (&json!("test-ben3"), &json!("cutout"), &json!(true))
         ]
     );
-    assert_eq!(tools[0].2, &json!(false));
     let (_, brought) = rig.import("sea.png", patterned(64, 48)).await;
     let (status, cut) = rig
         .post("/api/cutouts", &json!({"picture": brought["id"]}))
@@ -955,13 +954,13 @@ async fn a_tool_is_refused_without_its_nodes_or_files_or_for_a_picture_too_large
     let (_, models) = rig.get("/api/models").await;
     assert_eq!(
         (
-            &models["tools"][2]["nodes"],
-            &models["tools"][2]["available"]
+            &models["tools"][0]["nodes"],
+            &models["tools"][0]["available"]
         ),
         (&json!(false), &json!(false))
     );
     assert_eq!(
-        models["tools"][3]["missing"],
+        models["tools"][1]["missing"],
         json!(["ben3/sample-ben3.pth"])
     );
     let (_, brought) = rig.import("sea.png", patterned(64, 48)).await;

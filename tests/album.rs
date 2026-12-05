@@ -32,8 +32,47 @@ struct Rig {
 impl Rig {
     fn start() -> Self {
         let home = tempfile::tempdir().expect("a home for the binary");
+        let sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        std::fs::write(
+            home.path().join("catalog.yaml"),
+            format!(
+                "\
+files:
+  diffusion_models/p-image.safetensors:
+    url: https://example.com/p-image.safetensors
+    sha256: {sum}
+    size: 100
+    role: model
+  text_encoders/p-te.safetensors:
+    url: https://example.com/p-te.safetensors
+    sha256: {sum}
+    size: 100
+    role: text_encoder
+  vae/p-vae.safetensors:
+    url: https://example.com/p-vae.safetensors
+    sha256: {sum}
+    size: 100
+    role: vae
+models:
+  - id: p-image-oss
+    family: p-h3-image
+    name: P-Image-OSS
+    files:
+      - path: diffusion_models/p-image.safetensors
+      - path: text_encoders/p-te.safetensors
+      - path: vae/p-vae.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 10, cfg: 1, sampler: euler, scheduler: simple}}
+    sigmas: [1.0, 0.5, 0.0]
+"
+            ),
+        )
+        .expect("the catalog");
         let settings = home.path().join("config.yaml");
-        std::fs::write(&settings, "comfyui: http://127.0.0.1:9\n").expect("the settings");
+        std::fs::write(
+            &settings,
+            "comfyui: http://127.0.0.1:9\ncatalogs:\n  - catalog.yaml\n",
+        )
+        .expect("the settings");
         let server = Server::start(home.path(), |command| {
             command.arg("--config").arg(&settings);
         });

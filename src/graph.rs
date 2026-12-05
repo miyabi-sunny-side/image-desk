@@ -2154,8 +2154,8 @@ tools:
     }
 
     #[test]
-    fn every_model_of_the_built_in_catalog_can_be_drawn_each_way_of_its_family() {
-        let catalog = image_desk_catalog::parse(crate::catalog::BUILT_IN).unwrap();
+    fn every_model_of_the_sample_catalog_can_be_drawn_each_way_of_its_family() {
+        let catalog = catalog();
         for model in &catalog.models {
             let (settings, gacha) = order(model);
             let order = Order {

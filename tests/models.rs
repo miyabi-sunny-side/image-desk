@@ -1,7 +1,5 @@
-//! The models the binary offers (`GET /api/models`): those of the built-in catalog and of the
-//! catalogs its settings add, each told whether the ComfyUI it is set to has the files it
-//! cannot be drawn without.
-use image_desk::catalog::BUILT_IN;
+//! The models the binary offers (`GET /api/models`): those of the catalogs its settings name,
+//! each told whether the ComfyUI it is set to has the files it cannot be drawn without.
 use serde_json::Value;
 use std::path::Path;
 
@@ -38,14 +36,52 @@ models:
     )
 }
 
-/// The ids of the models of the built-in catalog, in their order.
-fn built_in() -> Vec<String> {
-    image_desk_catalog::parse(BUILT_IN)
-        .expect("the built-in catalog is whole")
-        .models
-        .into_iter()
-        .map(|model| model.id)
-        .collect()
+/// A catalog of two Anima models sharing a text encoder and a VAE.
+fn base_catalog() -> String {
+    format!(
+        "\
+files:
+  diffusion_models/anima-turbo-v1.2.safetensors:
+    url: https://example.com/anima-turbo-v1.2.safetensors
+    sha256: {SUM}
+    size: 100
+    role: model
+  diffusion_models/anima-aesthetic-v1.1.safetensors:
+    url: https://example.com/anima-aesthetic-v1.1.safetensors
+    sha256: {SUM}
+    size: 100
+    role: model
+  text_encoders/qwen_3_06b_base.safetensors:
+    url: https://example.com/qwen_3_06b_base.safetensors
+    sha256: {SUM}
+    size: 100
+    role: text_encoder
+  vae/qwen_image_vae.safetensors:
+    url: https://example.com/qwen_image_vae.safetensors
+    sha256: {SUM}
+    size: 100
+    role: vae
+models:
+  - id: anima-turbo-v1.2
+    family: anima
+    name: Anima Turbo
+    files:
+      - path: diffusion_models/anima-turbo-v1.2.safetensors
+      - path: text_encoders/qwen_3_06b_base.safetensors
+      - path: vae/qwen_image_vae.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 20, cfg: 4, sampler: er_sde, scheduler: simple}}
+    gacha: {{cut: 0.4}}
+  - id: anima-aesthetic-v1.1
+    family: anima
+    name: Anima Aesthetic
+    files:
+      - path: diffusion_models/anima-aesthetic-v1.1.safetensors
+      - path: text_encoders/qwen_3_06b_base.safetensors
+      - path: vae/qwen_image_vae.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 20, cfg: 4, sampler: er_sde, scheduler: simple}}
+    gacha: {{cut: 0.4}}
+"
+    )
 }
 
 /// The binary at home in `home`, with `settings` in its settings file.
@@ -82,6 +118,7 @@ fn model<'a>(answer: &'a Value, id: &str) -> &'a Value {
 async fn the_catalogs_of_the_settings_are_offered_and_only_what_comfyui_has_can_be_drawn_with() {
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("settings")).unwrap();
+    std::fs::write(home.path().join("settings/base.yaml"), base_catalog()).unwrap();
     std::fs::write(
         home.path().join("settings/extra.yaml"),
         catalog("extra-file"),
@@ -112,7 +149,7 @@ async fn the_catalogs_of_the_settings_are_offered_and_only_what_comfyui_has_can_
     let server = start(
         home.path(),
         &format!(
-            "comfyui: {comfyui}/\ncatalogs:\n  - extra.yaml\n  - {comfyui}/catalogs/extra.yaml\n"
+            "comfyui: {comfyui}/\ncatalogs:\n  - base.yaml\n  - extra.yaml\n  - {comfyui}/catalogs/extra.yaml\n"
         ),
     );
 
@@ -124,9 +161,15 @@ async fn the_catalogs_of_the_settings_are_offered_and_only_what_comfyui_has_can_
         .iter()
         .map(|model| model["id"].as_str().unwrap().to_owned())
         .collect();
-    let mut expected = built_in();
-    expected.extend(["extra-file".to_owned(), "extra-web".to_owned()]);
-    assert_eq!(ids, expected);
+    assert_eq!(
+        ids,
+        [
+            "anima-turbo-v1.2",
+            "anima-aesthetic-v1.1",
+            "extra-file",
+            "extra-web",
+        ]
+    );
 
     let available: Vec<_> = answer["models"]
         .as_array()
@@ -152,20 +195,34 @@ async fn the_catalogs_of_the_settings_are_offered_and_only_what_comfyui_has_can_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_an_answer_from_comfyui_every_model_is_offered_and_none_can_be_drawn_with() {
     let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("settings")).unwrap();
+    std::fs::write(home.path().join("settings/base.yaml"), base_catalog()).unwrap();
     // a port below 1024, which nothing the tests start can take
     let closed = 9;
     let server = start(
         home.path(),
-        &format!("comfyui: http://127.0.0.1:{closed}\n"),
+        &format!("comfyui: http://127.0.0.1:{closed}\ncatalogs:\n  - base.yaml\n"),
     );
 
     let answer = models(&server).await;
     let error = answer["comfyui_error"].as_str().unwrap_or_default();
     assert!(error.contains(&format!("127.0.0.1:{closed}")), "{answer}");
     let models = answer["models"].as_array().unwrap();
-    assert_eq!(models.len(), built_in().len());
+    assert_eq!(models.len(), 2);
     assert!(
         models.iter().all(|model| model["available"] == false),
         "{answer}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_catalogs_the_server_starts_with_no_models() {
+    let home = tempfile::tempdir().unwrap();
+    let comfyui = comfyui::start(&[], &[]).await;
+    let server = start(home.path(), &format!("comfyui: {comfyui}/\n"));
+
+    let answer = models(&server).await;
+    assert_eq!(answer["comfyui_error"], Value::Null, "{answer}");
+    assert_eq!(answer["models"], serde_json::json!([]));
+    assert_eq!(answer["tools"], serde_json::json!([]));
 }

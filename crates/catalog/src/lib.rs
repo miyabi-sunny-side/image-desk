@@ -2,8 +2,8 @@
 //! by (an upscaler, a background remover), the files each of them needs in the `models/`
 //! folder of ComfyUI, and the settings they are drawn with. A catalog is YAML; this
 //! crate reads one, checks it and joins catalogs, and does nothing else: it fetches and opens
-//! nothing, so that the server and the launcher share it, with the catalog built into both
-//! and the way the catalogs added to it are named.
+//! nothing, so that the server and the launcher share its types, validation and how catalogs
+//! are named.
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -11,11 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The catalog built into this crate (`catalog.yaml`), and so into the server and the launcher:
-/// its form changes with the crate, so each reads the one of the version it is built with.
-pub const BUILT_IN: &str = include_str!("../../../catalog.yaml");
-
-/// Where a catalog added to the built-in one is read from.
+/// Where a catalog is read from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
     File(PathBuf),
@@ -1314,21 +1310,6 @@ models:
         assert!(error.contains("vae/sample-vae.safetensors"), "{error}");
         assert_eq!(catalog, before);
     }
-    #[test]
-    fn the_built_in_catalog_is_whole_and_offers_every_family() {
-        let catalog = parse(BUILT_IN).unwrap();
-        for family in [
-            Family::Sdxl,
-            Family::Anima,
-            Family::Krea2,
-            Family::MossImage,
-        ] {
-            assert!(
-                catalog.models.iter().any(|model| model.family == family),
-                "no {family:?} model"
-            );
-        }
-    }
 
     /// `whole()` with an upscaler and a background remover, each `tools` line put as written.
     fn tooled(tools: &str) -> String {
@@ -1496,20 +1477,6 @@ models:
     }
 
     #[test]
-    fn the_built_in_catalog_has_a_tool_of_each_operation() {
-        let catalog = parse(BUILT_IN).unwrap();
-        for operation in [Operation::Upscale, Operation::Cutout] {
-            assert!(
-                catalog
-                    .tools
-                    .iter()
-                    .any(|tool| tool.kind.operation() == operation),
-                "no tool that does {operation:?}"
-            );
-        }
-    }
-
-    #[test]
     fn an_address_on_the_web_is_http_or_https_with_more_after_it() {
         for text in ["http://127.0.0.1:8188", "https://example.com/models.yaml"] {
             assert!(is_web(text), "{text}");
@@ -1552,7 +1519,7 @@ models:
 
     #[test]
     fn a_file_of_a_catalog_fetched_over_http_from_another_machine_is_refused() {
-        let catalog = BUILT_IN.replacen("url: https://", "url: http://", 1);
+        let catalog = whole().replacen("url: https://", "url: http://", 1);
         let told = parse(&catalog).unwrap_err();
         assert!(told.contains("https"), "{told}");
     }

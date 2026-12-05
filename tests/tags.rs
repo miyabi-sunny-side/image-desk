@@ -18,14 +18,95 @@ mod server;
 #[path = "support/sources.rs"]
 mod sources;
 
+/// A minimal catalog covering the four drawing families used by prompt-preview tests.
+fn test_catalog() -> String {
+    let sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    format!(
+        "\
+files:
+  diffusion_models/anima.safetensors:
+    url: https://example.com/anima.safetensors
+    sha256: {sum}
+    size: 100
+    role: model
+  diffusion_models/krea.safetensors:
+    url: https://example.com/krea.safetensors
+    sha256: {sum}
+    size: 100
+    role: model
+  diffusion_models/moss.safetensors:
+    url: https://example.com/moss.safetensors
+    sha256: {sum}
+    size: 100
+    role: model
+  checkpoints/xl.safetensors:
+    url: https://example.com/xl.safetensors
+    sha256: {sum}
+    size: 100
+    role: model
+  text_encoders/te.safetensors:
+    url: https://example.com/te.safetensors
+    sha256: {sum}
+    size: 100
+    role: text_encoder
+  vae/vae.safetensors:
+    url: https://example.com/vae.safetensors
+    sha256: {sum}
+    size: 100
+    role: vae
+models:
+  - id: anima-turbo-v1.2
+    family: anima
+    name: Anima Turbo
+    files:
+      - path: diffusion_models/anima.safetensors
+      - path: text_encoders/te.safetensors
+      - path: vae/vae.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 20, cfg: 4, sampler: er_sde, scheduler: simple}}
+    gacha: {{cut: 0.4}}
+  - id: illustrious-xl-v2.0
+    family: sdxl
+    name: Illustrious XL
+    files:
+      - path: checkpoints/xl.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 20, cfg: 5, sampler: euler, scheduler: normal}}
+    gacha: {{cut: 0.3}}
+  - id: krea2-turbo
+    family: krea2
+    name: Krea 2 Turbo
+    files:
+      - path: diffusion_models/krea.safetensors
+      - path: text_encoders/te.safetensors
+      - path: vae/vae.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 8, cfg: 1, sampler: euler, scheduler: simple}}
+    gacha: {{cut: 0.5}}
+  - id: moss-image-sft
+    family: moss-image
+    name: MOSS-Image SFT
+    files:
+      - path: diffusion_models/moss.safetensors
+      - path: text_encoders/te.safetensors
+      - path: vae/vae.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 20, cfg: 4, sampler: euler, scheduler: simple}}
+    gacha: {{cut: 0.4}}
+"
+    )
+}
+
 /// The binary at home in `home`, its settings pinning the tag dictionary to `pins`, the
 /// restricted categories `on` or off.
 fn start(home: &Path, pins: &str, on: bool) -> Server {
     let folder = home.join("settings");
     std::fs::create_dir_all(&folder).expect("the settings folder can be made");
     std::fs::write(folder.join("tags.yaml"), pins).expect("the pins can be written");
+    std::fs::write(folder.join("catalog.yaml"), test_catalog())
+        .expect("the catalog can be written");
     let settings = folder.join("config.yaml");
-    std::fs::write(&settings, "tag_sources: tags.yaml\n").expect("the settings can be written");
+    std::fs::write(
+        &settings,
+        "tag_sources: tags.yaml\ncatalogs:\n  - catalog.yaml\n",
+    )
+    .expect("the settings can be written");
     Server::start(home, |command| {
         command.arg("--config").arg(&settings);
         if on {

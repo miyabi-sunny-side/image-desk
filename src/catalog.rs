@@ -1,8 +1,8 @@
-//! The model catalogs of the desk: the one built in, and those the settings add.
+//! The model catalogs of the desk, read from the files and addresses the settings name.
 use image_desk_catalog::Catalog;
 use std::path::Path;
 
-pub use image_desk_catalog::{BUILT_IN, Source};
+pub use image_desk_catalog::Source;
 
 /// Where each of the `catalogs` of the settings is read from: an http(s) address, or a file,
 /// whose relative path is from `folder`, the folder of the settings file.
@@ -14,15 +14,15 @@ pub fn sources(catalogs: &[String], folder: &Path) -> Vec<Source> {
         .collect()
 }
 
-/// The catalog built in, followed by those of `sources` in their order.
+/// The catalogs of `sources`, merged in their order. Returns an empty catalog when `sources` is
+/// empty.
 ///
 /// # Errors
 ///
 /// Tells, naming the source, which catalog could not be read, is not a catalog, or offers a
 /// model or a file another one has otherwise.
 pub async fn load(sources: &[Source], http: &reqwest::Client) -> Result<Catalog, String> {
-    let mut catalog = image_desk_catalog::parse(BUILT_IN)
-        .map_err(|error| format!("the built-in catalog: {error}"))?;
+    let mut catalog = Catalog::default();
     for source in sources {
         read(source, http)
             .await
@@ -82,12 +82,19 @@ models:
     }
 
     #[tokio::test]
-    async fn the_catalogs_of_the_settings_follow_the_one_built_in() {
+    async fn without_sources_the_catalog_is_empty() {
+        let catalog = load(&[], &reqwest::Client::new()).await.unwrap();
+        assert!(catalog.models.is_empty());
+        assert!(catalog.tools.is_empty());
+        assert!(catalog.files.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_catalogs_of_the_settings_are_loaded_in_order() {
         let dir = tempfile::tempdir().unwrap();
         for id in ["extra-one", "extra-two"] {
             std::fs::write(dir.path().join(format!("{id}.yaml")), extra(id)).unwrap();
         }
-        let built_in = image_desk_catalog::parse(BUILT_IN).unwrap();
         let catalog = load(
             &sources(
                 &["extra-two.yaml".into(), "extra-one.yaml".into()],
@@ -102,30 +109,29 @@ models:
             .iter()
             .map(|model| model.id.as_str())
             .collect();
-        let mut expected: Vec<_> = built_in
-            .models
-            .iter()
-            .map(|model| model.id.as_str())
-            .collect();
-        expected.extend(["extra-two", "extra-one"]);
-        assert_eq!(ids, expected);
+        assert_eq!(ids, ["extra-two", "extra-one"]);
     }
 
     #[tokio::test]
     async fn a_catalog_that_cannot_be_read_or_used_is_told_with_its_source() {
         let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.yaml");
+        std::fs::write(&first, extra("same-id")).unwrap();
         let broken = dir.path().join("broken.yaml");
         std::fs::write(&broken, extra("Broken")).unwrap();
         let clash = dir.path().join("clash.yaml");
-        let built_in = image_desk_catalog::parse(BUILT_IN).unwrap();
-        std::fs::write(&clash, extra(&built_in.models[0].id)).unwrap();
+        std::fs::write(&clash, extra("same-id")).unwrap();
         let missing = dir.path().join("missing.yaml");
-        for (path, told) in [
-            (&broken, "Broken"),
-            (&clash, built_in.models[0].id.as_str()),
-            (&missing, ""),
+        for (list, path, told) in [
+            (vec![Source::File(broken.clone())], &broken, "Broken"),
+            (
+                vec![Source::File(first.clone()), Source::File(clash.clone())],
+                &clash,
+                "same-id",
+            ),
+            (vec![Source::File(missing.clone())], &missing, ""),
         ] {
-            let error = load(&[Source::File(path.clone())], &reqwest::Client::new())
+            let error = load(&list, &reqwest::Client::new())
                 .await
                 .expect_err(&path.display().to_string());
             assert!(error.contains(&path.display().to_string()), "{error}");

@@ -3,14 +3,18 @@ import { describe, expect, it } from "vitest";
 import {
   added,
   confirmed,
+  insertTriggers,
   kept,
   items,
   loraOf,
   lorasIn,
+  parseLoras,
   removedLora,
+  setLoraStrength,
   names,
   removed,
   tagOf,
+  upsertLora,
   fragment,
   placed,
   pieces,
@@ -369,6 +373,67 @@ describe("the LoRAs of a prompt", () => {
       "|(soft light:1.2), calm sea",
     );
     expect(take("sky, sea")).toBeNull();
+  });
+
+  it("parses LoRAs with spans, case-insensitively and with omitted strength", () => {
+    const text =
+      "1girl, <LORA:Sea_View:0.8>, <lora:soft_light>, <lora:neg:-1.5>";
+    expect(parseLoras(text)).toEqual([
+      { name: "Sea_View", strength: 0.8, start: 7, end: 26 },
+      { name: "soft_light", strength: null, start: 28, end: 45 },
+      { name: "neg", strength: -1.5, start: 47, end: 62 },
+    ]);
+  });
+
+  it("sets LoRA strength clamped to [-5.0, 5.0] formatted to 1 decimal place", () => {
+    expect(
+      setLoraStrength("1girl, <lora:sea_view:0.8>", "sea_view", 1.25),
+    ).toBe("1girl, <lora:sea_view:1.3>");
+    expect(setLoraStrength("<LORA:Sea_View>", "sea_view", 1)).toBe(
+      "<lora:Sea_View:1.0>",
+    );
+    expect(setLoraStrength("<lora:sea_view:0.8>", "sea_view", 9.9)).toBe(
+      "<lora:sea_view:5.0>",
+    );
+    expect(setLoraStrength("<lora:sea_view:0.8>", "sea_view", -8.2)).toBe(
+      "<lora:sea_view:-5.0>",
+    );
+    expect(setLoraStrength("<lora:sea_view:0.8>", "sea_view", -0)).toBe(
+      "<lora:sea_view:0.0>",
+    );
+    expect(setLoraStrength("1girl", "missing", 0.5)).toBe("1girl");
+  });
+
+  it("inserts missing trigger words without duplicates or duplicate commas", () => {
+    expect(insertTriggers("1girl, ", ["soft light", "calm sea"])).toBe(
+      "1girl, soft light, calm sea",
+    );
+    expect(
+      insertTriggers("1girl, Soft Light", [
+        "soft light",
+        "calm sea",
+        "calm_sea",
+      ]),
+    ).toBe("1girl, Soft Light, calm sea");
+    expect(insertTriggers("1girl, soft light", ["soft light"])).toBe(
+      "1girl, soft light",
+    );
+    expect(insertTriggers("", ["soft light"])).toBe("soft light");
+  });
+
+  it("upserts a LoRA and its missing triggers cleanly", () => {
+    expect(upsertLora("", "sea_view", 0.8, ["soft light", "calm sea"])).toBe(
+      "<lora:sea_view:0.8>, soft light, calm sea",
+    );
+    expect(
+      upsertLora("1girl, soft light, ", "sea_view", 1, [
+        "soft light",
+        "calm sea",
+      ]),
+    ).toBe("1girl, soft light, <lora:sea_view:1.0>, calm sea");
+    expect(
+      upsertLora("1girl, <lora:sea_view:0.8>", "SEA_VIEW", 0.5, ["soft light"]),
+    ).toBe("1girl, <lora:sea_view:0.8>");
   });
 });
 

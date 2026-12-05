@@ -10,7 +10,17 @@
   import { panels } from "./panels.svelte";
   import { router } from "./router.svelte";
 
-  let { id, onpresets }: { id: FieldId; onpresets?: () => void } = $props();
+  let {
+    id,
+    onpresets,
+    onloras,
+    loraCount = 0,
+  }: {
+    id: FieldId;
+    onpresets?: () => void;
+    onloras?: () => void;
+    loraCount?: number;
+  } = $props();
 
   const converts = $derived(id === "positive" && desk.info?.llm === true);
 </script>
@@ -19,6 +29,11 @@
   {#if id === "positive" && onpresets !== undefined}
     <button class="convert" type="button" data-presets onclick={onpresets}>
       プリセット
+    </button>
+  {/if}
+  {#if id === "positive" && onloras !== undefined}
+    <button class="convert" type="button" data-loras-open onclick={onloras}>
+      {loraCount > 0 ? `LoRA (${loraCount})` : "LoRA"}
     </button>
   {/if}
   {#if converts}

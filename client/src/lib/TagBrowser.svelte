@@ -17,6 +17,7 @@
   } from "./api";
   import { dictionary } from "./dictionary.svelte";
   import { form } from "./draft.svelte";
+  import { edit } from "./edit.svelte";
   import { write } from "./editing";
   import { fields } from "./fields.svelte";
   import Icon from "./Icon.svelte";
@@ -105,8 +106,10 @@
   ]);
 
   const onLoras = $derived(place?.kind === "lora");
-  /** The LoRAs of the family of the model chosen, narrowed by what is typed. */
-  const family = $derived(chosenFamily());
+  /** The LoRAs of the family of the model chosen in the active form, narrowed by what is typed. */
+  const family = $derived(
+    router.screen === "edit" ? (edit.model?.family ?? null) : chosenFamily(),
+  );
   const loraRows = $derived(
     loras
       .usable(family)

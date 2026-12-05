@@ -510,7 +510,10 @@ export function removedLora(
   words: readonly string[],
 ): Edit | null {
   const all = items(text);
-  const at = all.findIndex((one) => loraOf(one.text)?.name === name);
+  const needle = name.toLowerCase();
+  const at = all.findIndex(
+    (one) => loraOf(one.text)?.name.toLowerCase() === needle,
+  );
   if (at < 0) {
     return null;
   }
@@ -561,6 +564,115 @@ function cut(text: string, start: number, end: number): Edit {
     }
   }
   return { from, to, insert: "", caret: from };
+}
+
+/** A LoRA reference found in a prompt, with its character span. */
+export interface ParsedLora {
+  name: string;
+  strength: number | null;
+  start: number;
+  end: number;
+}
+
+/** Parses every `<lora:name[:strength]>` item in `text`, preserving order and spans. */
+export function parseLoras(text: string): ParsedLora[] {
+  const found: ParsedLora[] = [];
+  for (const item of items(text)) {
+    const lora = loraOf(item.text);
+    if (lora !== null) {
+      found.push({
+        name: lora.name,
+        strength: lora.strength,
+        start: item.start,
+        end: item.end,
+      });
+    }
+  }
+  return found;
+}
+
+function formatStrength(strength: number): string {
+  const clamped = Math.min(Math.max(strength, -STRENGTH_MOST), STRENGTH_MOST);
+  const rounded = Math.round(clamped * 10) / 10;
+  return (Object.is(rounded, -0) ? 0 : rounded).toFixed(1);
+}
+
+/** Replaces the strength of `<lora:name:...>` in `text`, clamped to `-5.0..=5.0` with 1 decimal. */
+export function setLoraStrength(
+  text: string,
+  name: string,
+  strength: number,
+): string {
+  const needle = name.toLowerCase();
+  const formatted = formatStrength(strength);
+  const matches = parseLoras(text).filter(
+    (lora) => lora.name.toLowerCase() === needle,
+  );
+  if (matches.length === 0) {
+    return text;
+  }
+  let next = text;
+  for (let i = matches.length - 1; i >= 0; i -= 1) {
+    const lora = matches[i];
+    next =
+      next.slice(0, lora.start) +
+      `<lora:${lora.name}:${formatted}>` +
+      next.slice(lora.end);
+  }
+  return next;
+}
+
+function appendCommaSeparated(text: string, parts: readonly string[]): string {
+  if (parts.length === 0) {
+    return text;
+  }
+  const addition = parts.join(", ");
+  if (text.trim() === "") {
+    return addition;
+  }
+  let end = text.length;
+  while (end > 0 && /\s/.test(text[end - 1])) {
+    end -= 1;
+  }
+  const hasComma = end > 0 && text[end - 1] === ",";
+  return text.slice(0, end) + (hasComma ? ` ${addition}` : `, ${addition}`);
+}
+
+/** Appends any `triggers` not already present in `text`, without duplicate commas or duplicates. */
+export function insertTriggers(
+  text: string,
+  triggers: readonly string[],
+): string {
+  const present = names(text);
+  const toAdd: string[] = [];
+  for (const raw of triggers) {
+    const trimmed = raw.trim();
+    if (trimmed === "") {
+      continue;
+    }
+    const key = tagOf(trimmed);
+    if (!present.has(key)) {
+      present.add(key);
+      toAdd.push(trimmed);
+    }
+  }
+  return appendCommaSeparated(text, toAdd);
+}
+
+/** Inserts `<lora:name:strength>` and any missing `triggers` if `name` is not already in `text`. */
+export function upsertLora(
+  text: string,
+  name: string,
+  strength: number,
+  triggers: readonly string[],
+): string {
+  const needle = name.toLowerCase();
+  if (parseLoras(text).some((lora) => lora.name.toLowerCase() === needle)) {
+    return text;
+  }
+  const tag = `<lora:${name}:${formatStrength(strength)}>`;
+  const withLora = appendCommaSeparated(text, [tag]);
+  return insertTriggers(withLora, triggers);
 }
 
 /** `text` as a set keeps it: without the separators and spaces at its ends, but an escaped

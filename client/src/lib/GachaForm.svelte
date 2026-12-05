@@ -1,26 +1,107 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
 
+  import type { Lora } from "./api";
   import { scrollCues } from "./cues";
   import { form } from "./draft.svelte";
   import { write } from "./editing";
   import { SHAPES, shapeOf } from "./form";
   import Icon from "./Icon.svelte";
+  import LoraChips from "./LoraChips.svelte";
+  import LoraPicker from "./LoraPicker.svelte";
   import ModelPicker from "./ModelPicker.svelte";
   import { models } from "./models.svelte";
   import { fields, type FieldId } from "./fields.svelte";
   import { converting } from "./convert.svelte";
   import PresetPicker from "./PresetPicker.svelte";
   import { togglePreset } from "./presets";
+  import {
+    insertTriggers,
+    parseLoras,
+    removedLora,
+    setLoraStrength,
+    upsertLora,
+  } from "./prompting";
   import PromptField from "./PromptField.svelte";
   import PromptTools from "./PromptTools.svelte";
   import SentPreview from "./SentPreview.svelte";
 
+  const LORA_FAMILIES = new Set(["sdxl", "anima", "krea2", "moss-image"]);
+
   let presetsOpen = $state(false);
+  let lorasOpen = $state(false);
 
   const family = $derived(
     models.list.find((one) => one.id === models.chosen)?.family ?? null,
   );
+  const supportsLora = $derived(family !== null && LORA_FAMILIES.has(family));
+  const loraCount = $derived(parseLoras(form.draft.positive).length);
+
+  function rewritePositive(next: string) {
+    const field = fields.element("positive");
+    if (field === null || field.value === next) {
+      return;
+    }
+    const active = document.activeElement as HTMLElement | null;
+    write(field, {
+      from: 0,
+      to: field.value.length,
+      insert: next,
+      caret: next.length,
+    });
+    active?.focus({ preventScroll: true });
+  }
+
+  function applyLoraAdd(lora: Lora) {
+    const field = fields.element("positive");
+    if (field === null) {
+      return;
+    }
+    rewritePositive(
+      upsertLora(field.value, lora.name, lora.strength, lora.trained_words),
+    );
+  }
+
+  function applyLoraRemove(name: string, words: readonly string[]) {
+    const field = fields.element("positive");
+    if (field === null) {
+      return;
+    }
+    const edit = removedLora(field.value, name, words);
+    if (edit === null) {
+      return;
+    }
+    const active = document.activeElement as HTMLElement | null;
+    write(field, edit);
+    if (active?.isConnected === true) {
+      active.focus({ preventScroll: true });
+    }
+  }
+
+  function applyLoraStrength(name: string, strength: number) {
+    const field = fields.element("positive");
+    if (field === null) {
+      return;
+    }
+    rewritePositive(setLoraStrength(field.value, name, strength));
+  }
+
+  function applyLoraTriggers(words: readonly string[]) {
+    const field = fields.element("positive");
+    if (field === null) {
+      return;
+    }
+    rewritePositive(insertTriggers(field.value, words));
+  }
+
+  function closeLoras() {
+    lorasOpen = false;
+    void tick().then(() =>
+      document
+        .querySelector<HTMLElement>(".gacha-form [data-loras-open]")
+        ?.focus(),
+    );
+  }
 
   function applyPreset(body: string) {
     const field = fields.element("positive");
@@ -85,6 +166,10 @@
   <PromptTools
     {id}
     onpresets={id === "positive" ? () => (presetsOpen = true) : undefined}
+    onloras={id === "positive" && supportsLora
+      ? () => (lorasOpen = true)
+      : undefined}
+    {loraCount}
   />
 {/snippet}
 
@@ -109,6 +194,13 @@
         note={converting.failure ?? undefined}
         aside={browse}
         model={models.chosen}
+      />
+      <LoraChips
+        prompt={form.draft.positive}
+        {family}
+        onstrength={applyLoraStrength}
+        ontriggers={applyLoraTriggers}
+        onremove={applyLoraRemove}
       />
       <details class="fold" data-fold="negative">
         <summary
@@ -257,6 +349,16 @@
     mode="gacha"
     onapply={applyPreset}
     onclose={closePresets}
+  />
+{/if}
+
+{#if lorasOpen}
+  <LoraPicker
+    prompt={form.draft.positive}
+    {family}
+    onadd={applyLoraAdd}
+    onremove={(lora) => applyLoraRemove(lora.name, lora.trained_words)}
+    onclose={closeLoras}
   />
 {/if}
 

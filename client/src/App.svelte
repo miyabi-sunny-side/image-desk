@@ -16,7 +16,14 @@
   import GachaFeed from "./lib/GachaFeed.svelte";
   import GachaForm from "./lib/GachaForm.svelte";
   import { dictionary } from "./lib/dictionary.svelte";
-  import { follow, go, onDesk, router, TITLES } from "./lib/router.svelte";
+  import {
+    follow,
+    go,
+    onDesk,
+    PATHS,
+    router,
+    TITLES,
+  } from "./lib/router.svelte";
   import Settings from "./lib/Settings.svelte";
   import { stageName } from "./lib/tagwords";
   import { moved, type Way } from "./lib/grid";
@@ -745,43 +752,49 @@
       label: "ガチャ",
       current: router.screen === "gacha",
       onopen: () => toDesk("gacha"),
-      group: "desks",
+      primary: true,
+      href: PATHS.gacha,
     },
     {
       label: "加工",
       current: router.screen === "edit",
       onopen: () => toDesk("edit"),
-      group: "desks",
-    },
-    {
-      label: "型と流れ",
-      current: router.screen === "templates",
-      onopen: () => go("templates"),
-      group: "desks",
+      primary: true,
+      href: PATHS.edit,
     },
     {
       label: "棚",
       current: router.screen === "shelf",
       onopen: () => go("shelf"),
-      group: "pictures",
+      primary: true,
+      href: PATHS.shelf,
     },
     {
       label: "アルバム",
       current: router.screen === "album",
       onopen: () => go("album"),
-      group: "pictures",
-    },
-    {
-      label: feed.inbox > 0 ? `受信箱（${feed.inbox}）` : "受信箱",
-      current: router.screen === "inbox",
-      onopen: () => go("inbox"),
-      group: "pictures",
+      primary: true,
+      href: PATHS.album,
     },
     {
       label: "キャラクター",
       current: router.screen === "characters",
       onopen: () => go("characters"),
-      group: "pictures",
+      primary: true,
+      href: PATHS.characters,
+    },
+    {
+      label: "LoRA",
+      current: router.screen === "loras",
+      onopen: () => go("loras"),
+      primary: true,
+      href: PATHS.loras,
+    },
+    {
+      label: "型と流れ",
+      current: router.screen === "templates",
+      onopen: () => go("templates"),
+      group: "prompts",
     },
     {
       label: "プロンプトセット",
@@ -790,16 +803,16 @@
       group: "prompts",
     },
     {
-      label: "LoRA",
-      current: router.screen === "loras",
-      onopen: () => go("loras"),
-      group: "prompts",
-    },
-    {
       label: "プロンプト履歴",
       current: false,
       onopen: openHistory,
       group: "prompts",
+    },
+    {
+      label: feed.inbox > 0 ? `受信箱（${feed.inbox}）` : "受信箱",
+      current: router.screen === "inbox",
+      onopen: () => go("inbox"),
+      group: "pictures",
     },
     {
       label: "設定",

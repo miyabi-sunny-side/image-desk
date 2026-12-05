@@ -41,7 +41,7 @@ macro_rules! test {
 /// The tests, in the order they run.
 const TESTS: &[Test] = &[
     test!(
-        "the header and the model list span four windows in the dark and the light, and the page stays within them",
+        "the header and the model list span four windows in the dark and the light, the screens used day to day beside the name in a wide one and in the menu in a narrow one, clear of what stands, and the page stays within them",
         header_in_the_windows
     ),
     test!(
@@ -164,25 +164,114 @@ async fn open(page: &Page, server: &Server) {
 }
 
 /// Where the header and its controls lie, how wide the page is, and its background; where the
-/// column of the form lies in the page, and the model list in it.
+/// column of the form lies in the page, and the model list in it. Of the controls, those shown:
+/// the screens beside the name each with where it lies and whether it is the one shown, what
+/// stands (the queue held) with where it lies, how many lines it takes and whether it is cut
+/// short, and whether the pair of the desks is at the head of the form.
 const HEADER_JS: &str = "
 const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+const shown = (element) => element !== null && element.getClientRects().length > 0;
 const header = box('header');
 const title = box('header .title');
 const menu = box('header .icon-btn');
 const page = box('main');
 const side = box('aside.side');
 const picker = box('main select');
+const told = document.querySelector('header .activity');
 return {
   pageWidth: document.documentElement.scrollWidth,
   header: [header.top, header.width, header.height],
   titleLeft: title.left,
+  title: [title.left, title.right, title.top, title.bottom],
   menu: [innerWidth - menu.right, menu.width, menu.height],
-  controls: document.querySelectorAll('header a, header button').length,
+  menuLeft: menu.left,
+  controls: [...document.querySelectorAll('header a, header button')].filter(shown).length,
+  screens: [...document.querySelectorAll('nav.primary-nav a')].filter(shown).map((link) => {
+    const at = link.getBoundingClientRect();
+    return [link.textContent.trim(), link.getAttribute('aria-current'),
+      at.left, at.right, at.top, at.bottom];
+  }),
+  told: told === null ? null : (() => {
+    const at = told.getBoundingClientRect();
+    const line = parseFloat(getComputedStyle(told).lineHeight);
+    const button = told.querySelector('button');
+    return {text: told.textContent.trim(), at: [at.left, at.right, at.top, at.bottom],
+      lines: Math.round(button.getBoundingClientRect().height / line),
+      cut: button.scrollWidth > button.clientWidth};
+  })(),
+  tabs: shown(document.querySelector('.desk-tabs')),
   background: getComputedStyle(document.body).backgroundColor,
   side: [side.left - page.left, page.right - side.right, side.width],
   picker: [picker.left - side.left, side.right - picker.right, picker.height],
 };";
+
+/// The screens that stand beside the name in a wide window, in their order.
+const PRIMARY: [&str; 6] = ["ガチャ", "加工", "棚", "アルバム", "キャラクター", "LoRA"];
+/// The screens the menu alone leads to, in their order.
+const OTHERS: [&str; 5] = [
+    "型と流れ",
+    "プロンプトセット",
+    "プロンプト履歴",
+    "受信箱",
+    "設定",
+];
+
+/// Checks that what the header holds at `at` lies in one row within it, each after the one
+/// before and none over another: the name, the screens beside it (in a wide window), what
+/// stands (when anything does) and the menu button.
+fn assert_in_a_row(at: &Value, width: u32, look: &str) {
+    let mut row = vec![("the name".to_owned(), numbers(&at["title"]))];
+    let screens = at["screens"].as_array().unwrap();
+    let names: Vec<&str> = screens.iter().map(|one| one[0].as_str().unwrap()).collect();
+    if width >= 1024 {
+        assert_eq!(
+            names, PRIMARY,
+            "{look}: the screens used day to day are not beside the name: {at}"
+        );
+        let marked: Vec<&str> = screens
+            .iter()
+            .filter(|one| one[1] == "page")
+            .map(|one| one[0].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            marked,
+            ["ガチャ"],
+            "{look}: the screen shown is not the one marked: {at}"
+        );
+    } else {
+        assert!(
+            names.is_empty(),
+            "{look}: a narrow window has screens beside the name: {at}"
+        );
+    }
+    for one in screens {
+        let place = numbers(&json!([one[2], one[3], one[4], one[5]]));
+        row.push((one[0].as_str().unwrap().to_owned(), place));
+    }
+    if !at["told"].is_null() {
+        assert_eq!(
+            at["told"]["lines"], 1,
+            "{look}: what stands is told in more than a line: {at}"
+        );
+        row.push(("what stands".to_owned(), numbers(&at["told"]["at"])));
+    }
+    let menu = at["menuLeft"].as_f64().unwrap();
+    row.push(("the menu".to_owned(), vec![menu, menu + 36.0, 0.0, 48.0]));
+    for (name, place) in &row {
+        assert!(
+            place[2] >= 0.0 && place[3] <= 48.0 && place[1] > place[0],
+            "{look}: {name} is not within the 48px of the header: {at}"
+        );
+    }
+    for pair in row.windows(2) {
+        assert!(
+            pair[1].1[0] >= pair[0].1[1] - 0.5,
+            "{look}: {} lies over {}: {at}",
+            pair[1].0,
+            pair[0].0
+        );
+    }
+}
 
 /// The numbers of `value`, a JSON array of them.
 fn numbers(value: &Value) -> Vec<f64> {
@@ -224,9 +313,18 @@ async fn header_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
                 json!([12, 36, 36]),
                 "{look}: the menu button is not 36px, 12px from the right: {at}"
             );
+            // the name and the menu, with the six screens between them in a wide window
             assert_eq!(
-                at["controls"], 2,
-                "{look}: the header holds more than the name and the menu: {at}"
+                at["controls"],
+                if width >= 1024 { 8 } else { 2 },
+                "{look}: the header holds other than the name, its screens and the menu: {at}"
+            );
+            assert_in_a_row(&at, width, &look);
+            // the desks are in the header of a wide window, and not at the head of its form too
+            assert_eq!(
+                at["tabs"],
+                width < 1024,
+                "{look}: the pair of the desks is not where the header has none: {at}"
             );
             assert_eq!(
                 at["background"], background,
@@ -254,6 +352,60 @@ async fn header_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
                 "{look}: the model list is lower than 44px: {at}"
             );
         }
+    }
+    standing_in_the_header(&page, &server).await;
+}
+
+/// What stands (the queue held) is told between the screens and the menu, over neither, also
+/// in the narrowest of the wide windows and of the narrow ones.
+async fn standing_in_the_header(page: &Page, server: &Server) {
+    let http = reqwest::Client::new();
+    let held = http
+        .put(server.url("/api/hold"))
+        .json(&json!({"by": "page", "reason": "the header is measured"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(held.status(), 200, "the queue is held");
+    let mut measured = Vec::new();
+    for (width, height) in [(1280, 720), (1024, 768), (320, 640)] {
+        page.look("light", width, height).await;
+        open(page, server).await;
+        page.until(
+            "the header tells that the queue is held",
+            "return document.querySelector('header .standing button');",
+            Value::Null,
+        )
+        .await;
+        measured.push((width, height, page.js(HEADER_JS, Value::Null).await));
+    }
+    // the queue goes on for the tests after this one, whatever was measured
+    let lifted = http
+        .delete(server.url("/api/hold?by=page"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(lifted.status(), 200, "the hold is lifted");
+    for (width, height, at) in measured {
+        let look = format!("{width}x{height} with the queue held");
+        assert_eq!(
+            at["pageWidth"], width,
+            "{look}: the page is wider than the window: {at}"
+        );
+        assert_eq!(
+            at["header"],
+            json!([0, width, 48]),
+            "{look}: the header is not 48px high across the top: {at}"
+        );
+        assert_eq!(
+            at["told"]["text"], "待機列を停止中",
+            "{look}: the header does not tell that the queue is held: {at}"
+        );
+        assert_eq!(
+            at["told"]["cut"], false,
+            "{look}: what stands is cut short where there is room for it: {at}"
+        );
+        assert_in_a_row(&at, width, &look);
     }
 }
 
@@ -290,6 +442,10 @@ return {
   belowHeader: menu.top - header.bottom,
   rightOfButton: menu.right - button.right,
   width: menu.width,
+  inside: menu.bottom <= innerHeight,
+  items: [...document.querySelectorAll('nav.menu button')]
+    .filter((item) => item.getClientRects().length > 0)
+    .map((item) => item.textContent.trim()),
 };";
 const DIALOG_JS: &str = "
 const dialog = document.querySelector('[role=dialog]').getBoundingClientRect();
@@ -329,6 +485,22 @@ async fn menu_and_theme(page: Arc<Page>, server: Arc<Server>) {
         assert!(
             at["width"].as_f64().unwrap() >= 180.0,
             "{look}: the menu is narrower than 180px: {at}"
+        );
+        // every screen is reached: a narrow window has those of the header in the menu, a
+        // wide one does not list them again
+        let mut items = vec!["テーマ設定", "キー操作"];
+        if width < 1024 {
+            items.extend(PRIMARY);
+        }
+        items.extend(OTHERS);
+        assert_eq!(
+            at["items"],
+            json!(items),
+            "{look}: the menu does not list the screens the header leaves to it: {at}"
+        );
+        assert_eq!(
+            at["inside"], true,
+            "{look}: the menu leaves the window: {at}"
         );
 
         click(&page, "nav.menu button", "テーマ設定").await;

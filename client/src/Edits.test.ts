@@ -45,7 +45,12 @@ function cell(id: number): HTMLElement {
 }
 
 async function toEdits() {
-  await fireEvent.click(screen.getByRole("link", { name: "加工" }));
+  await fireEvent.click(
+    within(screen.getByRole("navigation", { name: "ガチャと加工" })).getByRole(
+      "link",
+      { name: "加工" },
+    ),
+  );
   await waitFor(() => expect(router.screen).toBe("edit"));
   await screen.findByRole("form", { name: "加工" });
 }

@@ -13,7 +13,7 @@ import { FakeDesk } from "./fakeDesk";
 import { form } from "./lib/draft.svelte";
 import { feed } from "./lib/feed.svelte";
 import { emptyDraft } from "./lib/form";
-import { go } from "./lib/router.svelte";
+import { go, router } from "./lib/router.svelte";
 
 function main(): HTMLElement {
   return screen.getByRole("main");
@@ -69,14 +69,27 @@ describe("App", () => {
     vi.unstubAllGlobals();
   });
 
-  it("keeps the header to the name and the menu, and opens on the form and the lists", async () => {
+  it("keeps the header to the name, the screens used day to day and the menu, and opens on the form and the lists", async () => {
     const desk = new FakeDesk();
     vi.stubGlobal("fetch", desk.fetch);
     render(App);
 
     const header = screen.getByRole("banner");
     expect(header.querySelector('a[href="/"]')?.textContent).toBe("image-desk");
-    expect(header.querySelectorAll("a, button")).toHaveLength(2);
+    expect(
+      within(within(header).getByRole("navigation", { name: "主要画面" }))
+        .getAllByRole("link")
+        .map((link) => [link.textContent?.trim(), link.getAttribute("href")]),
+    ).toEqual([
+      ["ガチャ", "/"],
+      ["加工", "/edit"],
+      ["棚", "/shelf"],
+      ["アルバム", "/album"],
+      ["キャラクター", "/characters"],
+      ["LoRA", "/loras"],
+    ]);
+    // the name, those six and the menu
+    expect(header.querySelectorAll("a, button")).toHaveLength(8);
     expect(main().dataset.state).toBe("loading");
 
     await waitFor(() => expect(main().dataset.state).toBe("ready"));
@@ -104,6 +117,31 @@ describe("App", () => {
         "ガチャはまだありません。プロンプトを書いて回すと、ここに候補が並びます",
       ),
     ).toBeTruthy();
+  });
+
+  it("goes to a screen by its link beside the name, marked while that screen is shown", async () => {
+    await opened(new FakeDesk());
+    const nav = screen.getByRole("navigation", { name: "主要画面" });
+    const marked = () =>
+      within(nav)
+        .getAllByRole("link")
+        .filter((link) => link.getAttribute("aria-current") === "page")
+        .map((link) => link.textContent?.trim());
+    expect(marked()).toEqual(["ガチャ"]);
+
+    await fireEvent.click(within(nav).getByRole("link", { name: "棚" }));
+    expect(router.screen).toBe("shelf");
+    expect(window.location.pathname).toBe("/shelf");
+    expect(marked()).toEqual(["棚"]);
+
+    await fireEvent.click(within(nav).getByRole("link", { name: "加工" }));
+    expect(router.screen).toBe("edit");
+    expect(marked()).toEqual(["加工"]);
+
+    // a screen the menu alone leads to marks none of them
+    go("settings");
+    await screen.findByRole("heading", { name: "設定" });
+    expect(marked()).toEqual([]);
   });
 
   it("tells a desk that does not answer and asks it again on retry", async () => {

@@ -1,6 +1,7 @@
 <script lang="ts">
-  // The gachas and the edits side by side at the head of the form, the one shown pressed in:
-  // the pictures beside the form stay as they are (DESIGN.md, ガチャと加工).
+  // The gachas and the edits side by side at the head of the form of a narrow window, the one
+  // shown pressed in: the pictures beside the form stay as they are (DESIGN.md, ガチャと加工).
+  // A wide window has both among the screens of the header, and no second pair here.
   import { go, router } from "./router.svelte";
 
   const DESKS = [
@@ -30,6 +31,9 @@
     border: 1px solid var(--c-border)
     border-radius: var(--radius-sm)
     overflow: hidden
+
+    @media (min-width: 1024px)
+      display: none
 
   a
     display: inline-flex

@@ -66,6 +66,9 @@ usage: image-desk [--config FILE] [--state DIR]
 
 ## The page
 
+The header leads to the screens used day to day (ガチャ, 加工, 棚, アルバム, キャラクター and LoRA)
+and its menu to the others; in a window narrower than 1024px the menu lists them all.
+
 On the left is the form; on the right, a strip of the finished pictures and below it the
 gachas, newest first (on a narrow screen they follow one another). Choose a model, which sets
 the size it recommends, write the prompt and press 回す. The candidates appear 128px wide, in
@@ -104,7 +107,7 @@ a name is typed, the one of that very name (else the first) chosen for Enter, an
 only from 新しく作る. A picture's viewer shows the labels it bears, each taken off there, and
 the button to put one on, also when it bears none. Each picture tells by itself whether it is in the album and its labels, so
 the page reads nothing more of the album to mark them. The album has a screen of its own (アルバム,
-from the menu, at `/album`), narrowed by every label chosen and by kind, where pictures are
+from the header, at `/album`), narrowed by every label chosen and by kind, where pictures are
 chosen to put labels on or to take out, and the labels are renamed and let go of; a viewer opened
 there goes through the album's pictures as narrowed. Choosing the
 pictures of a character or an edit from the shelf, the album may be chosen from instead, by its
@@ -145,7 +148,7 @@ chosen in the prompt, or the whole of it, as a prompt set with a label and a rea
 candidates offer it at once. The sets are listed, changed and removed on their own screen
 (プロンプトセット, from the menu, at `/sets`), where a label another set has is refused.
 
-The LoRA screen (LoRA, from the menu, at `/loras`) installs a LoRA from the address or the
+The LoRA screen (LoRA, from the header, at `/loras`) installs a LoRA from the address or the
 number of a model of Civitai or Civitai.red and lists each with its preview, family, strength,
 trained words and where its fetch is, which goes on in the background and is told in the header
 wherever the page is; a fetch can be stopped and taken up again, and a LoRA changed (its name,
@@ -160,21 +163,22 @@ server for a LoRA is told under the prompt.
 
 The shelf beside the form holds every finished picture: those of the gachas, those of the edits
 and those brought, each marked by its kind, narrowed to one kind when asked, and listed whole on
-its own screen (棚, from the menu, at `/shelf`). Pictures are brought onto it by a file chosen
-(取り込む), dropped on the page or pasted, and what is refused is told with why. The tabs at the
-head of the form switch between the gachas and the edits (`/edit`): an edit takes a model that
+its own screen (棚, from the header, at `/shelf`). Pictures are brought onto it by a file chosen
+(取り込む), dropped on the page or pasted, and what is refused is told with why. The header leads
+to the gachas and to the edits (`/edit`), and in a window narrower than 1024px tabs at the head
+of the form switch between them: an edit takes a model that
 edits pictures, the pictures of the shelf in the order its instruction counts them
 (`<Picture 1>`, ...), the instruction, written as a prompt is, how many and the seed. A picture
 is handed on to an edit from its viewer (渡す, then 加工へ渡す, or <kbd>a</kbd> there), by <kbd>a</kbd> on its cell, or chosen from
 the shelf in the edit; what an edit makes goes onto the shelf, and can be handed on to the next.
-The menu leads to both desks as well, and <kbd>g</kbd> and <kbd>e</kbd> go to them; the button that
+<kbd>g</kbd> and <kbd>e</kbd> go to the desks as well; the button that
 asks for an edit waits for its instruction, and says so. A picture deleted from the shelf leaves
 the edit too. Files dragged over the page are shown where they go.
 With an LLM in the settings, the prompt can be converted into words or tags (文章に, タグに), and
 the browser's undo takes it back.
 
 A character keeps the pictures that show one person with the prompts that draw them (キャラクター,
-from the menu, at `/characters`). On the shelf's own screen, 選ぶ (or <kbd>x</kbd> on a cell) starts
+from the header, at `/characters`). On the shelf's own screen, 選ぶ (or <kbd>x</kbd> on a cell) starts
 choosing: a press chooses a drawn picture or lets it go, the order chosen is numbered, and the
 pictures chosen make a new character (キャラクターにする) or are added after those of one there is
 (キャラクターへ足す), as one picture is from its viewer. In a character, the pictures are put in the

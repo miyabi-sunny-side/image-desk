@@ -1,8 +1,49 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import Header from "./Header.svelte";
 import { THEME_STORAGE_KEY } from "./theme";
+
+/** Screens for the header to lead to, two of them beside the name, and those opened. */
+function listed() {
+  const opened: string[] = [];
+  const one = (label: string, more: object = {}) => ({
+    label,
+    current: false,
+    onopen: () => opened.push(label),
+    ...more,
+  });
+  const screens = [
+    one("ガチャ", { href: "/", primary: true, current: true }),
+    one("棚", { href: "/shelf", primary: true }),
+    one("型と流れ", { group: "prompts" }),
+    one("プロンプトセット", { group: "prompts" }),
+    one("受信箱", { group: "pictures" }),
+  ];
+  return { screens, opened };
+}
+
+/** Clicks `link`, and tells whether the page kept the click from the browser (which is kept
+ * from following the link here either way). */
+async function kept(link: Element, more: MouseEventInit = {}) {
+  let prevented = false;
+  window.addEventListener(
+    "click",
+    (event) => {
+      prevented = event.defaultPrevented;
+      event.preventDefault();
+    },
+    { once: true },
+  );
+  await fireEvent.click(link, more);
+  return prevented;
+}
 
 describe("Header menu and theme flow", () => {
   afterEach(() => {
@@ -122,5 +163,76 @@ describe("Header menu and theme flow", () => {
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("radiogroup")).toBeNull();
     expect(document.activeElement).toBe(hamburger);
+  });
+
+  it("leads to the screens used day to day beside the name, the one shown marked", async () => {
+    const { screens, opened } = listed();
+    render(Header, { props: { screens } });
+    const links = within(
+      screen.getByRole("navigation", { name: "主要画面" }),
+    ).getAllByRole("link");
+    expect(
+      links.map((link) => [
+        link.textContent?.trim(),
+        link.getAttribute("href"),
+        link.getAttribute("aria-current"),
+      ]),
+    ).toEqual([
+      ["ガチャ", "/", "page"],
+      ["棚", "/shelf", null],
+    ]);
+    // a click shows the screen without loading the page anew
+    expect(await kept(links[1])).toBe(true);
+    expect(opened).toEqual(["棚"]);
+    // with a modifier, or by another button, the click is the browser's (a new tab or window)
+    for (const more of [
+      { ctrlKey: true },
+      { metaKey: true },
+      { shiftKey: true },
+      { button: 1 },
+    ]) {
+      expect(await kept(links[1], more), JSON.stringify(more)).toBe(false);
+    }
+    expect(opened).toEqual(["棚"]);
+  });
+
+  it("lists every screen in the menu: those beside the name first, marked to be left out of a wide window", async () => {
+    const { screens, opened } = listed();
+    render(Header, { props: { screens, onkeys: vi.fn() } });
+    await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
+    const items = [
+      ...screen
+        .getByRole("navigation", { name: "メニュー" })
+        .querySelectorAll("button"),
+    ];
+    expect(
+      items.map((item) => [
+        item.textContent?.trim(),
+        item.classList.contains("menu-primary"),
+        item.classList.contains("apart"),
+        item.getAttribute("aria-current"),
+      ]),
+    ).toEqual([
+      ["テーマ設定", false, false, null],
+      ["キー操作", false, false, null],
+      ["ガチャ", true, true, "page"],
+      ["棚", true, false, null],
+      ["型と流れ", false, true, null],
+      ["プロンプトセット", false, false, null],
+      ["受信箱", false, true, null],
+    ]);
+
+    await fireEvent.click(items[3]);
+    expect(opened).toEqual(["棚"]);
+    expect(screen.queryByRole("navigation", { name: "メニュー" })).toBeNull();
+  });
+
+  it("has no list beside the name where no screen stands there", () => {
+    render(Header, {
+      props: {
+        screens: [{ label: "設定", current: false, onopen: vi.fn() }],
+      },
+    });
+    expect(screen.queryByRole("navigation", { name: "主要画面" })).toBeNull();
   });
 });

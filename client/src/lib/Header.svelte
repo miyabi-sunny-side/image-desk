@@ -12,13 +12,17 @@
     /** Opens the list of the keys of the page, from the menu: the keys go back to the menu
      * button once it closes. */
     onkeys?: (back: HTMLElement | undefined) => void;
-    /** The screens the menu leads to, the one shown marked: those of one `group` together,
-     * set apart from the next. */
+    /** The screens the header leads to, the one shown marked. Those used day to day
+     * (`primary`, each with the path it stands at) are links beside the name in a wide window,
+     * and lead the menu in a narrow one; the menu holds the rest, those of one `group`
+     * together, set apart from the next. */
     screens?: {
       label: string;
       current: boolean;
       onopen: () => void;
       group?: string;
+      primary?: boolean;
+      href?: string;
     }[];
     /** Shows the home screen without loading the page anew. */
     onhome?: () => void;
@@ -28,6 +32,9 @@
      * in the inbox), told there when nothing runs, each leading to where it is changed. */
     standing?: { label: string; onopen: () => void }[];
   } = $props();
+
+  const primary = $derived(screens.filter((screen) => screen.primary));
+  const others = $derived(screens.filter((screen) => !screen.primary));
 
   let menuOpen = $state(false);
   let themeOpen = $state(false);
@@ -53,17 +60,21 @@
     onopen();
   }
 
-  function home(event: MouseEvent) {
+  /** Shows what a link leads to without loading the page anew. A click with a modifier, or
+   * of another button, stays the browser's (a new tab, a new window). */
+  function follow(event: MouseEvent, show: (() => void) | undefined) {
     if (
-      onhome === undefined ||
+      show === undefined ||
+      event.button !== 0 ||
       event.ctrlKey ||
       event.metaKey ||
-      event.shiftKey
+      event.shiftKey ||
+      event.altKey
     ) {
       return;
     }
     event.preventDefault();
-    onhome();
+    show();
   }
 
   function closeTheme() {
@@ -91,10 +102,25 @@
 <svelte:window {onkeydown} />
 
 <header>
-  <a class="title" href="/" onclick={home}>image-desk</a>
+  <a class="title" href="/" onclick={(event) => follow(event, onhome)}
+    >image-desk</a
+  >
+  {#if primary.length > 0}
+    <nav class="primary-nav" aria-label="主要画面">
+      {#each primary as screen (screen.label)}
+        <a
+          href={screen.href}
+          aria-current={screen.current ? "page" : undefined}
+          onclick={(event) => follow(event, screen.onopen)}>{screen.label}</a
+        >
+      {/each}
+    </nav>
+  {/if}
   {#if activity !== null}
     <span class="activity" role="status">
-      <span class="spinner" aria-hidden="true"></span>{activity}
+      <span class="spinner" aria-hidden="true"></span><span class="told"
+        >{activity}</span
+      >
     </span>
   {:else if standing.length > 0}
     <span class="activity standing" role="status">
@@ -124,7 +150,7 @@
         aria-label="メニューを閉じる"
         onclick={closeMenu}
       ></button>
-      <nav class="menu">
+      <nav class="menu" aria-label="メニュー">
         <button class="menu-item" type="button" onclick={openTheme}>
           テーマ設定
         </button>
@@ -133,11 +159,22 @@
             キー操作
           </button>
         {/if}
-        {#each screens as screen, index (screen.label)}
+        {#each primary as screen, index (screen.label)}
+          <button
+            class="menu-item menu-primary"
+            class:apart={index === 0}
+            type="button"
+            aria-current={screen.current ? "page" : undefined}
+            onclick={() => openScreen(screen.onopen)}
+          >
+            {screen.label}
+          </button>
+        {/each}
+        {#each others as screen, index (screen.label)}
           <button
             class="menu-item"
             class:apart={index === 0 ||
-              screen.group !== screens[index - 1].group}
+              screen.group !== others[index - 1].group}
             type="button"
             aria-current={screen.current ? "page" : undefined}
             onclick={() => openScreen(screen.onopen)}
@@ -161,22 +198,59 @@
     z-index: 10
     display: flex
     align-items: center
-    justify-content: space-between
     height: var(--header-h)
     padding: 0 var(--sp-3)
     background: var(--c-wash-base)
     border-bottom: 1px solid var(--c-border)
 
+  // the name, the screens beside it and the menu keep their widths: what is told between
+  // them gives way
   .title
+    flex-shrink: 0
     font-size: var(--fs-md)
     font-weight: 500
     color: var(--c-on-surface)
     text-decoration: none
 
-  // what runs in the background: no control, told before the menu
+  // the screens used day to day, beside the name in a wide window: a narrow one has them in
+  // the menu
+  .primary-nav
+    display: flex
+    flex-shrink: 0
+    align-self: stretch
+    margin-left: var(--sp-3)
+
+    @media (max-width: 1023px)
+      display: none
+
+    a
+      display: inline-flex
+      align-items: center
+      padding: 0 var(--sp-2)
+      color: var(--c-muted)
+      font-size: var(--fs-sm)
+      // one weight, shown or not: the others do not move as the screen changes
+      font-weight: 500
+      text-decoration: none
+      white-space: nowrap
+
+      &:hover
+        color: var(--c-on-surface)
+
+      &[aria-current="page"]
+        color: var(--c-on-surface)
+        box-shadow: inset 0 -2px 0 var(--c-accent)
+
+      // as high as the header: the ring is drawn within
+      &:focus-visible
+        outline-offset: -2px
+
+  // what runs in the background: no control, told before the menu, cut short where the
+  // window leaves it no room
   .activity
-    display: inline-flex
+    display: flex
     align-items: center
+    min-width: 0
     margin-left: auto
     margin-right: var(--sp-2)
     color: var(--c-muted)
@@ -184,8 +258,15 @@
     white-space: nowrap
 
     .spinner
+      flex-shrink: 0
       width: 0.9rem
       height: 0.9rem
+
+  .told,
+  .standing-link
+    min-width: 0
+    overflow: hidden
+    text-overflow: ellipsis
 
   // what stands, each a quiet link to where it is changed
   .standing
@@ -198,6 +279,7 @@
     background: transparent
     color: var(--c-muted)
     font: inherit
+    white-space: nowrap
     cursor: pointer
 
     &:hover
@@ -207,8 +289,13 @@
   .menu-wrapper
     position: relative
     display: flex
+    flex-shrink: 0
     align-items: center
     align-self: stretch
+    margin-left: auto
+
+  .activity + .menu-wrapper
+    margin-left: 0
 
   .menu-overlay
     position: fixed
@@ -254,4 +341,9 @@
     // a group of screens, set apart from what is before it
     &.apart
       border-top: 1px solid var(--c-border)
+
+  // the screens that stand beside the name in a wide window are not listed again there
+  .menu-primary
+    @media (min-width: 1024px)
+      display: none
 </style>

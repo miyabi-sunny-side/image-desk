@@ -262,7 +262,12 @@ describe("a part drawn again", () => {
     desk.inpaint = false;
     const picture = desk.shelved("gacha");
     await opened(desk);
-    await fireEvent.click(screen.getByRole("link", { name: "加工" }));
+    await fireEvent.click(
+      within(screen.getByRole("navigation", { name: "主要画面" })).getByRole(
+        "link",
+        { name: "加工" },
+      ),
+    );
     await screen.findByRole("form", { name: "加工" });
     edit.draft.inputs = [picture.id];
     const opener = await screen.findByRole("button", {

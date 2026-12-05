@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Final, Tool, Turnaround } from "./api";
 import { finalChoices } from "./imageActions";
 import { loadModels } from "./models.svelte";
+import { poseExtract } from "./poseExtract.svelte";
 import PosesScreen from "./PosesScreen.svelte";
 import { toolUnavailableReason } from "./tools";
 import TurnaroundPanel from "./TurnaroundPanel.svelte";
@@ -99,6 +100,8 @@ function mockFetch(
 describe("SAM 3D Body & MiniMini-H3 + VGGT UI", () => {
   afterEach(() => {
     cleanup();
+    poseExtract.reset();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -305,6 +308,157 @@ describe("SAM 3D Body & MiniMini-H3 + VGGT UI", () => {
     await waitFor(() => {
       expect(extractedPicture).toBe(55);
       expect(screen.getByText(/3D ポーズ抽出を開始しました/)).toBeTruthy();
+    });
+  });
+
+  it("auto-refreshes in-progress turnarounds via polling until done", async () => {
+    vi.useFakeTimers();
+    let polls = 0;
+    const jsonResp = (data: unknown) =>
+      new Response(JSON.stringify(data), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    mockFetch({
+      "GET /api/turnarounds": () => {
+        polls += 1;
+        return jsonResp({
+          turnarounds: [
+            polls === 1
+              ? sampleTurnaround({
+                  id: 31,
+                  state: "running",
+                  frames: [],
+                  vggt_state: "idle",
+                })
+              : sampleTurnaround({
+                  id: 31,
+                  state: "done",
+                  frames: ["frames/000.png"],
+                  vggt_state: "done",
+                }),
+          ],
+        });
+      },
+    });
+
+    render(TurnaroundPanel);
+    await waitFor(() => {
+      expect(screen.getByText("360度動画: 実行中")).toBeTruthy();
+    });
+
+    await vi.advanceTimersByTimeAsync(2100);
+    await waitFor(() => {
+      expect(screen.getByText("360度動画: 完了")).toBeTruthy();
+      expect(screen.getByText("VGGT: 完了")).toBeTruthy();
+    });
+    const pollsWhenDone = polls;
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(polls).toBe(pollsWhenDone);
+  });
+
+  it("polls fetchPoseExtraction to notify completion and refresh poses, and reports failures", async () => {
+    vi.useFakeTimers();
+    const jsonResp = (data: unknown) =>
+      new Response(JSON.stringify(data), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    let extractionState: "running" | "done" | "failed" = "running";
+    let extractionError: string | null = null;
+    let currentPoses: unknown[] = [];
+
+    mockFetch({
+      "GET /api/models": () =>
+        jsonResp({
+          comfyui_error: null,
+          inpaint: false,
+          models: [],
+          tools: TOOLS_READY,
+          controlnets: [],
+        }),
+      "GET /api/poses/extract/9": () =>
+        jsonResp({
+          id: 9,
+          source_picture: 55,
+          name: "抽出ポーズA",
+          state: extractionState,
+          pose_id: extractionState === "done" ? 101 : null,
+          error: extractionError,
+          created: 1,
+          updated: 2,
+        }),
+      "GET /api/poses/extract/10": () =>
+        jsonResp({
+          id: 10,
+          source_picture: 55,
+          name: "失敗ポーズB",
+          state: "failed",
+          pose_id: null,
+          error: "no person detected",
+          created: 1,
+          updated: 2,
+        }),
+      "GET /api/poses": () => jsonResp({ poses: currentPoses }),
+      "GET /api/turnarounds": () => jsonResp({ turnarounds: [] }),
+    });
+    await loadModels();
+
+    render(PosesScreen);
+    await waitFor(() => {
+      expect(screen.getByText(/保存済みポーズはありません/)).toBeTruthy();
+    });
+
+    // Track an in-progress extraction -> transitions to done and refreshes pose list
+    poseExtract.track({
+      id: 9,
+      source_picture: 55,
+      name: "抽出ポーズA",
+      state: "running",
+      pose_id: null,
+      error: null,
+      created: 1,
+      updated: 1,
+    });
+    extractionState = "done";
+    currentPoses = [
+      {
+        id: 101,
+        name: "抽出ポーズA",
+        reading: "",
+        pose_json: null,
+        tags: "",
+        openpose_image: null,
+        depth_image: null,
+        normal_image: null,
+        preview_image: null,
+        created: 1,
+        updated: 2,
+      },
+    ];
+    await vi.advanceTimersByTimeAsync(2100);
+    await waitFor(() => {
+      expect(
+        screen.getByText("3D ポーズ「抽出ポーズA」の抽出が完了しました。"),
+      ).toBeTruthy();
+      expect(screen.getByText("抽出ポーズA")).toBeTruthy();
+    });
+
+    // Track a failing extraction -> notifies with role="alert"
+    poseExtract.track({
+      id: 10,
+      source_picture: 55,
+      name: "失敗ポーズB",
+      state: "running",
+      pose_id: null,
+      error: null,
+      created: 1,
+      updated: 1,
+    });
+    await vi.advanceTimersByTimeAsync(2100);
+    await waitFor(() => {
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain("no person detected");
     });
   });
 });

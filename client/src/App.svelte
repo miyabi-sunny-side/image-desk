@@ -72,6 +72,7 @@
   import LabelDialog from "./lib/LabelDialog.svelte";
   import { album } from "./lib/album.svelte";
   import { labeling } from "./lib/labeling.svelte";
+  import { poseExtract } from "./lib/poseExtract.svelte";
   import ConfirmModal from "./lib/ConfirmModal.svelte";
 
   type Region = "candidates" | "finals" | "album" | "runs";
@@ -97,12 +98,20 @@
     loras.start();
     void album.load();
     const following = follow();
+    const detachPoseExtract = poseExtract.attach();
     return () => {
       feed.stop();
       dictionary.stop();
       loras.stop();
       following();
+      detachPoseExtract();
     };
+  });
+
+  $effect(() => {
+    if (feed.reads > 0 && poseExtract.active.length > 0) {
+      void poseExtract.pollNow();
+    }
   });
 
   /** A fetch of the tag dictionary or a LoRA running, told wherever the page is. */
@@ -526,20 +535,50 @@
     null,
   );
 
-  /** Status banner for background SAM 3D Body pose extraction or 360-degree turnaround jobs. */
-  let auxNotice = $state<{ text: string; linkToPoses?: boolean } | null>(null);
+  /** Status banner for background 360-degree turnaround jobs or pose start errors. */
+  let auxNotice = $state<{
+    text: string;
+    failed?: boolean;
+    linkToPoses?: boolean;
+  } | null>(null);
+
+  const activeToast = $derived.by(() => {
+    if (auxNotice !== null) {
+      return {
+        source: "aux" as const,
+        text: auxNotice.text,
+        failed: auxNotice.failed === true,
+        linkToPoses: auxNotice.linkToPoses === true,
+      };
+    }
+    if (poseExtract.notice !== null && router.screen !== "poses") {
+      return {
+        source: "pose" as const,
+        text: poseExtract.notice.text,
+        failed: poseExtract.notice.failed,
+        linkToPoses: poseExtract.notice.linkToPoses === true,
+      };
+    }
+    return null;
+  });
+
+  function dismissToast() {
+    if (activeToast?.source === "aux") {
+      auxNotice = null;
+    } else if (activeToast?.source === "pose") {
+      poseExtract.dismiss();
+    }
+  }
 
   async function startPoseExtract(pictureId: number) {
     auxNotice = null;
     try {
       const job = await extractPoseFromPicture(pictureId);
-      auxNotice = {
-        text: `画像 #${pictureId} の 3D ポーズ抽出を開始しました（ジョブ #${job.id}）。`,
-        linkToPoses: true,
-      };
+      poseExtract.track(job, { linkToPoses: true });
     } catch (error) {
       auxNotice = {
         text: `3D ポーズ抽出を開始できませんでした: ${error instanceof Error ? error.message : String(error)}`,
+        failed: true,
       };
     }
   }
@@ -562,6 +601,7 @@
     } catch (error) {
       auxNotice = {
         text: `ターンアラウンドを開始できませんでした: ${error instanceof Error ? error.message : String(error)}`,
+        failed: true,
       };
     }
   }
@@ -1203,15 +1243,19 @@
   />
 {/if}
 
-{#if auxNotice !== null}
-  <div class="aux-toast" role="status">
-    <span>{auxNotice.text}</span>
-    {#if auxNotice.linkToPoses}
+{#if activeToast !== null}
+  <div
+    class="aux-toast"
+    class:failed={activeToast.failed}
+    role={activeToast.failed ? "alert" : "status"}
+  >
+    <span>{activeToast.text}</span>
+    {#if activeToast.linkToPoses}
       <button
         type="button"
         class="btn small"
         onclick={() => {
-          auxNotice = null;
+          dismissToast();
           closeViewer();
           go("poses");
         }}
@@ -1223,7 +1267,7 @@
       type="button"
       class="btn small"
       aria-label="通知を閉じる"
-      onclick={() => (auxNotice = null)}
+      onclick={dismissToast}
     >
       ×
     </button>
@@ -1411,6 +1455,10 @@
     color: var(--c-on-surface)
     font-size: var(--fs-sm)
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25)
+
+    &.failed
+      border-color: var(--c-danger)
+      color: var(--c-danger)
 
   // a narrow window lets the end of the page come above the panel at the bottom
   @media (max-width: 1023px)

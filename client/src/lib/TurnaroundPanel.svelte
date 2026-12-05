@@ -2,7 +2,7 @@
   // Reusable 360-degree turnaround & VGGT geometry estimation panel.
   // Lists turnarounds, shows Step 1 / VGGT progress, previews extracted frames,
   // and lets the user run/re-run VGGT, cancel, or delete.
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
 
   import {
     cancelTurnaround,
@@ -13,8 +13,11 @@
     turnaroundFrameUrl,
     type Turnaround,
   } from "./api";
+  import { feed } from "./feed.svelte";
   import { models } from "./models.svelte";
   import { toolUnavailableReason } from "./tools";
+
+  const POLL_MS = 2000;
 
   let {
     onselect,
@@ -33,6 +36,15 @@
   const vggtUnavailable = $derived(
     toolUnavailableReason(models.tools, "vggt-geometry"),
   );
+  const hasActive = $derived(
+    items.some(
+      (t) =>
+        t.state === "waiting" ||
+        t.state === "running" ||
+        t.vggt_state === "waiting" ||
+        t.vggt_state === "running",
+    ),
+  );
 
   async function load() {
     loading = true;
@@ -46,8 +58,39 @@
     }
   }
 
+  async function refresh() {
+    try {
+      items = await fetchTurnarounds();
+    } catch {
+      // Transient background refresh failures retry on the next tick or queue update.
+    }
+  }
+
   onMount(() => {
     void load();
+  });
+
+  // Refresh immediately when the queue long-poll reports a new server-side change.
+  let lastReads = feed.reads;
+  $effect(() => {
+    const reads = feed.reads;
+    untrack(() => {
+      if (reads !== lastReads) {
+        lastReads = reads;
+        void refresh();
+      }
+    });
+  });
+
+  // Poll while any turnaround Step 1 or VGGT job is waiting or running.
+  $effect(() => {
+    if (!hasActive) {
+      return;
+    }
+    const timer = setInterval(() => {
+      void refresh();
+    }, POLL_MS);
+    return () => clearInterval(timer);
   });
 
   function stateLabel(state: string): string {

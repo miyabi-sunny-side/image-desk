@@ -23,6 +23,7 @@ import type {
   LoraSearchResult,
   JobState,
   Model,
+  Model3d,
   SetCategory,
   TagDetail,
   TagProgress,
@@ -243,6 +244,8 @@ export class FakeDesk {
   inpaint = true;
   /** The characters, the last changed first. */
   characters: Character[] = [];
+  /** The 3D character models, newest first. */
+  models3d: Model3d[] = [];
   /** The tools that do one thing with a picture of the shelf. */
   tools: Tool[] = [
     {
@@ -1740,6 +1743,14 @@ export class FakeDesk {
     const kept = this.#kept(route, id, searchParams, body, init.signal);
     if (kept !== null) {
       return kept;
+    }
+    if (route === "GET /api/models-3d") {
+      const charParam = searchParams.get("character_id");
+      const filtered =
+        charParam !== null && charParam !== ""
+          ? this.models3d.filter((m) => m.character_id === Number(charParam))
+          : this.models3d;
+      return json({ models: structuredClone(filtered) });
     }
     const persons = this.#persons(route, id, body);
     if (persons !== null) {

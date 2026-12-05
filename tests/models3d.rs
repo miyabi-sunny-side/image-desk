@@ -29,6 +29,8 @@ files:
   hunyuan3d/hunyuan3d-2mv.safetensors: {model}
   unirig/unirig.safetensors: {model}
   make_it_animatable/mia.safetensors: {model}
+  diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors: {model}
+  loras/turnaround-360.safetensors: {lora}
 tools:
   - id: trellis2
     kind: trellis2
@@ -46,8 +48,15 @@ tools:
     kind: make-it-animatable
     name: Make-It-Animatable
     files: [{{path: make_it_animatable/mia.safetensors}}]
+  - id: turnaround
+    kind: minimini-h3-turnaround
+    name: MiniMini-H3 360
+    files:
+      - path: diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors
+      - path: loras/turnaround-360.safetensors
 ",
         model = file("model"),
+        lora = file("lora"),
     )
 }
 
@@ -74,6 +83,21 @@ const LISTS_FULL: &[Listed] = &[
         &["mia.safetensors"],
     ),
     ("MakeItAnimatableRig", "mesh_path", &[]),
+    (
+        "UNETLoader",
+        "unet_name",
+        &["minimini-h3-fl2va-svdq-v1.0.safetensors"],
+    ),
+    (
+        "OrbitX2VLoadH3UNET",
+        "unet_name",
+        &["minimini-h3-fl2va-svdq-v1.0.safetensors"],
+    ),
+    (
+        "LoraLoaderModelOnly",
+        "lora_name",
+        &["turnaround-360.safetensors"],
+    ),
 ];
 
 fn png() -> Vec<u8> {
@@ -254,4 +278,155 @@ async fn models_3d_import_crud_generate_and_rerig_work() {
     for id in painter.prompts() {
         let _ = painter.graph(&id);
     }
+}
+
+async fn assert_turnaround_generate_validation(http: &reqwest::Client, server: &Server) {
+    let missing_ta = http
+        .post(server.url("/api/models-3d/generate"))
+        .json(&json!({
+            "name": "Missing TA Model",
+            "turnaround_id": 999_999,
+            "mesh_backend": "trellis2",
+            "rig_backend": "unirig"
+        }))
+        .send()
+        .await
+        .expect("missing ta");
+    assert_eq!(
+        missing_ta.status(),
+        404,
+        "nonexistent turnaround returns 404"
+    );
+
+    let pic: Value = http
+        .post(server.url("/api/imports?name=ref2.png"))
+        .header("content-type", "image/png")
+        .body(png())
+        .send()
+        .await
+        .expect("import pic")
+        .json()
+        .await
+        .expect("pic json");
+    let pic_id = pic["id"].as_i64().expect("pic id");
+
+    let ta: Value = http
+        .post(server.url("/api/turnarounds"))
+        .json(&json!({ "picture": pic_id, "frame_count": 8, "run_vggt": false }))
+        .send()
+        .await
+        .expect("create turnaround")
+        .json()
+        .await
+        .expect("ta json");
+    let ta_id = ta["id"].as_i64().expect("ta id");
+    assert_eq!(
+        ta["state"], "waiting",
+        "newly created turnaround is waiting"
+    );
+
+    let incomplete_ta = http
+        .post(server.url("/api/models-3d/generate"))
+        .json(&json!({
+            "name": "Incomplete TA Model",
+            "turnaround_id": ta_id,
+            "mesh_backend": "trellis2",
+            "rig_backend": "unirig"
+        }))
+        .send()
+        .await
+        .expect("incomplete ta");
+    assert_eq!(
+        incomplete_ta.status(),
+        409,
+        "incomplete turnaround is refused with 409"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rig_validates_existence_and_active_state_and_generate_validates_turnaround() {
+    let (_home, painter, server) = start_env(LISTS_FULL).await;
+    let http = reqwest::Client::new();
+
+    // Pause worker so queued jobs stay inspectable.
+    let hold = http
+        .put(server.url("/api/hold"))
+        .json(&json!({ "by": "test", "reason": "pause worker" }))
+        .send()
+        .await
+        .expect("hold");
+    assert!(hold.status().is_success());
+
+    // 1. Nonexistent model ID on /rig returns 404 (not 409).
+    let missing_rig = http
+        .post(server.url("/api/models-3d/999999/rig"))
+        .json(&json!({ "rig_backend": "unirig" }))
+        .send()
+        .await
+        .expect("missing rig");
+    assert_eq!(missing_rig.status(), 404);
+
+    // 2. Imported rigged FBX has has_raw=false and refuses /rig with 409.
+    let fbx_resp = http
+        .post(server.url("/api/models-3d/import?filename=avatar.fbx&name=RiggedFbx"))
+        .header("content-type", "application/octet-stream")
+        .body(b"Kaydara FBX Binary  \0\x1a\x00".to_vec())
+        .send()
+        .await
+        .expect("import fbx");
+    assert_eq!(fbx_resp.status(), 201);
+    let fbx: Value = fbx_resp.json().await.expect("fbx json");
+    let fbx_id = fbx["id"].as_i64().expect("fbx id");
+    assert_eq!(fbx["has_raw"], false);
+    let fbx_rerig = http
+        .post(server.url(&format!("/api/models-3d/{fbx_id}/rig")))
+        .json(&json!({ "rig_backend": "unirig" }))
+        .send()
+        .await
+        .expect("fbx rerig");
+    assert_eq!(fbx_rerig.status(), 409);
+
+    // 3. Imported unrigged GLB has has_raw=true; once queued for rigging, a second /rig returns 409
+    //    and does not overwrite its rig_backend.
+    let glb_resp = http
+        .post(server.url("/api/models-3d/import?filename=raw.glb&name=RawGlb"))
+        .header("content-type", "application/octet-stream")
+        .body(b"glTF\x02\x00\x00\x00{\"asset\":{\"version\":\"2.0\"}}".to_vec())
+        .send()
+        .await
+        .expect("import glb");
+    assert_eq!(glb_resp.status(), 201);
+    let glb: Value = glb_resp.json().await.expect("glb json");
+    let glb_id = glb["id"].as_i64().expect("glb id");
+    assert_eq!(glb["has_raw"], true);
+
+    let first_rig = http
+        .post(server.url(&format!("/api/models-3d/{glb_id}/rig")))
+        .json(&json!({ "rig_backend": "unirig" }))
+        .send()
+        .await
+        .expect("first rig");
+    assert_eq!(first_rig.status(), 202);
+
+    let dup_rig = http
+        .post(server.url(&format!("/api/models-3d/{glb_id}/rig")))
+        .json(&json!({ "rig_backend": "make-it-animatable" }))
+        .send()
+        .await
+        .expect("dup rig");
+    assert_eq!(dup_rig.status(), 409);
+    let fetched: Value = http
+        .get(server.url(&format!("/api/models-3d/{glb_id}")))
+        .send()
+        .await
+        .expect("get model")
+        .json()
+        .await
+        .expect("model json");
+    assert_eq!(fetched["state"], "rigging");
+    assert_eq!(fetched["rig_backend"], "unirig");
+
+    assert_turnaround_generate_validation(&http, &server).await;
+
+    assert!(painter.prompts().is_empty());
 }

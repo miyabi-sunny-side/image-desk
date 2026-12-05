@@ -25,6 +25,9 @@ pub struct Model3d {
     pub rig_backend: String,
     pub format: String,
     pub rigged: bool,
+    /// Whether `raw.glb` exists on disk (required for re-rigging). Populated by [`crate::jobs::Jobs`].
+    #[serde(default)]
+    pub has_raw: bool,
     pub state: String,
     pub error: Option<String>,
     pub created: i64,
@@ -101,6 +104,7 @@ fn read_model(row: &Row) -> rusqlite::Result<Model3d> {
         rig_backend: row.get("rig_backend")?,
         format: row.get("format")?,
         rigged: rigged != 0,
+        has_raw: false,
         state: row.get("state")?,
         error: row.get("error")?,
         created: row.get("created")?,
@@ -356,18 +360,25 @@ pub fn delete(conn: &Connection, id: i64) -> Result<(), Refused> {
 }
 
 /// Queues Step 2 (re-rigging) with `rig_backend` (`unirig` or `make-it-animatable`).
+/// Refuses models currently in an active processing state (`waiting`, `meshing`, `rigging`).
 ///
 /// # Errors
 ///
-/// [`Refused::NotFound`] or [`Refused::Failed`].
+/// [`Refused::NotFound`], [`Refused::Conflict`], or [`Refused::Failed`].
 pub fn queue_rig(
     conn: &Connection,
     id: i64,
     rig_backend: &str,
     now: i64,
 ) -> Result<Model3d, Refused> {
-    if get(conn, id)?.is_none() {
+    let Some(current) = get(conn, id)? else {
         return Err(Refused::NotFound(format!("there is no 3D model {id}")));
+    };
+    if matches!(current.state.as_str(), "waiting" | "meshing" | "rigging") {
+        return Err(Refused::Conflict(format!(
+            "3D model {id} is currently `{}` and cannot be re-rigged",
+            current.state
+        )));
     }
     conn.execute(
         "UPDATE models_3d SET rig_backend = ?1, state = 'rigging', error = NULL, updated = ?2 \
@@ -559,5 +570,57 @@ mod tests {
 
         delete(&conn, created.id).unwrap();
         assert!(get(&conn, created.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn queue_rig_rejects_missing_id_and_active_processing_states() {
+        let conn = db::memory();
+        assert!(matches!(
+            queue_rig(&conn, 999, "unirig", 10),
+            Err(Refused::NotFound(_))
+        ));
+
+        let created = create_generated(
+            &conn,
+            &NewGenerated {
+                name: "Active Model",
+                reading: "",
+                character_id: None,
+                source_picture: Some(1),
+                source_turnaround: None,
+                mesh_backend: "trellis2",
+                rig_backend: "unirig",
+            },
+            10,
+        )
+        .unwrap();
+        // Waiting cannot be overwritten into rigging
+        assert!(matches!(
+            queue_rig(&conn, created.id, "make-it-animatable", 20),
+            Err(Refused::Conflict(_))
+        ));
+
+        // Meshing cannot be overwritten into rigging
+        let _ = claim_next_meshing(&conn, 30).unwrap().unwrap();
+        assert!(matches!(
+            queue_rig(&conn, created.id, "make-it-animatable", 40),
+            Err(Refused::Conflict(_))
+        ));
+
+        // Rigging cannot be overwritten into rigging again
+        let _ = finish_meshing(&conn, created.id, 50).unwrap();
+        assert!(matches!(
+            queue_rig(&conn, created.id, "make-it-animatable", 60),
+            Err(Refused::Conflict(_))
+        ));
+        let unchanged = get(&conn, created.id).unwrap().unwrap();
+        assert_eq!(unchanged.rig_backend, "unirig");
+        assert_eq!(unchanged.state, "rigging");
+
+        // Failed can be retried with another backend
+        fail(&conn, created.id, "boom", 70).unwrap();
+        let retried = queue_rig(&conn, created.id, "make-it-animatable", 80).unwrap();
+        assert_eq!(retried.state, "rigging");
+        assert_eq!(retried.rig_backend, "make-it-animatable");
     }
 }

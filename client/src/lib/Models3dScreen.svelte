@@ -2,7 +2,7 @@
   // 3D character model management screen (`/models-3d`): list/filter registered 3D models,
   // import `.glb` / `.fbx` / `.vrm`, generate via TRELLIS.2 / Hunyuan3D + UniRig /
   // Make-It-Animatable auto-rigging, re-rig, link character, download, delete, or open in PoseEditor.
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
 
   import {
     deleteModel3d,
@@ -16,6 +16,7 @@
     model3dFileUrl,
     model3dPreviewUrl,
     rigModel3d,
+    turnaroundFrameUrl,
     updateModel3d,
     type Character,
     type Final,
@@ -23,18 +24,31 @@
     type Turnaround,
   } from "./api";
   import ConfirmModal from "./ConfirmModal.svelte";
+  import { feed } from "./feed.svelte";
   import { models } from "./models.svelte";
-  import { openPoseEditorWithModel } from "./router.svelte";
+  import {
+    openPoseEditorWithModel,
+    router,
+    setModels3dCharacterFilter,
+  } from "./router.svelte";
   import { toolUnavailableReason } from "./tools";
+
+  const POLL_MS = 2000;
 
   let list = $state<Model3d[]>([]);
   let characters = $state<Character[]>([]);
-  let filterCharacter = $state<string>("");
+  let filterCharacter = $state<string>(
+    router.models3dCharacterId === null
+      ? ""
+      : String(router.models3dCharacterId),
+  );
   let loading = $state(true);
   let error = $state<string | null>(null);
   let notice = $state<string | null>(null);
   let importing = $state(false);
   let busyId = $state<number | null>(null);
+  let previewFallback = $state<Record<number, "source" | "empty">>({});
+  let fetchSeq = 0;
 
   // Generation modal state
   let creating = $state(false);
@@ -76,8 +90,35 @@
   const selectedRigUnavailable = $derived(
     genRigBackend === "unirig" ? unirigUnavailable : miaUnavailable,
   );
+  const hasActive = $derived(
+    list.some(
+      (m) =>
+        m.state === "waiting" || m.state === "meshing" || m.state === "rigging",
+    ),
+  );
+
+  function applyList(next: Model3d[]) {
+    const prevStates = new Map(list.map((m) => [m.id, m.state]));
+    let nextFallback: Record<number, "source" | "empty"> | null = null;
+    for (const item of next) {
+      const prev = prevStates.get(item.id);
+      if (
+        (prev === "waiting" || prev === "meshing") &&
+        (item.state === "rigging" || item.state === "ready") &&
+        previewFallback[item.id] !== undefined
+      ) {
+        nextFallback ??= { ...previewFallback };
+        delete nextFallback[item.id];
+      }
+    }
+    if (nextFallback !== null) {
+      previewFallback = nextFallback;
+    }
+    list = next;
+  }
 
   async function load() {
+    const seq = ++fetchSeq;
     loading = true;
     error = null;
     try {
@@ -87,18 +128,117 @@
         fetchModels3d(charId),
         fetchCharacters().catch(() => [] as Character[]),
       ]);
-      list = mList;
+      if (seq !== fetchSeq) return;
+      applyList(mList);
       characters = cList;
     } catch (e) {
+      if (seq !== fetchSeq) return;
       error = e instanceof Error ? e.message : String(e);
     } finally {
-      loading = false;
+      if (seq === fetchSeq) {
+        loading = false;
+      }
     }
+  }
+
+  async function refresh() {
+    const seq = ++fetchSeq;
+    try {
+      const charId =
+        filterCharacter === "" ? undefined : Number(filterCharacter);
+      const mList = await fetchModels3d(charId);
+      if (seq !== fetchSeq) return;
+      applyList(mList);
+      loading = false;
+    } catch {
+      // Transient background refresh failures are retried on the next tick or queue update.
+    }
+  }
+
+  function onFilterChange() {
+    const charId = filterCharacter === "" ? null : Number(filterCharacter);
+    setModels3dCharacterFilter(charId);
+    void load();
   }
 
   onMount(() => {
     void load();
   });
+
+  // Sync character filter when router query changes (e.g. Back/Forward or navigation from Characters).
+  $effect(() => {
+    const fromRouter =
+      router.models3dCharacterId === null
+        ? ""
+        : String(router.models3dCharacterId);
+    untrack(() => {
+      if (fromRouter !== filterCharacter) {
+        filterCharacter = fromRouter;
+        void load();
+      }
+    });
+  });
+
+  // Refresh immediately when the queue long-poll reports a new server-side change.
+  let lastReads = feed.reads;
+  $effect(() => {
+    const reads = feed.reads;
+    untrack(() => {
+      if (reads !== lastReads) {
+        lastReads = reads;
+        void refresh();
+      }
+    });
+  });
+
+  // Poll while any 3D model job is waiting, meshing, or rigging; stop automatically when settled.
+  $effect(() => {
+    if (!hasActive) {
+      return;
+    }
+    const timer = setInterval(() => {
+      void refresh();
+    }, POLL_MS);
+    return () => clearInterval(timer);
+  });
+
+  function canRerig(item: Model3d): boolean {
+    if (
+      item.state === "waiting" ||
+      item.state === "meshing" ||
+      item.state === "rigging"
+    ) {
+      return false;
+    }
+    if (item.has_raw !== undefined) {
+      return item.has_raw;
+    }
+    return item.mesh_backend !== "import" || !item.rigged;
+  }
+
+  function previewSrc(item: Model3d): string {
+    if (previewFallback[item.id] === "source") {
+      if (item.source_picture !== null) {
+        return finalSmall(item.source_picture);
+      }
+      if (item.source_turnaround !== null) {
+        return turnaroundFrameUrl(item.source_turnaround, 0);
+      }
+    }
+    return model3dPreviewUrl(item.id);
+  }
+
+  function onPreviewError(item: Model3d) {
+    const cur = previewFallback[item.id];
+    if (
+      cur === undefined &&
+      (item.source_picture !== null || item.source_turnaround !== null)
+    ) {
+      previewFallback = { ...previewFallback, [item.id]: "source" };
+    } else if (cur !== "empty") {
+      previewFallback = { ...previewFallback, [item.id]: "empty" };
+    }
+  }
 
   async function openCreateModal() {
     creating = true;
@@ -106,7 +246,7 @@
     notice = null;
     genName = "";
     genReading = "";
-    genCharacterId = "";
+    genCharacterId = filterCharacter;
     if (trellisUnavailable !== null && hunyuanUnavailable === null) {
       genMeshBackend = "hunyuan3d";
     }
@@ -267,7 +407,7 @@
       class="compact"
       aria-label="キャラクターで絞り込み"
       bind:value={filterCharacter}
-      onchange={() => void load()}
+      onchange={onFilterChange}
     >
       <option value="">すべてのキャラクター</option>
       {#each characters as char (char.id)}
@@ -549,17 +689,12 @@
       {#each list as item (item.id)}
         <li class="card model-item" data-model3d-id={item.id}>
           <div class="item-left">
-            {#if item.source_picture !== null}
+            {#if (item.source_picture !== null || item.source_turnaround !== null) && previewFallback[item.id] !== "empty"}
               <img
                 class="thumb"
-                src={model3dPreviewUrl(item.id)}
+                src={previewSrc(item)}
                 alt={item.name}
-                onerror={(e) => {
-                  const img = e.currentTarget as HTMLImageElement;
-                  if (item.source_picture !== null) {
-                    img.src = finalSmall(item.source_picture);
-                  }
-                }}
+                onerror={() => onPreviewError(item)}
               />
             {:else}
               <div class="thumb empty">{item.format.toUpperCase()}</div>
@@ -605,22 +740,24 @@
             >
               ポーズエディタで開く
             </button>
-            <button
-              type="button"
-              class="btn small"
-              data-rerig-model
-              disabled={busyId === item.id ||
-                (unirigUnavailable !== null && miaUnavailable !== null)}
-              onclick={() => {
-                rerigging = item;
-                rerigBackend =
-                  item.rig_backend === "unirig" && miaUnavailable === null
-                    ? "make-it-animatable"
-                    : "unirig";
-              }}
-            >
-              別方式でリギングし直す
-            </button>
+            {#if canRerig(item)}
+              <button
+                type="button"
+                class="btn small"
+                data-rerig-model
+                disabled={busyId === item.id ||
+                  (unirigUnavailable !== null && miaUnavailable !== null)}
+                onclick={() => {
+                  rerigging = item;
+                  rerigBackend =
+                    item.rig_backend === "unirig" && miaUnavailable === null
+                      ? "make-it-animatable"
+                      : "unirig";
+                }}
+              >
+                別方式でリギングし直す
+              </button>
+            {/if}
             <a
               class="btn small"
               href={model3dFileUrl(item.id)}

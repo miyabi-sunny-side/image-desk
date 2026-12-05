@@ -55,9 +55,29 @@ export function screenOf(path: string): Screen {
   return found?.[0] ?? "gacha";
 }
 
-const current = $state<{ screen: Screen; poseModelId: number | null }>({
-  screen: screenOf(window.location.pathname),
+/** Parses a positive integer `character_id` from a URL query string. */
+export function characterFilterOf(search: string): number | null {
+  const raw = new URLSearchParams(search).get("character_id");
+  if (raw === null || !/^\d+$/.test(raw)) {
+    return null;
+  }
+  const id = Number(raw);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+const initialScreen = screenOf(window.location.pathname);
+
+const current = $state<{
+  screen: Screen;
+  poseModelId: number | null;
+  models3dCharacterId: number | null;
+}>({
+  screen: initialScreen,
   poseModelId: null,
+  models3dCharacterId:
+    initialScreen === "models3d"
+      ? characterFilterOf(window.location.search)
+      : null,
 });
 
 /** The screen shown. */
@@ -68,6 +88,10 @@ export const router = {
   /** Optional 3D model ID to pre-select when opening the Pose Editor. */
   get poseModelId(): number | null {
     return current.poseModelId;
+  },
+  /** Optional character ID filter for the 3D models screen. */
+  get models3dCharacterId(): number | null {
+    return current.models3dCharacterId;
   },
 };
 
@@ -84,12 +108,37 @@ export function consumePoseModelId(): number | null {
   return id;
 }
 
+/** Opens the 3D Models screen filtered by `characterId`, preserving it in the URL query. */
+export function openModels3dForCharacter(characterId: number): void {
+  const target = `${PATHS.models3d}?character_id=${characterId}`;
+  window.history.pushState({}, "", target);
+  current.models3dCharacterId = characterId;
+  current.screen = "models3d";
+  window.scrollTo?.(0, 0);
+}
+
+/** Updates the character filter in router state and URL query while on the 3D Models screen. */
+export function setModels3dCharacterFilter(characterId: number | null): void {
+  current.models3dCharacterId = characterId;
+  if (current.screen === "models3d") {
+    const target =
+      characterId === null
+        ? PATHS.models3d
+        : `${PATHS.models3d}?character_id=${characterId}`;
+    window.history.replaceState({}, "", target);
+  }
+}
+
 /** Shows `screen`, as a new step of the browser's history. */
 export function go(screen: Screen): void {
-  if (screen === current.screen) {
+  if (
+    screen === current.screen &&
+    !(screen === "models3d" && current.models3dCharacterId !== null)
+  ) {
     return;
   }
   window.history.pushState({}, "", PATHS[screen]);
+  current.models3dCharacterId = null;
   current.screen = screen;
   window.scrollTo?.(0, 0);
 }
@@ -97,7 +146,10 @@ export function go(screen: Screen): void {
 /** Follows the browser's Back and Forward. */
 export function follow(): () => void {
   const moved = () => {
-    current.screen = screenOf(window.location.pathname);
+    const next = screenOf(window.location.pathname);
+    current.screen = next;
+    current.models3dCharacterId =
+      next === "models3d" ? characterFilterOf(window.location.search) : null;
   };
   window.addEventListener("popstate", moved);
   return () => window.removeEventListener("popstate", moved);

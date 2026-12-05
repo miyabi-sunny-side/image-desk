@@ -14,7 +14,7 @@
   import CharacterEditor from "./CharacterEditor.svelte";
   import ConfirmModal from "./ConfirmModal.svelte";
   import Icon from "./Icon.svelte";
-  import { go } from "./router.svelte";
+  import { openModels3dForCharacter } from "./router.svelte";
   import { onDate } from "./words";
 
   let characters = $state<Character[]>([]);
@@ -140,7 +140,8 @@
                 <button
                   type="button"
                   class="link-3d"
-                  onclick={() => go("models3d")}
+                  data-character-models3d
+                  onclick={() => openModels3dForCharacter(character.id)}
                 >
                   3Dモデル {linkedModels.filter(
                     (m) => m.character_id === character.id,
@@ -231,4 +232,15 @@
     line-clamp: 1
     color: var(--c-muted)
     font-size: var(--fs-sm)
+
+  .link-3d
+    padding: 0
+    border: none
+    background: transparent
+    color: var(--c-link)
+    font: inherit
+    cursor: pointer
+
+    &:hover
+      text-decoration: underline
 </style>

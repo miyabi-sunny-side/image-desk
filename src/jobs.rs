@@ -1265,11 +1265,13 @@ impl Jobs {
     ///
     /// [`Refused::NotFound`] or [`Refused::Failed`].
     pub fn delete_turnaround(&self, id: i64) -> Result<(), Refused> {
-        crate::turnarounds::delete(&self.db(), id)?;
+        let db = self.db();
+        crate::turnarounds::delete(&db, id)?;
         let dir = self.turnaround_dir(id);
         if dir.exists() {
             let _ = std::fs::remove_dir_all(&dir);
         }
+        drop(db);
         self.changed();
         Ok(())
     }
@@ -1313,16 +1315,26 @@ impl Jobs {
     }
 
     /// Completes Step 1 for turnaround `id`, writing frames to `<state>/turnarounds/{id}/frames/`.
+    /// Refuses to write files if the record was deleted or cancelled while running.
     ///
     /// # Errors
     ///
-    /// [`Refused::NotFound`] or [`Refused::Failed`].
+    /// [`Refused::NotFound`], [`Refused::Conflict`], or [`Refused::Failed`].
     pub fn finish_turnaround_step1(
         &self,
         id: i64,
         video_file: Option<&str>,
         frames: &[Vec<u8>],
     ) -> Result<crate::turnarounds::Turnaround, Refused> {
+        let db = self.db();
+        let Some(current) = crate::turnarounds::get(&db, id)? else {
+            return Err(Refused::NotFound(format!("there is no turnaround {id}")));
+        };
+        if current.state != "running" {
+            return Err(Refused::Conflict(format!(
+                "turnaround {id} is no longer running"
+            )));
+        }
         let dir = self.turnaround_dir(id);
         let mut rel_paths = Vec::with_capacity(frames.len());
         for (idx, bytes) in frames.iter().enumerate() {
@@ -1330,7 +1342,8 @@ impl Jobs {
             write(&dir.join(&rel), bytes).map_err(|e| Refused::Failed(e.to_string()))?;
             rel_paths.push(rel);
         }
-        let item = crate::turnarounds::finish_step1(&self.db(), id, video_file, &rel_paths, now())?;
+        let item = crate::turnarounds::finish_step1(&db, id, video_file, &rel_paths, now())?;
+        drop(db);
         self.changed();
         Ok(item)
     }
@@ -1361,10 +1374,11 @@ impl Jobs {
 
     /// Completes Step 2 (VGGT) for turnaround `id`, saving cameras JSON, PLY pointcloud, and
     /// optional depth maps under `<state>/turnarounds/{id}/vggt/`.
+    /// Refuses to write files if the record was deleted or cancelled while running.
     ///
     /// # Errors
     ///
-    /// [`Refused::NotFound`] or [`Refused::Failed`].
+    /// [`Refused::NotFound`], [`Refused::Conflict`], or [`Refused::Failed`].
     pub fn finish_turnaround_vggt(
         &self,
         id: i64,
@@ -1372,6 +1386,15 @@ impl Jobs {
         pointcloud_ply: Option<&[u8]>,
         depth_maps: &[Vec<u8>],
     ) -> Result<crate::turnarounds::Turnaround, Refused> {
+        let db = self.db();
+        let Some(current) = crate::turnarounds::get(&db, id)? else {
+            return Err(Refused::NotFound(format!("there is no turnaround {id}")));
+        };
+        if current.vggt_state != "running" {
+            return Err(Refused::Conflict(format!(
+                "turnaround {id} VGGT is no longer running"
+            )));
+        }
         let dir = self.turnaround_dir(id);
         let cameras_rel = if let Some(bytes) = cameras_json {
             let rel = "vggt/cameras.json";
@@ -1391,8 +1414,8 @@ impl Jobs {
             let rel = format!("vggt/depth_{idx:03}.png");
             write(&dir.join(rel), bytes).map_err(|e| Refused::Failed(e.to_string()))?;
         }
-        let item =
-            crate::turnarounds::finish_vggt(&self.db(), id, cameras_rel, pointcloud_rel, now())?;
+        let item = crate::turnarounds::finish_vggt(&db, id, cameras_rel, pointcloud_rel, now())?;
+        drop(db);
         self.changed();
         Ok(item)
     }
@@ -1452,6 +1475,11 @@ impl Jobs {
         })
     }
 
+    fn with_model_3d_files(&self, mut item: crate::models3d::Model3d) -> crate::models3d::Model3d {
+        item.has_raw = self.model3d_dir(item.id).join("raw.glb").is_file();
+        item
+    }
+
     /// Lists 3D models, optionally filtered by `character_id`.
     ///
     /// # Errors
@@ -1461,7 +1489,11 @@ impl Jobs {
         &self,
         character_id: Option<i64>,
     ) -> Result<Vec<crate::models3d::Model3d>, Refused> {
-        crate::models3d::list(&self.db(), character_id)
+        let items = crate::models3d::list(&self.db(), character_id)?;
+        Ok(items
+            .into_iter()
+            .map(|item| self.with_model_3d_files(item))
+            .collect())
     }
 
     /// Fetches 3D model `id`.
@@ -1470,7 +1502,7 @@ impl Jobs {
     ///
     /// [`Refused::Failed`] on database error.
     pub fn model_3d(&self, id: i64) -> Result<Option<crate::models3d::Model3d>, Refused> {
-        crate::models3d::get(&self.db(), id)
+        Ok(crate::models3d::get(&self.db(), id)?.map(|item| self.with_model_3d_files(item)))
     }
 
     /// Queues a new 3D model generation job (`meshing` -> `rigging`).
@@ -1488,15 +1520,26 @@ impl Jobs {
         {
             return Err(Refused::NotFound(format!("there is no picture {pic}")));
         }
-        if let Some(ta) = input.source_turnaround
-            && crate::turnarounds::get(&db, ta)?.is_none()
-        {
-            return Err(Refused::NotFound(format!("there is no turnaround {ta}")));
+        if let Some(ta_id) = input.source_turnaround {
+            let Some(ta) = crate::turnarounds::get(&db, ta_id)? else {
+                return Err(Refused::NotFound(format!("there is no turnaround {ta_id}")));
+            };
+            if ta.state != "done" || ta.frames.is_empty() {
+                return Err(Refused::Conflict(format!(
+                    "turnaround {ta_id} must be done with extracted frames before generating a 3D model"
+                )));
+            }
+            let dir = self.turnaround_dir(ta_id);
+            if ta.frames.iter().any(|rel| !dir.join(rel).is_file()) {
+                return Err(Refused::Conflict(format!(
+                    "turnaround {ta_id} is missing extracted frame files"
+                )));
+            }
         }
         let item = crate::models3d::create_generated(&db, input, now())?;
         drop(db);
         self.changed();
-        Ok(item)
+        Ok(self.with_model_3d_files(item))
     }
 
     /// Imports an external `.glb`, `.fbx`, or `.vrm` file and stores it in `<state>/models3d/{id}/`.
@@ -1536,7 +1579,7 @@ impl Jobs {
             return Err(Refused::Failed(err.to_string()));
         }
         self.changed();
-        Ok(item)
+        Ok(self.with_model_3d_files(item))
     }
 
     /// Updates 3D model `id` metadata.
@@ -1551,7 +1594,7 @@ impl Jobs {
     ) -> Result<crate::models3d::Model3d, Refused> {
         let item = crate::models3d::update(&self.db(), id, patch, now())?;
         self.changed();
-        Ok(item)
+        Ok(self.with_model_3d_files(item))
     }
 
     /// Deletes 3D model `id` and removes `<state>/models3d/{id}/`.
@@ -1560,34 +1603,50 @@ impl Jobs {
     ///
     /// [`Refused::NotFound`] or [`Refused::Failed`].
     pub fn delete_model_3d(&self, id: i64) -> Result<(), Refused> {
-        crate::models3d::delete(&self.db(), id)?;
+        let db = self.db();
+        crate::models3d::delete(&db, id)?;
         let dir = self.model3d_dir(id);
         if dir.exists() {
             let _ = std::fs::remove_dir_all(&dir);
         }
+        drop(db);
         self.changed();
         Ok(())
     }
 
     /// Queues Step 2 (re-rigging) for 3D model `id` using its saved `raw.glb`.
+    /// Checks DB existence first (returning 404 when absent), refuses active processing states,
+    /// and verifies `raw.glb` exists on disk.
     ///
     /// # Errors
     ///
-    /// [`Refused::NotFound`], [`Refused::Conflict`] if `raw.glb` is absent, or [`Refused::Failed`].
+    /// [`Refused::NotFound`], [`Refused::Conflict`] if active or `raw.glb` is absent, or
+    /// [`Refused::Failed`].
     pub fn queue_model_3d_rig(
         &self,
         id: i64,
         rig_backend: &str,
     ) -> Result<crate::models3d::Model3d, Refused> {
+        let db = self.db();
+        let Some(current) = crate::models3d::get(&db, id)? else {
+            return Err(Refused::NotFound(format!("there is no 3D model {id}")));
+        };
+        if matches!(current.state.as_str(), "waiting" | "meshing" | "rigging") {
+            return Err(Refused::Conflict(format!(
+                "3D model {id} is currently `{}` and cannot be re-rigged",
+                current.state
+            )));
+        }
         let raw_path = self.model3d_dir(id).join("raw.glb");
-        if !raw_path.exists() {
+        if !raw_path.is_file() {
             return Err(Refused::Conflict(
                 "model has no raw.glb mesh to re-rig".into(),
             ));
         }
-        let item = crate::models3d::queue_rig(&self.db(), id, rig_backend, now())?;
+        let item = crate::models3d::queue_rig(&db, id, rig_backend, now())?;
+        drop(db);
         self.changed();
-        Ok(item)
+        Ok(self.with_model_3d_files(item))
     }
 
     /// Claims the next 3D model needing Step 1 (mesh generation).
@@ -1600,28 +1659,39 @@ impl Jobs {
         if item.is_some() {
             self.changed();
         }
-        Ok(item)
+        Ok(item.map(|item| self.with_model_3d_files(item)))
     }
 
     /// Saves `raw.glb` (and optional `preview.webp`) and completes Step 1 for 3D model `id`.
+    /// Refuses to write files if the record was deleted or left `meshing` state.
     ///
     /// # Errors
     ///
-    /// [`Refused::NotFound`] or [`Refused::Failed`].
+    /// [`Refused::NotFound`], [`Refused::Conflict`], or [`Refused::Failed`].
     pub fn finish_model_3d_meshing(
         &self,
         id: i64,
         raw_glb: &[u8],
         preview_webp: Option<&[u8]>,
     ) -> Result<crate::models3d::Model3d, Refused> {
+        let db = self.db();
+        let Some(current) = crate::models3d::get(&db, id)? else {
+            return Err(Refused::NotFound(format!("there is no 3D model {id}")));
+        };
+        if current.state != "meshing" {
+            return Err(Refused::Conflict(format!(
+                "3D model {id} is no longer meshing"
+            )));
+        }
         let dir = self.model3d_dir(id);
         write(&dir.join("raw.glb"), raw_glb).map_err(|e| Refused::Failed(e.to_string()))?;
         if let Some(preview) = preview_webp {
             let _ = write(&dir.join("preview.webp"), preview);
         }
-        let item = crate::models3d::finish_meshing(&self.db(), id, now())?;
+        let item = crate::models3d::finish_meshing(&db, id, now())?;
+        drop(db);
         self.changed();
-        Ok(item)
+        Ok(self.with_model_3d_files(item))
     }
 
     /// Claims the next 3D model needing Step 2 (auto-rigging).
@@ -1630,26 +1700,41 @@ impl Jobs {
     ///
     /// [`Refused::Failed`] on database error.
     pub fn next_model_3d_rigging(&self) -> Result<Option<crate::models3d::Model3d>, Refused> {
-        crate::models3d::claim_next_rigging(&self.db())
+        Ok(crate::models3d::claim_next_rigging(&self.db())?
+            .map(|item| self.with_model_3d_files(item)))
     }
 
     /// Saves `rigged.<format>` and completes Step 2 for 3D model `id`.
+    /// Refuses to write files if the record was deleted or left `rigging` state.
     ///
     /// # Errors
     ///
-    /// [`Refused::NotFound`] or [`Refused::Failed`].
+    /// [`Refused::NotFound`], [`Refused::Conflict`], or [`Refused::Failed`].
     pub fn finish_model_3d_rigging(
         &self,
         id: i64,
         format: &str,
         bytes: &[u8],
     ) -> Result<crate::models3d::Model3d, Refused> {
+        let db = self.db();
+        let Some(current) = crate::models3d::get(&db, id)? else {
+            return Err(Refused::NotFound(format!("there is no 3D model {id}")));
+        };
+        if current.state != "rigging" {
+            return Err(Refused::Conflict(format!(
+                "3D model {id} is no longer rigging"
+            )));
+        }
         let dir = self.model3d_dir(id);
         write(&dir.join(format!("rigged.{format}")), bytes)
             .map_err(|e| Refused::Failed(e.to_string()))?;
-        let item = crate::models3d::finish_rigging(&self.db(), id, format, now())?;
+        if current.format != format {
+            let _ = std::fs::remove_file(dir.join(format!("rigged.{}", current.format)));
+        }
+        let item = crate::models3d::finish_rigging(&db, id, format, now())?;
+        drop(db);
         self.changed();
-        Ok(item)
+        Ok(self.with_model_3d_files(item))
     }
 
     /// Marks 3D model `id` as failed while keeping `raw.glb` intact.

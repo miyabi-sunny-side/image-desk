@@ -9,8 +9,10 @@
     Refused,
     changeCharacter,
     createCharacter,
+    fetchModels3d,
     finalSmall,
     type Character,
+    type Model3d,
   } from "./api";
   import { appended, type Picked } from "./characters";
   import { edit } from "./edit.svelte";
@@ -21,6 +23,10 @@
   import { models } from "./models.svelte";
   import { kept } from "./prompting";
   import PromptField from "./PromptField.svelte";
+  import {
+    openModels3dForCharacter,
+    openPoseEditorWithModel,
+  } from "./router.svelte";
   import ShelfPicker from "./ShelfPicker.svelte";
 
   let {
@@ -52,10 +58,73 @@
   let saving = $state(false);
   let picking = $state(false);
   let list = $state<HTMLElement | undefined>();
+  let linkedModels = $state<Model3d[]>([]);
+  let modelsLoading = $state(start.character !== null);
 
   $effect(() => {
     void tick().then(() => document.getElementById("character-name")?.focus());
   });
+
+  $effect(() => {
+    const charId = start.character?.id;
+    if (charId === undefined) {
+      return;
+    }
+    let cancelled = false;
+    modelsLoading = true;
+    void fetchModels3d(charId)
+      .then((items) => {
+        if (!cancelled) {
+          linkedModels = items;
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          linkedModels = [];
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          modelsLoading = false;
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  function modelStateLabel(state: string): string {
+    switch (state) {
+      case "waiting":
+        return "待機中";
+      case "meshing":
+        return "メッシュ生成中";
+      case "rigging":
+        return "リギング中";
+      case "ready":
+        return "利用可能";
+      case "failed":
+        return "失敗";
+      case "cancelled":
+        return "中止";
+      default:
+        return state;
+    }
+  }
+
+  function openInModels3d() {
+    if (start.character === null) {
+      return;
+    }
+    const id = start.character.id;
+    onclose(null);
+    openModels3dForCharacter(id);
+  }
+
+  function openInPoseEditor(modelId: number) {
+    onclose(null);
+    openPoseEditorWithModel(modelId);
+  }
 
   let form = $state<HTMLFormElement | undefined>();
 
@@ -338,6 +407,53 @@
       <label class="label" for="character-memo">メモ</label>
       <textarea id="character-memo" rows="2" bind:value={memo}></textarea>
     </div>
+
+    {#if start.character !== null}
+      <fieldset class="bundle">
+        <div class="head">
+          <legend class="label">
+            紐づく 3D モデル<span class="count">{linkedModels.length}件</span>
+          </legend>
+          <button
+            class="btn compact"
+            type="button"
+            data-open-models3d
+            onclick={openInModels3d}
+          >
+            3D モデル管理で開く
+          </button>
+        </div>
+        {#if modelsLoading}
+          <p class="muted">読み込み中…</p>
+        {:else if linkedModels.length === 0}
+          <p class="muted">紐づく 3D モデルはまだありません</p>
+        {:else}
+          <ul class="rows linked-models">
+            {#each linkedModels as model (model.id)}
+              <li data-linked-model3d={model.id}>
+                <div class="model-meta">
+                  <span class="model-name">{model.name}</span>
+                  <span class="muted">
+                    {modelStateLabel(model.state)} ・ {model.format.toUpperCase()}
+                    ・ {model.rigged ? "リグ済み" : "未リグ"}
+                  </span>
+                </div>
+                {#if model.state === "ready" && model.rigged}
+                  <button
+                    class="btn compact"
+                    type="button"
+                    data-open-model-pose
+                    onclick={() => openInPoseEditor(model.id)}
+                  >
+                    ポーズエディタ
+                  </button>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </fieldset>
+    {/if}
   </form>
 
   <!-- what keeps it or calls it off: below what scrolls, seen in a low window as well -->
@@ -490,4 +606,19 @@
   .failed
     flex-basis: 100%
     margin: 0
+
+  .linked-models li
+    justify-content: space-between
+
+  .model-meta
+    display: flex
+    flex-direction: column
+    gap: 2px
+    min-width: 0
+
+  .model-name
+    font-weight: 500
+    overflow: hidden
+    text-overflow: ellipsis
+    white-space: nowrap
 </style>

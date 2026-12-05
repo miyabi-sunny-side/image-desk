@@ -93,6 +93,21 @@ pub enum Step {
     Unavailable(String),
 }
 
+/// What an auxiliary graph execution (pose extraction, turnaround, 3D mesh/rig) does next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuxStep {
+    /// Give the graph to `ComfyUI`.
+    Submit,
+    /// Ask `ComfyUI` where the prompt stands.
+    Look,
+    /// Read outputs from history, with any preview pictures `ComfyUI` showed.
+    Finish(Vec<Picture>),
+    /// The auxiliary job failed, for this reason.
+    Fail(String),
+    /// `ComfyUI` cannot be reached, for this reason: wait a while and [`Run::resume_aux`].
+    Unavailable(String),
+}
+
 /// How many times a prompt `ComfyUI` took is given again when it no longer knows of it,
 /// before the job fails.
 pub const LOST_MOST: u32 = 3;
@@ -204,6 +219,64 @@ impl Run {
     #[must_use]
     pub fn stops(&self) -> bool {
         self.queued != Queued::No
+    }
+
+    /// What an auxiliary job does first, and again once `ComfyUI` can be reached.
+    #[must_use]
+    pub fn resume_aux(&self) -> AuxStep {
+        match self.queued {
+            Queued::No => AuxStep::Submit,
+            Queued::Maybe | Queued::Yes => AuxStep::Look,
+        }
+    }
+
+    /// What an auxiliary job does after its graph was given to `ComfyUI`, by its answer.
+    pub fn sent_aux(&mut self, answer: Result<String, Unsent>) -> AuxStep {
+        match self.sent(answer) {
+            Step::Submit => AuxStep::Submit,
+            Step::Look => AuxStep::Look,
+            Step::Fetch(pic) => AuxStep::Finish(vec![pic]),
+            Step::Fail(why) => AuxStep::Fail(why),
+            Step::Unavailable(why) => AuxStep::Unavailable(why),
+        }
+    }
+
+    /// What an auxiliary job does after `ComfyUI` was asked where its prompt stands. Unlike
+    /// [`Self::looked`], `Progress::Done` with zero preview images still succeeds because
+    /// auxiliary graphs may emit only file or text outputs.
+    pub fn looked_aux(&mut self, answer: Result<Progress, String>) -> AuxStep {
+        let progress = match answer {
+            Ok(progress) => progress,
+            Err(why) => return AuxStep::Unavailable(why),
+        };
+        match progress {
+            Progress::Working => {
+                self.queued = Queued::Yes;
+                AuxStep::Look
+            }
+            Progress::Done(pictures) => AuxStep::Finish(pictures),
+            Progress::Failed(why) => AuxStep::Fail(why),
+            Progress::Unknown => {
+                if self.queued == Queued::Yes {
+                    self.lost += 1;
+                    if self.lost > LOST_MOST {
+                        return AuxStep::Fail(format!(
+                            "ComfyUI lost the prompt {} times after it took it",
+                            self.lost
+                        ));
+                    }
+                }
+                self.queued = Queued::No;
+                AuxStep::Submit
+            }
+        }
+    }
+
+    /// What an auxiliary job does when `ComfyUI` reported completion but the history entry is
+    /// already gone before outputs could be read.
+    pub fn gone_aux(&mut self) -> AuxStep {
+        self.queued = Queued::Yes;
+        self.looked_aux(Ok(Progress::Unknown))
     }
 }
 
@@ -464,5 +537,37 @@ mod tests {
         assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30, 30]);
         assert_eq!(backoff(0), Duration::from_secs(1));
         assert_eq!(backoff(u32::MAX), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn aux_run_resubmits_on_unknown_up_to_limit_and_allows_empty_done_images() {
+        let mut run = Run::fresh();
+        assert_eq!(run.resume_aux(), AuxStep::Submit);
+        for _ in 0..LOST_MOST {
+            assert_eq!(run.sent_aux(Ok("p".into())), AuxStep::Look);
+            assert_eq!(run.looked_aux(Ok(Progress::Unknown)), AuxStep::Submit);
+        }
+        assert_eq!(run.sent_aux(Ok("p".into())), AuxStep::Look);
+        assert!(matches!(
+            run.looked_aux(Ok(Progress::Unknown)),
+            AuxStep::Fail(why) if why.contains("lost")
+        ));
+
+        // Empty image outputs still finish for non-image auxiliary graphs.
+        let mut run = Run::fresh();
+        assert_eq!(run.sent_aux(Ok("p".into())), AuxStep::Look);
+        assert_eq!(
+            run.looked_aux(Ok(Progress::Done(vec![]))),
+            AuxStep::Finish(vec![])
+        );
+
+        // Transient failure during submit resyncs via Look before re-submitting.
+        let mut run = Run::fresh();
+        assert_eq!(
+            run.sent_aux(Err(Unsent::Unanswered("503".into()))),
+            AuxStep::Unavailable("503".into())
+        );
+        assert_eq!(run.resume_aux(), AuxStep::Look);
+        assert_eq!(run.looked_aux(Ok(Progress::Unknown)), AuxStep::Submit);
     }
 }

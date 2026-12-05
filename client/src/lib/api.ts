@@ -1584,6 +1584,8 @@ export interface Model3d {
   rig_backend: RigBackend;
   format: Model3dFormat;
   rigged: boolean;
+  /** Whether `raw.glb` exists on disk (required for re-rigging). */
+  has_raw?: boolean;
   state: Model3dState;
   error: string | null;
   created: number;

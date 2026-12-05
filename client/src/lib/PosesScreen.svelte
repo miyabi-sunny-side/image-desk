@@ -1,7 +1,7 @@
 <script lang="ts">
   // 3D Pose management screen (`/poses`): list/search saved poses, drag-and-drop external
   // PNG/ZIP import, create/edit poses with the Three.js PoseEditor, and send to Gacha ControlNet.
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
 
   import {
     controlImageUrl,
@@ -15,7 +15,9 @@
     type Pose,
   } from "./api";
   import { form } from "./draft.svelte";
+  import { feed } from "./feed.svelte";
   import { models } from "./models.svelte";
+  import { poseExtract } from "./poseExtract.svelte";
   import PoseEditor from "./PoseEditor.svelte";
   import { consumePoseModelId, go } from "./router.svelte";
   import { toolUnavailableReason } from "./tools";
@@ -35,8 +37,8 @@
   let pickingExtract = $state(false);
   let shelfFinals = $state<Final[]>([]);
   let shelfLoading = $state(false);
-  let extractNotice = $state<string | null>(null);
   let extracting = $state(false);
+  let seenCompleted = poseExtract.completedCount;
 
   const sam3dUnavailable = $derived(
     toolUnavailableReason(models.tools, "sam-3d-body"),
@@ -45,7 +47,7 @@
   async function openExtractPicker() {
     pickingExtract = true;
     shelfLoading = true;
-    extractNotice = null;
+    poseExtract.dismiss();
     try {
       const list = await fetchFinals(null, 40);
       shelfFinals = list.filter((f) => f.state === "done");
@@ -59,11 +61,10 @@
   async function startExtract(pictureId: number) {
     extracting = true;
     error = null;
-    extractNotice = null;
     try {
       const job = await extractPoseFromPicture(pictureId);
       pickingExtract = false;
-      extractNotice = `画像 #${pictureId} から 3D ポーズ抽出を開始しました（ジョブ #${job.id}）。完了するとポーズ一覧に追加されます。`;
+      poseExtract.track(job);
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -83,12 +84,48 @@
     }
   }
 
+  async function refresh() {
+    try {
+      poses = await fetchPoses(query);
+    } catch {
+      // Transient background refresh failures retry on the next tick.
+    }
+  }
+
   onMount(() => {
     void load();
+    const detach = poseExtract.attach();
     const pendingModel = consumePoseModelId();
     if (pendingModel !== null) {
       editing = { mode: "new", modelId: pendingModel };
     }
+    return detach;
+  });
+
+  // Poll active pose extractions and refresh list when the queue long-poll reports new changes.
+  let lastReads = feed.reads;
+  $effect(() => {
+    const reads = feed.reads;
+    untrack(() => {
+      if (reads !== lastReads) {
+        lastReads = reads;
+        if (poseExtract.active.length > 0) {
+          void poseExtract.pollNow();
+        }
+        void refresh();
+      }
+    });
+  });
+
+  // Reload saved poses automatically when a tracked pose extraction finishes.
+  $effect(() => {
+    const count = poseExtract.completedCount;
+    untrack(() => {
+      if (count !== seenCompleted) {
+        seenCompleted = count;
+        void refresh();
+      }
+    });
   });
 
   function sendToGacha(pose: Pose) {
@@ -178,8 +215,22 @@
   {#if editing === null && sam3dUnavailable !== null}
     <p class="hint">SAM 3D Body: {sam3dUnavailable}</p>
   {/if}
-  {#if extractNotice !== null}
-    <p class="notice" role="status">{extractNotice}</p>
+  {#if poseExtract.notice !== null}
+    <div
+      class="notice-row"
+      class:failed={poseExtract.notice.failed}
+      role={poseExtract.notice.failed ? "alert" : "status"}
+    >
+      <span>{poseExtract.notice.text}</span>
+      <button
+        type="button"
+        class="btn small"
+        aria-label="通知を閉じる"
+        onclick={() => poseExtract.dismiss()}
+      >
+        ×
+      </button>
+    </div>
   {/if}
 
   {#if pickingExtract}
@@ -469,12 +520,20 @@
     color: var(--c-muted)
     font-size: var(--fs-xs)
 
-  .notice
+  .notice-row
+    display: flex
+    align-items: center
+    justify-content: space-between
+    gap: var(--sp-2)
     margin: 0
     padding: var(--sp-2) var(--sp-3)
     border: 1px solid var(--c-accent)
     border-radius: var(--radius-sm)
     font-size: var(--fs-sm)
+
+    &.failed
+      border-color: var(--c-danger)
+      color: var(--c-danger)
 
   .extract-picker
     display: flex

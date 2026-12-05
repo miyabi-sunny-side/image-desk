@@ -17,7 +17,7 @@ use crate::comfyui::{self, ComfyUi, Installed, Progress};
 use crate::graph::{self, Order, Pass};
 use crate::jobs::Jobs;
 use crate::picture;
-use crate::queue::{self, Kind, Run, State, Step};
+use crate::queue::{self, AuxStep, Kind, Run, State, Step};
 use crate::store::Job;
 
 /// How long what `ComfyUI` said of the files of a model is trusted.
@@ -60,6 +60,21 @@ enum UploadSource {
     Input(i64),
     Mask,
     ControlImage(i64),
+}
+
+/// Outcome error for auxiliary pipeline graph execution.
+#[derive(Debug)]
+enum AuxError {
+    /// The record was cancelled or deleted while running.
+    Cancelled,
+    /// Execution failed with a human-readable reason.
+    Failed(String),
+}
+
+impl From<String> for AuxError {
+    fn from(reason: String) -> Self {
+        Self::Failed(reason)
+    }
 }
 
 /// What the worker remembers from one job to the next.
@@ -479,6 +494,44 @@ impl Worker {
         });
     }
 
+    /// Uploads `png` via [`Self::upload`] and records its upload filename in `tracked` for
+    /// guaranteed cleanup via [`Self::blank_aux_uploads`].
+    async fn upload_tracked(
+        &self,
+        png: &[u8],
+        memory: &mut Memory,
+        tracked: &mut Vec<String>,
+    ) -> Result<String, String> {
+        let name = upload_name(self.jobs.instance(), png);
+        let loaded = self
+            .upload(png, memory)
+            .await
+            .map_err(|step| format!("{step:?}"))?;
+        if !tracked.contains(&name) {
+            tracked.push(name);
+        }
+        Ok(loaded)
+    }
+
+    /// Writes a blank picture over `name` in `ComfyUI`'s input folder and evicts it from
+    /// `memory.uploaded` so any future job re-uploads the real image.
+    async fn blank_upload(&self, name: &str, memory: &mut Memory) {
+        memory.uploaded.remove(name);
+        match self.comfyui.upload(UPLOADS, name, &picture::blank()).await {
+            Ok(_) => tracing::info!(%name, "an upload is written over"),
+            Err(why) => {
+                tracing::warn!(%name, %why, "an upload was not written over");
+            }
+        }
+    }
+
+    /// Writes a blank picture over every input image uploaded by an auxiliary job.
+    async fn blank_aux_uploads(&self, names: &[String], memory: &mut Memory) {
+        for name in names {
+            self.blank_upload(name, memory).await;
+        }
+    }
+
     /// Writes a blank picture over each picture uploaded for `job` that no job still to be
     /// drawn takes, and forgets that it was uploaded: a job that takes it later uploads it
     /// again.
@@ -501,13 +554,7 @@ impl Worker {
                     continue;
                 }
             }
-            memory.uploaded.remove(&name);
-            match self.comfyui.upload(UPLOADS, &name, &picture::blank()).await {
-                Ok(_) => tracing::info!(job = job.id, %name, "an upload is written over"),
-                Err(why) => {
-                    tracing::warn!(job = job.id, %name, %why, "an upload was not written over");
-                }
-            }
+            self.blank_upload(&name, memory).await;
         }
     }
 
@@ -657,49 +704,83 @@ impl Worker {
         Ok(())
     }
 
-    /// Submits `graph` under `prompt`, polls until completion/failure/cancellation, and returns
-    /// the raw ComfyUI history `outputs` object plus any preview pictures.
+    /// Submits `graph` under `prompt`, polls until completion/failure/cancellation using the
+    /// same lost-prompt resync and transient-unavailability backoff as [`Self::draw`], and
+    /// returns the raw ComfyUI history `outputs` object plus any preview pictures.
     async fn execute_aux_graph(
         &self,
         graph: &serde_json::Value,
         prompt: &str,
         still_active: impl Fn() -> bool,
-    ) -> Result<(Vec<comfyui::Picture>, serde_json::Value), String> {
-        if let Err(err) = self.comfyui.submit(graph, prompt).await {
-            return Err(format!("{err:?}"));
-        }
+    ) -> Result<(Vec<comfyui::Picture>, serde_json::Value), AuxError> {
+        let mut run = Run::fresh();
+        let mut step = run.resume_aux();
+        let mut unreached = 0;
         loop {
             if !still_active() {
-                let _ = self.comfyui.stop(prompt).await;
+                if run.stops()
+                    && let Err(error) = self.comfyui.stop(prompt).await
+                {
+                    tracing::warn!(%prompt, %error, "ComfyUI was not told to stop the aux prompt");
+                }
+                if unreached > 0 {
+                    self.jobs.set_comfyui_error(None);
+                }
                 self.forget_when_ended(prompt.to_owned());
-                return Err("cancelled".into());
+                return Err(AuxError::Cancelled);
             }
-            self.jobs.pause(comfyui::LOOK).await;
-            match self.comfyui.look(prompt).await {
-                Ok(Progress::Working | Progress::Unknown) => {}
-                Ok(Progress::Done(pics)) => {
-                    let entry = self
-                        .comfyui
-                        .history_entry(prompt)
-                        .await
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default();
-                    let _ = self.comfyui.forget(prompt).await;
-                    return Ok((pics, entry["outputs"].clone()));
+            let asks = matches!(step, AuxStep::Submit | AuxStep::Look | AuxStep::Finish(_));
+            let next = match step {
+                AuxStep::Submit => run.sent_aux(self.comfyui.submit(graph, prompt).await),
+                AuxStep::Look => {
+                    self.jobs.pause(comfyui::LOOK).await;
+                    run.looked_aux(self.comfyui.look(prompt).await)
                 }
-                Ok(Progress::Failed(why)) => {
+                AuxStep::Finish(pics) => match self.comfyui.history_entry(prompt).await {
+                    Ok(Some(entry)) => {
+                        if unreached > 0 {
+                            self.jobs.set_comfyui_error(None);
+                        }
+                        let _ = self.comfyui.forget(prompt).await;
+                        return Ok((pics, entry["outputs"].clone()));
+                    }
+                    Ok(None) => run.gone_aux(),
+                    Err(why) => AuxStep::Unavailable(why),
+                },
+                AuxStep::Fail(why) => {
+                    if unreached > 0 {
+                        self.jobs.set_comfyui_error(None);
+                    }
                     let _ = self.comfyui.forget(prompt).await;
-                    return Err(why);
+                    return Err(AuxError::Failed(why));
                 }
-                Err(why) => return Err(why),
+                AuxStep::Unavailable(why) => {
+                    unreached += 1;
+                    tracing::warn!(%prompt, %why, "ComfyUI cannot be reached for aux job");
+                    self.jobs.set_comfyui_error(Some(why));
+                    self.jobs.pause(queue::backoff(unreached)).await;
+                    run.resume_aux()
+                }
+            };
+            if asks && unreached > 0 && !matches!(next, AuxStep::Unavailable(_)) {
+                unreached = 0;
+                self.jobs.set_comfyui_error(None);
             }
+            step = next;
         }
     }
 
     /// Executes a SAM 3D Body pose extraction job and stores the resulting `PoseDocument`.
     async fn run_pose_extraction(&self, job: crate::poses::PoseExtraction, memory: &mut Memory) {
-        let result: Result<i64, String> = async {
+        let mut tracked_uploads = Vec::new();
+        let active = || {
+            self.jobs
+                .pose_extraction(job.id)
+                .ok()
+                .flatten()
+                .is_some_and(|e| e.state == "running")
+        };
+        let result: Result<i64, AuxError> = async {
             let tool = self
                 .catalog
                 .tools
@@ -715,9 +796,8 @@ impl Worker {
                 .picture(Kind::Final, job.source_picture, crate::jobs::Size::Whole)
                 .map_err(|e| format!("picture {} unreadable: {e:?}", job.source_picture))?;
             let uploaded = self
-                .upload(&png, memory)
-                .await
-                .map_err(|step| format!("{step:?}"))?;
+                .upload_tracked(&png, memory, &mut tracked_uploads)
+                .await?;
             let listed = |p: &str| installed.name(p).map(str::to_owned);
             let graph = graph::sam3d_body(&self.catalog, tool, &uploaded, &listed)?;
             self.prepare_holds(
@@ -729,9 +809,12 @@ impl Worker {
                 self.jobs.instance() ^ 0x5A3D_0001,
                 job.id,
             ));
-            let (pics, outputs) = self.execute_aux_graph(&graph, &prompt, || true).await?;
+            let (pics, outputs) = self.execute_aux_graph(&graph, &prompt, active).await?;
             let raw_skeleton = self.fetch_skeleton_json(&outputs).await?;
             let pose_doc = crate::poses::sam3d_to_pose_doc(&raw_skeleton)?;
+            if !active() {
+                return Err(AuxError::Cancelled);
+            }
             let preview_image = if let Some(first) = pics.first()
                 && let Ok(Some(bytes)) = self.comfyui.picture(first).await
                 && let Ok(imported) = picture::imported(&bytes)
@@ -760,11 +843,13 @@ impl Worker {
             Ok(pose.id)
         }
         .await;
+        self.blank_aux_uploads(&tracked_uploads, memory).await;
         match result {
             Ok(pose_id) => {
                 let _ = self.jobs.finish_pose_extraction(job.id, pose_id);
             }
-            Err(why) => {
+            Err(AuxError::Cancelled) => {}
+            Err(AuxError::Failed(why)) => {
                 let _ = self.jobs.fail_pose_extraction(job.id, &why);
             }
         }
@@ -820,7 +905,8 @@ impl Worker {
 
     /// Executes Step 1 of a turnaround job (MiniMini-H3 + 360-degree LoRA).
     async fn run_turnaround_step1(&self, ta: crate::turnarounds::Turnaround, memory: &mut Memory) {
-        let result: Result<(Option<String>, Vec<Vec<u8>>), String> = async {
+        let mut tracked_uploads = Vec::new();
+        let result: Result<(Option<String>, Vec<Vec<u8>>), AuxError> = async {
             let tool = self
                 .catalog
                 .tools
@@ -849,9 +935,8 @@ impl Worker {
                 .picture(Kind::Final, ta.source_picture, crate::jobs::Size::Whole)
                 .map_err(|e| format!("picture {} unreadable: {e:?}", ta.source_picture))?;
             let uploaded = self
-                .upload(&png, memory)
-                .await
-                .map_err(|step| format!("{step:?}"))?;
+                .upload_tracked(&png, memory, &mut tracked_uploads)
+                .await?;
             let listed = |p: &str| installed.name(p).map(str::to_owned);
             let graph = graph::turnaround_360(
                 &self.catalog,
@@ -890,19 +975,20 @@ impl Worker {
                 }
             }
             if frames.is_empty() {
-                return Err("turnaround produced no frames".into());
+                return Err(AuxError::Failed("turnaround produced no frames".into()));
             }
             Ok((None, frames))
         }
         .await;
+        self.blank_aux_uploads(&tracked_uploads, memory).await;
         match result {
             Ok((video, frames)) => {
                 let _ = self
                     .jobs
                     .finish_turnaround_step1(ta.id, video.as_deref(), &frames);
             }
-            Err(why) if why == "cancelled" => {}
-            Err(why) => {
+            Err(AuxError::Cancelled) => {}
+            Err(AuxError::Failed(why)) => {
                 let _ = self.jobs.fail_turnaround_step1(ta.id, &why);
             }
         }
@@ -911,7 +997,8 @@ impl Worker {
     /// Executes Step 2 of a turnaround job (VGGT multiview camera, depth, and 3D pointcloud).
     async fn run_turnaround_vggt(&self, ta: crate::turnarounds::Turnaround, memory: &mut Memory) {
         type VggtOutput = (Option<Vec<u8>>, Option<Vec<u8>>, Vec<Vec<u8>>);
-        let result: Result<VggtOutput, String> = async {
+        let mut tracked_uploads = Vec::new();
+        let result: Result<VggtOutput, AuxError> = async {
             let tool = self
                 .catalog
                 .tools
@@ -929,9 +1016,8 @@ impl Worker {
                     .turnaround_frame(ta.id, idx)
                     .map_err(|e| format!("frame {idx} unreadable: {e:?}"))?;
                 let name = self
-                    .upload(&bytes, memory)
-                    .await
-                    .map_err(|step| format!("{step:?}"))?;
+                    .upload_tracked(&bytes, memory, &mut tracked_uploads)
+                    .await?;
                 uploaded_frames.push(name);
             }
             let listed = |p: &str| installed.name(p).map(str::to_owned);
@@ -965,6 +1051,7 @@ impl Worker {
             Ok((cameras, pointcloud, depth_maps))
         }
         .await;
+        self.blank_aux_uploads(&tracked_uploads, memory).await;
         match result {
             Ok((cameras, pointcloud, depth_maps)) => {
                 let _ = self.jobs.finish_turnaround_vggt(
@@ -974,8 +1061,8 @@ impl Worker {
                     &depth_maps,
                 );
             }
-            Err(why) if why == "cancelled" => {}
-            Err(why) => {
+            Err(AuxError::Cancelled) => {}
+            Err(AuxError::Failed(why)) => {
                 let _ = self.jobs.fail_turnaround_vggt(ta.id, &why);
             }
         }
@@ -1022,6 +1109,7 @@ impl Worker {
         &self,
         model: &crate::models3d::Model3d,
         memory: &mut Memory,
+        tracked: &mut Vec<String>,
     ) -> Result<(Vec<String>, Option<String>, Option<Vec<u8>>), String> {
         let mut uploaded = Vec::new();
         let mut cameras_json = None;
@@ -1040,10 +1128,7 @@ impl Worker {
                 if preview_webp.is_none() {
                     preview_webp = picture::small(&bytes).ok();
                 }
-                let name = self
-                    .upload(&bytes, memory)
-                    .await
-                    .map_err(|step| format!("{step:?}"))?;
+                let name = self.upload_tracked(&bytes, memory, tracked).await?;
                 uploaded.push(name);
             }
             if let Ok(cam_bytes) = self.jobs.turnaround_vggt_cameras(ta_id) {
@@ -1056,10 +1141,7 @@ impl Worker {
                 .picture(Kind::Final, pic_id, crate::jobs::Size::Whole)
                 .map_err(|e| format!("picture {pic_id} unreadable: {e:?}"))?;
             preview_webp = picture::small(&png).ok();
-            let name = self
-                .upload(&png, memory)
-                .await
-                .map_err(|step| format!("{step:?}"))?;
+            let name = self.upload_tracked(&png, memory, tracked).await?;
             uploaded.push(name);
             Ok((uploaded, None, preview_webp))
         } else {
@@ -1070,11 +1152,16 @@ impl Worker {
     /// Executes Step 1 of 3D model generation (`TRELLIS.2` or `Hunyuan3D`): produces `raw.glb`
     /// and transitions to `rigging` (or `ready` if `rig_backend == "none"`).
     async fn run_model_3d_meshing(&self, model: crate::models3d::Model3d, memory: &mut Memory) {
-        let result: Result<(Vec<u8>, Option<Vec<u8>>), String> = async {
+        let mut tracked_uploads = Vec::new();
+        let result: Result<(Vec<u8>, Option<Vec<u8>>), AuxError> = async {
             let kind = match model.mesh_backend.as_str() {
                 "trellis2" => image_desk_catalog::ToolKind::Trellis2,
                 "hunyuan3d" => image_desk_catalog::ToolKind::Hunyuan3d,
-                other => return Err(format!("unsupported mesh_backend `{other}`")),
+                other => {
+                    return Err(AuxError::Failed(format!(
+                        "unsupported mesh_backend `{other}`"
+                    )));
+                }
             };
             let tool = self
                 .catalog
@@ -1093,8 +1180,9 @@ impl Worker {
                 .chain(cutout_tool.into_iter().flat_map(|t| t.files.iter()))
                 .map(|u| u.path.as_str());
             let installed = self.comfyui.installed(files).await?;
-            let (uploaded, cameras_json, preview_webp) =
-                self.upload_model_3d_inputs(&model, memory).await?;
+            let (uploaded, cameras_json, preview_webp) = self
+                .upload_model_3d_inputs(&model, memory, &mut tracked_uploads)
+                .await?;
 
             let listed = |p: &str| installed.name(p).map(str::to_owned);
             let ben3 = cutout_tool.filter(|t| t.missing(|p| installed.has(p)).is_empty());
@@ -1115,7 +1203,15 @@ impl Worker {
                 self.jobs.instance() ^ 0x3D00_0001,
                 model.id,
             ));
-            let (_pics, outputs) = self.execute_aux_graph(&graph, &prompt, || true).await?;
+            let (_pics, outputs) = self
+                .execute_aux_graph(&graph, &prompt, || {
+                    self.jobs
+                        .model_3d(model.id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|m| m.state == "meshing")
+                })
+                .await?;
             let glb = self
                 .fetch_named_artifact(&outputs, ".glb")
                 .await
@@ -1123,13 +1219,15 @@ impl Worker {
             Ok((glb, preview_webp))
         }
         .await;
+        self.blank_aux_uploads(&tracked_uploads, memory).await;
         match result {
             Ok((raw_glb, preview_webp)) => {
                 let _ =
                     self.jobs
                         .finish_model_3d_meshing(model.id, &raw_glb, preview_webp.as_deref());
             }
-            Err(why) => {
+            Err(AuxError::Cancelled) => {}
+            Err(AuxError::Failed(why)) => {
                 let _ = self.jobs.fail_model_3d(model.id, &why);
             }
         }
@@ -1139,7 +1237,7 @@ impl Worker {
     /// saved `raw.glb`, runs auto-rigging, and writes `rigged.<ext>`. Preserves `raw.glb` on
     /// failure so the user can retry with another backend.
     async fn run_model_3d_rigging(&self, model: crate::models3d::Model3d, memory: &mut Memory) {
-        let result: Result<(&'static str, Vec<u8>), String> = async {
+        let result: Result<(&'static str, Vec<u8>), AuxError> = async {
             let (kind, out_ext, dot_ext) = match model.rig_backend.as_str() {
                 "unirig" => (image_desk_catalog::ToolKind::UniRig, "fbx", ".fbx"),
                 "make-it-animatable" => (
@@ -1147,7 +1245,11 @@ impl Worker {
                     "glb",
                     ".glb",
                 ),
-                other => return Err(format!("unsupported rig_backend `{other}`")),
+                other => {
+                    return Err(AuxError::Failed(format!(
+                        "unsupported rig_backend `{other}`"
+                    )));
+                }
             };
             let tool = self
                 .catalog
@@ -1161,7 +1263,7 @@ impl Worker {
                 .await?;
             let raw_path = self.jobs.model3d_dir(model.id).join("raw.glb");
             if !raw_path.exists() {
-                return Err("raw.glb is missing".into());
+                return Err(AuxError::Failed("raw.glb is missing".into()));
             }
             let listed = |p: &str| installed.name(p).map(str::to_owned);
             let graph = graph::rig_3d(&self.catalog, tool, &raw_path.to_string_lossy(), &listed)?;
@@ -1174,20 +1276,35 @@ impl Worker {
                 self.jobs.instance() ^ 0x3D00_0002,
                 model.id,
             ));
-            let (_pics, outputs) = self.execute_aux_graph(&graph, &prompt, || true).await?;
-            let rigged = self
-                .fetch_named_artifact(&outputs, dot_ext)
-                .await
-                .or(self.fetch_named_artifact(&outputs, ".glb").await)
-                .ok_or_else(|| format!("auto-rigging produced no {dot_ext} artifact"))?;
-            Ok((out_ext, rigged))
+            let (_pics, outputs) = self
+                .execute_aux_graph(&graph, &prompt, || {
+                    self.jobs
+                        .model_3d(model.id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|m| m.state == "rigging")
+                })
+                .await?;
+            let fetched = if let Some(bytes) = self.fetch_named_artifact(&outputs, dot_ext).await {
+                Some((out_ext, bytes))
+            } else if dot_ext != ".glb" {
+                self.fetch_named_artifact(&outputs, ".glb")
+                    .await
+                    .map(|bytes| ("glb", bytes))
+            } else {
+                None
+            };
+            let (actual_format, rigged) =
+                fetched.ok_or_else(|| format!("auto-rigging produced no {dot_ext} artifact"))?;
+            Ok((actual_format, rigged))
         }
         .await;
         match result {
             Ok((format, bytes)) => {
                 let _ = self.jobs.finish_model_3d_rigging(model.id, format, &bytes);
             }
-            Err(why) => {
+            Err(AuxError::Cancelled) => {}
+            Err(AuxError::Failed(why)) => {
                 let _ = self.jobs.fail_model_3d(model.id, &why);
             }
         }
@@ -1197,6 +1314,18 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{
+        Json, Router,
+        body::Bytes,
+        extract::{Path, Query, State},
+        http::StatusCode,
+        response::IntoResponse,
+        routing::{get, post},
+    };
+    use serde_json::{Value, json};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use tokio::net::TcpListener;
 
     #[test]
     fn an_upload_is_named_by_its_picture_and_the_desk_that_uploads_it() {
@@ -1219,5 +1348,556 @@ mod tests {
             "another desk on the same ComfyUI"
         );
         assert_ne!(name, upload_name(0x0123_4567_89ab_cdef, b"another"));
+    }
+
+    #[derive(Clone, Copy)]
+    enum MockMode {
+        /// Accepts prompts, but never lists them in history or queue -> `Progress::Unknown`.
+        LosePrompts,
+        /// Fails the first `fail_history` history requests with 503, then completes with `outputs`.
+        CompleteAfterOutage { fail_history: usize },
+        /// Holds prompts in `queue_running` until interrupted or deleted.
+        HoldRunning,
+    }
+
+    struct MockComfyState {
+        mode: MockMode,
+        prompts_submitted: usize,
+        history_calls: usize,
+        stopped: Vec<String>,
+        viewed: Vec<String>,
+        uploads: HashMap<String, Vec<u8>>,
+        running: Option<String>,
+        outputs: Value,
+        artifacts: HashMap<String, Vec<u8>>,
+    }
+
+    fn test_catalog() -> Arc<Catalog> {
+        let sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        Arc::new(
+            image_desk_catalog::parse(&format!(
+                "\
+files:
+  trellis2/trellis2.safetensors: {{url: https://example.com/t2, sha256: {sum}, size: 1, role: model}}
+  unirig/unirig.safetensors: {{url: https://example.com/ur, sha256: {sum}, size: 1, role: model}}
+  make_it_animatable/mia.safetensors: {{url: https://example.com/mia, sha256: {sum}, size: 1, role: model}}
+tools:
+  - id: trellis2
+    kind: trellis2
+    name: TRELLIS.2
+    files: [{{path: trellis2/trellis2.safetensors}}]
+  - id: unirig
+    kind: unirig
+    name: UniRig
+    files: [{{path: unirig/unirig.safetensors}}]
+  - id: mia
+    kind: make-it-animatable
+    name: Make-It-Animatable
+    files: [{{path: make_it_animatable/mia.safetensors}}]
+"
+            ))
+            .expect("catalog"),
+        )
+    }
+
+    fn sample_png() -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, 8, 8);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("header");
+        writer.write_image_data(&[90u8; 8 * 8 * 3]).expect("pixels");
+        writer.finish().expect("png");
+        out
+    }
+
+    fn parse_uploaded_file(body: &[u8]) -> (String, String, Vec<u8>) {
+        // Minimal parser matching ComfyUi::upload multipart body (subfolder + image parts).
+        let text = String::from_utf8_lossy(body);
+        let boundary = text.lines().next().unwrap_or("").trim().to_owned();
+        let delim = boundary.as_bytes();
+        let mut subfolder = String::new();
+        let mut filename = String::new();
+        let mut data = Vec::new();
+        let mut pos = 0;
+        while let Some(found) = body[pos..].windows(delim.len()).position(|w| w == delim) {
+            let start = pos + found + delim.len();
+            if body.get(start..start + 2) == Some(b"--") {
+                break;
+            }
+            let head_start = if body.get(start..start + 2) == Some(b"\r\n") {
+                start + 2
+            } else {
+                start + 1
+            };
+            let Some(next) = body[head_start..]
+                .windows(delim.len())
+                .position(|w| w == delim)
+            else {
+                break;
+            };
+            let part = &body[head_start..head_start + next];
+            let part = part.strip_suffix(b"\r\n").unwrap_or(part);
+            if let Some(sep) = part.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&part[..sep]);
+                let payload = &part[sep + 4..];
+                if headers.contains("name=\"subfolder\"") {
+                    subfolder = String::from_utf8_lossy(payload).trim().to_owned();
+                } else if headers.contains("name=\"image\"") {
+                    if let Some(after) = headers.split("filename=\"").nth(1)
+                        && let Some((fname, _)) = after.split_once('"')
+                    {
+                        filename = fname.to_owned();
+                    }
+                    data = payload.to_vec();
+                }
+            }
+            pos = head_start + next;
+        }
+        (subfolder, filename, data)
+    }
+
+    async fn mock_object_info(Path(node): Path<String>) -> Json<Value> {
+        let body = match node.as_str() {
+            "TRELLIS2ModelLoader" => json!({
+                "TRELLIS2ModelLoader": {"input": {"required": {"model_name": [["trellis2.safetensors"]]}}}
+            }),
+            "UniRigModelLoader" => json!({
+                "UniRigModelLoader": {"input": {"required": {"model_name": [["unirig.safetensors"]]}}}
+            }),
+            "MakeItAnimatableModelLoader" => json!({
+                "MakeItAnimatableModelLoader": {"input": {"required": {"model_name": [["mia.safetensors"]]}}}
+            }),
+            _ => json!({}),
+        };
+        Json(body)
+    }
+
+    async fn mock_prompt(
+        State(st): State<Arc<Mutex<MockComfyState>>>,
+        Json(body): Json<Value>,
+    ) -> Json<Value> {
+        let id = body["prompt_id"].as_str().unwrap_or_default().to_owned();
+        let mut st = st.lock().unwrap();
+        st.prompts_submitted += 1;
+        if matches!(st.mode, MockMode::HoldRunning) {
+            st.running = Some(id.clone());
+        }
+        Json(json!({"prompt_id": id, "number": st.prompts_submitted, "node_errors": {}}))
+    }
+
+    async fn mock_history(
+        State(st): State<Arc<Mutex<MockComfyState>>>,
+        Path(id): Path<String>,
+    ) -> axum::response::Response {
+        let mut st = st.lock().unwrap();
+        st.history_calls += 1;
+        match st.mode {
+            MockMode::LosePrompts | MockMode::HoldRunning => Json(json!({})).into_response(),
+            MockMode::CompleteAfterOutage { fail_history } => {
+                if st.history_calls <= fail_history {
+                    (StatusCode::SERVICE_UNAVAILABLE, "outage").into_response()
+                } else {
+                    let outputs = st.outputs.clone();
+                    Json(json!({
+                        id: {
+                            "status": {"status_str": "success", "completed": true, "messages": []},
+                            "outputs": outputs
+                        }
+                    }))
+                    .into_response()
+                }
+            }
+        }
+    }
+
+    async fn mock_queue_get(State(st): State<Arc<Mutex<MockComfyState>>>) -> Json<Value> {
+        let st = st.lock().unwrap();
+        let running: Vec<Value> = st
+            .running
+            .iter()
+            .map(|id| json!([0, id, {}, {}, []]))
+            .collect();
+        Json(json!({"queue_running": running, "queue_pending": []}))
+    }
+
+    async fn mock_queue_post(
+        State(st): State<Arc<Mutex<MockComfyState>>>,
+        Json(body): Json<Value>,
+    ) -> StatusCode {
+        let mut st = st.lock().unwrap();
+        for id in body["delete"].as_array().into_iter().flatten() {
+            if let Some(s) = id.as_str() {
+                st.stopped.push(s.to_owned());
+            }
+        }
+        StatusCode::OK
+    }
+
+    async fn mock_interrupt(
+        State(st): State<Arc<Mutex<MockComfyState>>>,
+        body: Bytes,
+    ) -> StatusCode {
+        let mut st = st.lock().unwrap();
+        let val: Value = serde_json::from_slice(&body).unwrap_or_default();
+        if let Some(s) = val["prompt_id"].as_str() {
+            st.stopped.push(s.to_owned());
+        }
+        st.running = None;
+        StatusCode::OK
+    }
+
+    async fn mock_upload(State(st): State<Arc<Mutex<MockComfyState>>>, body: Bytes) -> Json<Value> {
+        let (subfolder, filename, data) = parse_uploaded_file(&body);
+        let key = if subfolder.is_empty() {
+            filename.clone()
+        } else {
+            format!("{subfolder}/{filename}")
+        };
+        st.lock().unwrap().uploads.insert(key, data);
+        Json(json!({"name": filename, "subfolder": subfolder, "type": "input"}))
+    }
+
+    async fn mock_view(
+        State(st): State<Arc<Mutex<MockComfyState>>>,
+        Query(q): Query<HashMap<String, String>>,
+    ) -> axum::response::Response {
+        let name = q.get("filename").cloned().unwrap_or_default();
+        let mut st = st.lock().unwrap();
+        st.viewed.push(name.clone());
+        match st.artifacts.get(&name) {
+            Some(bytes) => (StatusCode::OK, bytes.clone()).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
+    async fn start_mock_comfy(state: Arc<Mutex<MockComfyState>>) -> String {
+        let app = Router::new()
+            .route("/object_info/{node}", get(mock_object_info))
+            .route("/prompt", post(mock_prompt))
+            .route("/history/{id}", get(mock_history))
+            .route("/history", post(|| async { Json(json!({})) }))
+            .route("/queue", get(mock_queue_get).post(mock_queue_post))
+            .route("/interrupt", post(mock_interrupt))
+            .route("/upload/image", post(mock_upload))
+            .route("/view", get(mock_view))
+            .with_state(state);
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        format!("http://{addr}")
+    }
+
+    fn test_worker(base: &str) -> (tempfile::TempDir, Jobs, Worker, i64) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = crate::db::memory();
+        let jobs = Jobs::new(conn, &dir.path().join("pictures")).expect("jobs");
+        let imported = picture::imported(&sample_png()).expect("import");
+        let pic = jobs.import("src.png", &imported).expect("import to shelf");
+        let worker = Worker {
+            jobs: jobs.clone(),
+            comfyui: ComfyUi::new(base, reqwest::Client::new()),
+            catalog: test_catalog(),
+            manage_models: false,
+        };
+        (dir, jobs, worker, pic.id)
+    }
+
+    #[tokio::test]
+    async fn aux_graph_stops_after_lost_prompts_and_blanks_uploads() {
+        let state = Arc::new(Mutex::new(MockComfyState {
+            mode: MockMode::LosePrompts,
+            prompts_submitted: 0,
+            history_calls: 0,
+            stopped: Vec::new(),
+            viewed: Vec::new(),
+            uploads: HashMap::new(),
+            running: None,
+            outputs: json!({}),
+            artifacts: HashMap::new(),
+        }));
+        let base = start_mock_comfy(state.clone()).await;
+        let (_dir, jobs, worker, pic_id) = test_worker(&base);
+
+        let created = jobs
+            .create_generated_model_3d(&crate::models3d::NewGenerated {
+                name: "Lost Prompt Model",
+                reading: "",
+                character_id: None,
+                source_picture: Some(pic_id),
+                source_turnaround: None,
+                mesh_backend: "trellis2",
+                rig_backend: "unirig",
+            })
+            .expect("create");
+        let claimed = jobs.next_model_3d_meshing().expect("claim").unwrap();
+        let mut memory = Memory::default();
+
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            worker.run_model_3d_meshing(claimed, &mut memory),
+        )
+        .await
+        .expect("must terminate rather than loop forever on Progress::Unknown");
+
+        let updated = jobs.model_3d(created.id).unwrap().unwrap();
+        assert_eq!(updated.state, "failed");
+        assert!(
+            updated.error.as_deref().is_some_and(|e| e.contains("lost")),
+            "error explains lost prompt: {:?}",
+            updated.error
+        );
+        let st = state.lock().unwrap();
+        assert_eq!(
+            st.prompts_submitted,
+            usize::try_from(queue::LOST_MOST + 1).unwrap()
+        );
+        assert!(
+            !st.uploads.is_empty(),
+            "input image was uploaded during meshing"
+        );
+        for bytes in st.uploads.values() {
+            assert_eq!(
+                bytes.as_slice(),
+                picture::blank().as_slice(),
+                "uploaded input image must be overwritten with blank PNG after failure"
+            );
+        }
+        assert!(memory.uploaded.is_empty());
+    }
+
+    #[tokio::test]
+    async fn aux_graph_retries_outage_and_blanks_uploads_after_success() {
+        let glb_bytes = b"glTF\x02\x00\x00\x00mesh-data".to_vec();
+        let mut artifacts = HashMap::new();
+        artifacts.insert("mesh.glb".to_owned(), glb_bytes.clone());
+        let state = Arc::new(Mutex::new(MockComfyState {
+            mode: MockMode::CompleteAfterOutage { fail_history: 1 },
+            prompts_submitted: 0,
+            history_calls: 0,
+            stopped: Vec::new(),
+            viewed: Vec::new(),
+            uploads: HashMap::new(),
+            running: None,
+            outputs: json!({
+                "mesh": {"files": [{"filename": "mesh.glb", "subfolder": "", "type": "output"}]}
+            }),
+            artifacts,
+        }));
+        let base = start_mock_comfy(state.clone()).await;
+        let (_dir, jobs, worker, pic_id) = test_worker(&base);
+
+        let created = jobs
+            .create_generated_model_3d(&crate::models3d::NewGenerated {
+                name: "Recovered Model",
+                reading: "",
+                character_id: None,
+                source_picture: Some(pic_id),
+                source_turnaround: None,
+                mesh_backend: "trellis2",
+                rig_backend: "unirig",
+            })
+            .expect("create");
+        let claimed = jobs.next_model_3d_meshing().expect("claim").unwrap();
+        let mut memory = Memory::default();
+
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            worker.run_model_3d_meshing(claimed, &mut memory),
+        )
+        .await
+        .expect("recovers from transient 503");
+
+        let updated = jobs.model_3d(created.id).unwrap().unwrap();
+        assert_eq!(updated.state, "rigging");
+        assert!(updated.has_raw);
+        assert_eq!(
+            std::fs::read(jobs.model3d_dir(created.id).join("raw.glb")).unwrap(),
+            glb_bytes
+        );
+        assert!(jobs.model3d_dir(created.id).join("preview.webp").is_file());
+        assert_eq!(jobs.status().unwrap().comfyui_error, None);
+        let st = state.lock().unwrap();
+        assert_eq!(st.prompts_submitted, 1, "does not double-submit on 503");
+        for bytes in st.uploads.values() {
+            assert_eq!(
+                bytes.as_slice(),
+                picture::blank().as_slice(),
+                "uploaded input image must be overwritten with blank PNG after success"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rigging_glb_fallback_writes_rigged_glb_and_sets_format_glb_without_eager_fetch() {
+        let glb_bytes = b"glTF\x02\x00\x00\x00rigged-glb".to_vec();
+        let fbx_bytes = b"Kaydara FBX Binary  \0rigged-fbx".to_vec();
+
+        // Case 1: UniRig (prefers .fbx) falls back to .glb -> saved as rigged.glb with format="glb"
+        let mut artifacts = HashMap::new();
+        artifacts.insert("fallback.glb".to_owned(), glb_bytes.clone());
+        let state = Arc::new(Mutex::new(MockComfyState {
+            mode: MockMode::CompleteAfterOutage { fail_history: 0 },
+            prompts_submitted: 0,
+            history_calls: 0,
+            stopped: Vec::new(),
+            viewed: Vec::new(),
+            uploads: HashMap::new(),
+            running: None,
+            outputs: json!({
+                "export": {"files": [{"filename": "fallback.glb", "subfolder": "", "type": "output"}]}
+            }),
+            artifacts,
+        }));
+        let base = start_mock_comfy(state.clone()).await;
+        let (_dir, jobs, worker, pic_id) = test_worker(&base);
+
+        let created = jobs
+            .create_generated_model_3d(&crate::models3d::NewGenerated {
+                name: "Fallback Rig",
+                reading: "",
+                character_id: None,
+                source_picture: Some(pic_id),
+                source_turnaround: None,
+                mesh_backend: "trellis2",
+                rig_backend: "unirig",
+            })
+            .expect("create");
+        let _ = jobs.next_model_3d_meshing().unwrap().unwrap();
+        jobs.finish_model_3d_meshing(created.id, b"glTF\x02\x00\x00\x00raw", None)
+            .expect("finish meshing");
+        let rig_job = jobs.next_model_3d_rigging().unwrap().unwrap();
+        let mut memory = Memory::default();
+        worker.run_model_3d_rigging(rig_job, &mut memory).await;
+
+        let ready = jobs.model_3d(created.id).unwrap().unwrap();
+        assert_eq!(ready.state, "ready");
+        assert!(ready.rigged);
+        assert_eq!(ready.format, "glb");
+        assert_eq!(
+            std::fs::read(jobs.model3d_dir(created.id).join("rigged.glb")).unwrap(),
+            glb_bytes
+        );
+        assert!(
+            !jobs.model3d_dir(created.id).join("rigged.fbx").exists(),
+            "GLB bytes must never be written as rigged.fbx"
+        );
+
+        // Case 2: Re-rig when both .fbx and .glb are present -> lazily fetches ONLY .fbx, sets
+        // format="fbx", and removes stale rigged.glb
+        {
+            let mut st = state.lock().unwrap();
+            st.viewed.clear();
+            st.artifacts.insert("out.fbx".to_owned(), fbx_bytes.clone());
+            st.outputs = json!({
+                "export": {
+                    "files": [
+                        {"filename": "out.fbx", "subfolder": "", "type": "output"},
+                        {"filename": "fallback.glb", "subfolder": "", "type": "output"}
+                    ]
+                }
+            });
+        }
+        let queued = jobs
+            .queue_model_3d_rig(created.id, "unirig")
+            .expect("rerig");
+        worker.run_model_3d_rigging(queued, &mut memory).await;
+
+        let ready_fbx = jobs.model_3d(created.id).unwrap().unwrap();
+        assert_eq!(ready_fbx.format, "fbx");
+        assert_eq!(
+            std::fs::read(jobs.model3d_dir(created.id).join("rigged.fbx")).unwrap(),
+            fbx_bytes
+        );
+        assert!(
+            !jobs.model3d_dir(created.id).join("rigged.glb").exists(),
+            "stale rigged.glb removed when format changes to fbx"
+        );
+        let st = state.lock().unwrap();
+        assert_eq!(
+            st.viewed,
+            vec!["out.fbx".to_owned()],
+            "fallback .glb must not be eagerly fetched when .fbx succeeded"
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_model_while_running_aborts_and_leaves_no_zombie_files() {
+        let state = Arc::new(Mutex::new(MockComfyState {
+            mode: MockMode::HoldRunning,
+            prompts_submitted: 0,
+            history_calls: 0,
+            stopped: Vec::new(),
+            viewed: Vec::new(),
+            uploads: HashMap::new(),
+            running: None,
+            outputs: json!({}),
+            artifacts: HashMap::new(),
+        }));
+        let base = start_mock_comfy(state.clone()).await;
+        let (_dir, jobs, worker, pic_id) = test_worker(&base);
+
+        let created = jobs
+            .create_generated_model_3d(&crate::models3d::NewGenerated {
+                name: "Deleted Mid-Run",
+                reading: "",
+                character_id: None,
+                source_picture: Some(pic_id),
+                source_turnaround: None,
+                mesh_backend: "trellis2",
+                rig_backend: "unirig",
+            })
+            .expect("create");
+        let claimed = jobs.next_model_3d_meshing().unwrap().unwrap();
+
+        let jobs_del = jobs.clone();
+        let state_del = state.clone();
+        let model_id = created.id;
+        let deleter = tokio::spawn(async move {
+            for _ in 0..50 {
+                if state_del.lock().unwrap().prompts_submitted > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            jobs_del.delete_model_3d(model_id).expect("delete model");
+        });
+
+        let mut memory = Memory::default();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            worker.run_model_3d_meshing(claimed, &mut memory),
+        )
+        .await
+        .expect("meshing aborts promptly on delete");
+        deleter.await.expect("deleter joined");
+
+        assert!(jobs.model_3d(model_id).unwrap().is_none());
+        assert!(
+            !jobs.model3d_dir(model_id).exists(),
+            "no zombie directory recreated for deleted model"
+        );
+        // Even calling finish_model_3d_meshing directly after deletion refuses to create files.
+        assert!(matches!(
+            jobs.finish_model_3d_meshing(model_id, b"glTF", Some(b"webp")),
+            Err(crate::store::Refused::NotFound(_))
+        ));
+        assert!(
+            !jobs.model3d_dir(model_id).exists(),
+            "finish_model_3d_meshing must not recreate deleted directory"
+        );
+
+        let st = state.lock().unwrap();
+        assert!(
+            !st.stopped.is_empty(),
+            "ComfyUI was told to stop the prompt"
+        );
+        for bytes in st.uploads.values() {
+            assert_eq!(
+                bytes.as_slice(),
+                picture::blank().as_slice(),
+                "uploaded input image cleaned up after cancellation"
+            );
+        }
     }
 }

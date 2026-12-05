@@ -11,7 +11,7 @@ import type { Model3d, Tool } from "./lib/api";
 import { loadModels } from "./lib/models.svelte";
 import Models3dScreen from "./lib/Models3dScreen.svelte";
 import PoseEditor from "./lib/PoseEditor.svelte";
-import { router } from "./lib/router.svelte";
+import { go, openModels3dForCharacter, router } from "./lib/router.svelte";
 
 const TOOLS_READY: Tool[] = [
   {
@@ -64,6 +64,7 @@ function sampleModel(overrides: Partial<Model3d> = {}): Model3d {
     rig_backend: "unirig",
     format: "fbx",
     rigged: true,
+    has_raw: true,
     state: "ready",
     error: null,
     created: 100,
@@ -104,7 +105,9 @@ function mockFetch(
 describe("Models3dScreen & PoseEditor 3D model integration", () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.restoreAllMocks();
+    go("gacha");
   });
 
   it("creates via modal with rig radio choice, re-rigs, opens in PoseEditor, and deletes with confirmation", async () => {
@@ -288,5 +291,128 @@ describe("Models3dScreen & PoseEditor 3D model integration", () => {
       expect(sel?.textContent).toContain("Alice 3D (FBX)");
       expect(sel?.textContent).not.toContain("Unrigged");
     });
+  });
+
+  it("hides re-rig button for imported models without raw.glb and shows preview.webp for turnaround-derived models", async () => {
+    mockFetch({
+      "GET /api/models-3d": () =>
+        jsonResp({
+          models: [
+            sampleModel({
+              id: 11,
+              name: "Imported VRM",
+              source_picture: null,
+              source_turnaround: null,
+              mesh_backend: "import",
+              rig_backend: "none",
+              format: "vrm",
+              rigged: true,
+              has_raw: false,
+              state: "ready",
+            }),
+            sampleModel({
+              id: 12,
+              name: "Turnaround Alice",
+              source_picture: null,
+              source_turnaround: 7,
+              mesh_backend: "hunyuan3d",
+              rig_backend: "unirig",
+              format: "fbx",
+              rigged: true,
+              has_raw: true,
+              state: "ready",
+            }),
+          ],
+        }),
+      "GET /api/characters": () => jsonResp({ characters: [] }),
+    });
+
+    render(Models3dScreen);
+    await waitFor(() => {
+      expect(screen.getByText("Imported VRM")).toBeTruthy();
+      expect(screen.getByText("Turnaround Alice")).toBeTruthy();
+    });
+
+    // Externally imported model without raw.glb must NOT render a re-rig button.
+    expect(
+      document.querySelector('[data-model3d-id="11"] [data-rerig-model]'),
+    ).toBeNull();
+    // Generated model with raw.glb renders its re-rig button.
+    expect(
+      document.querySelector('[data-model3d-id="12"] [data-rerig-model]'),
+    ).not.toBeNull();
+
+    // Turnaround-derived 3D model renders preview.webp and falls back to turnaround frame 0 on error.
+    const img = document.querySelector<HTMLImageElement>(
+      '[data-model3d-id="12"] img.thumb',
+    );
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute("src")).toBe("/api/models-3d/12/preview");
+    await fireEvent.error(img!);
+    await waitFor(() => {
+      expect(img?.getAttribute("src")).toBe("/api/turnarounds/7/frames/0");
+    });
+  });
+
+  it("auto-refreshes in-progress 3D models via polling until settled and preserves character filter", async () => {
+    vi.useFakeTimers();
+    let polls = 0;
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      requestedUrls.push(url);
+      if (url.startsWith("/api/models-3d")) {
+        polls += 1;
+        const state = polls === 1 ? "meshing" : "ready";
+        return jsonResp({
+          models: [
+            sampleModel({
+              id: 20,
+              name: "Polling Model",
+              character_id: 5,
+              state,
+              rigged: state === "ready",
+              has_raw: state === "ready",
+            }),
+          ],
+        });
+      }
+      if (url === "/api/characters") {
+        return jsonResp({
+          characters: [
+            {
+              id: 5,
+              name: "ミカ",
+              reading: "みか",
+              memo: "",
+              pictures: [],
+              created: 1,
+              updated: 1,
+            },
+          ],
+        });
+      }
+      return jsonResp({});
+    });
+
+    openModels3dForCharacter(5);
+    render(Models3dScreen);
+    await waitFor(() => {
+      expect(screen.getByText("メッシュ生成中")).toBeTruthy();
+    });
+    expect(requestedUrls).toContain("/api/models-3d?character_id=5");
+    expect(
+      (screen.getByLabelText("キャラクターで絞り込み") as HTMLSelectElement)
+        .value,
+    ).toBe("5");
+
+    // Advance one poll interval -> transitions to ready and stops further polling.
+    await vi.advanceTimersByTimeAsync(2100);
+    await waitFor(() => {
+      expect(screen.getByText("利用可能")).toBeTruthy();
+    });
+    const pollsWhenSettled = polls;
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(polls).toBe(pollsWhenSettled);
   });
 });

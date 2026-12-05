@@ -223,6 +223,12 @@ async fn rig_model(
 ) -> Result<(StatusCode, Json<Model3d>), Failure> {
     let Json(input) = asked.map_err(|rejection| unreadable(&rejection))?;
     let rig_kind = rig_tool_kind(&input.rig_backend)?;
+    if desk.jobs.model_3d(id)?.is_none() {
+        return Err(Failure(
+            StatusCode::NOT_FOUND,
+            format!("there is no 3D model {id}"),
+        ));
+    }
     crate::turnaround_routes::require_tool(&desk, rig_kind).await?;
     let item = desk.jobs.queue_model_3d_rig(id, &input.rig_backend)?;
     Ok((StatusCode::ACCEPTED, Json(item)))

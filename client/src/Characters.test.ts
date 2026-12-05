@@ -613,4 +613,84 @@ describe("the characters", () => {
       expect(document.activeElement?.getAttribute("aria-label")).toBe("削除"),
     );
   });
+
+  it("shows linked 3D models in CharacterEditor and preserves character filter when navigating to Models3dScreen", async () => {
+    const desk = new FakeDesk();
+    const alice = desk.character({ name: "Alice" });
+    const bob = desk.character({ name: "Bob" });
+    desk.models3d = [
+      {
+        id: 101,
+        name: "Alice 3D",
+        reading: "ありす",
+        character_id: alice.id,
+        source_picture: null,
+        source_turnaround: 1,
+        mesh_backend: "trellis2",
+        rig_backend: "unirig",
+        format: "fbx",
+        rigged: true,
+        has_raw: true,
+        state: "ready",
+        error: null,
+        created: 100,
+        updated: 200,
+      },
+      {
+        id: 102,
+        name: "Bob 3D",
+        reading: "ぼぶ",
+        character_id: bob.id,
+        source_picture: null,
+        source_turnaround: null,
+        mesh_backend: "import",
+        rig_backend: "none",
+        format: "vrm",
+        rigged: true,
+        has_raw: false,
+        state: "ready",
+        error: null,
+        created: 100,
+        updated: 200,
+      },
+    ];
+    await opened(desk);
+    await toScreen("キャラクター");
+    await screen.findByText("Alice");
+
+    // 1. Clicking linked 3D model link on CharactersScreen preserves character_id filter on Models3dScreen
+    const linkBtn = document.querySelector<HTMLButtonElement>(
+      `[data-character="${alice.id}"] [data-character-models3d]`,
+    )!;
+    expect(linkBtn.textContent).toContain("3Dモデル 1件");
+    await fireEvent.click(linkBtn);
+    await waitFor(() => {
+      expect(router.screen).toBe("models3d");
+      expect(window.location.search).toBe(`?character_id=${alice.id}`);
+      expect(screen.getByText("Alice 3D")).toBeTruthy();
+      expect(screen.queryByText("Bob 3D")).toBeNull();
+    });
+
+    // 2. CharacterEditor shows linked 3D models and navigates to filtered Models3dScreen
+    await toScreen("キャラクター");
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "「Bob」を変える" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "キャラクターを変える",
+    });
+    await waitFor(() => {
+      expect(within(dialog).getByText("Bob 3D")).toBeTruthy();
+      expect(within(dialog).queryByText("Alice 3D")).toBeNull();
+    });
+    await fireEvent.click(
+      dialog.querySelector<HTMLButtonElement>("[data-open-models3d]")!,
+    );
+    await waitFor(() => {
+      expect(router.screen).toBe("models3d");
+      expect(window.location.search).toBe(`?character_id=${bob.id}`);
+      expect(screen.getByText("Bob 3D")).toBeTruthy();
+      expect(screen.queryByText("Alice 3D")).toBeNull();
+    });
+  });
 });

@@ -84,7 +84,13 @@ twice as large (2倍化) or cutting its background out (背景を切り抜く) b
 [tool](#upscales-and-cutouts), adding it to a character) is gathered
 under 使う in its viewer, and in the bar of the pictures chosen on the shelf; its choices open
 below it and are gone through with the arrows, a tool that cannot be run shown with why, and
-<kbd>Esc</kbd> closes them. What a tool made waits on the shelf as an edit does, named by what was
+<kbd>Esc</kbd> closes them. A press of the pointer's other button on a picture (a candidate, or a
+finished picture of the shelf or the album), or <kbd>Shift</kbd>+<kbd>F10</kbd> or the menu key
+on it, opens a menu of what can be done with that picture as it stands, without opening it
+first: for a candidate its finished picture (asked for, cancelled or opened) and the settings of
+its gacha brought back into the form; for a finished picture what 使う gathers, the album and the
+labels, saving it, and cancelling or deleting it. With <kbd>Shift</kbd> held the press opens the
+browser's own menu. What a tool made waits on the shelf as an edit does, named by what was
 done; its viewer tells the work, the tool and the picture it was made from, which opens on a
 press. Where a picture is transparent, a check shows through.
 
@@ -225,6 +231,7 @@ to the dictionary. The page works the same without a dictionary.
 | <kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd>, arrows | Move among the candidates and the finished pictures; in an open one, go to the one before or after |
 | <kbd>Enter</kbd> | Open the candidate |
 | <kbd>f</kbd> | Ask for the finished picture, or open it once it is drawn |
+| <kbd>Shift</kbd>+<kbd>F10</kbd>, or the menu key | On a candidate or a finished picture: open the menu of what is done with it (as the pointer's other button does) |
 | <kbd>i</kbd> | Go to the prompt |
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Draw, from the form |
 | <kbd>↓</kbd>, <kbd>Ctrl</kbd>+<kbd>↓</kbd> or <kbd>Ctrl</kbd>+<kbd>J</kbd> | While candidates are open: go into them, then down (<kbd>Control</kbd> on macOS) |

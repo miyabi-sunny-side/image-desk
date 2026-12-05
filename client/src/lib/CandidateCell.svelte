@@ -11,6 +11,7 @@
     onopen,
     onfocus,
     onfinal,
+    onmenu,
   }: {
     candidate: Candidate;
     index: number;
@@ -21,6 +22,8 @@
     onfocus: (id: number) => void;
     /** Asks for the finished picture of the candidate. */
     onfinal?: (id: number) => void;
+    /** Asks for the menu of the candidate, by the pointer or by a key. */
+    onmenu?: (event: MouseEvent | KeyboardEvent, id: number) => void;
   } = $props();
 
   const final = $derived(candidate.final);
@@ -51,6 +54,8 @@
     aria-label={cellLabel(candidate, index, total)}
     onclick={() => onopen(candidate.id)}
     onfocus={() => onfocus(candidate.id)}
+    oncontextmenu={(event) => onmenu?.(event, candidate.id)}
+    onkeydown={(event) => onmenu?.(event, candidate.id)}
   >
     {#if candidate.state === "done"}
       <img

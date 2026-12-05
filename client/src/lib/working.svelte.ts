@@ -1,12 +1,14 @@
 // Pictures of the shelf a tool is asked to work on (twice as large, the background cut out),
-// from the viewer of one or from what is chosen on the shelf; what came of it is told there.
+// from the viewer of one, from what is chosen on the shelf or from the menu of one; what came of
+// it is told there.
 import { askTool, type ToolWork } from "./api";
 import { feed } from "./feed.svelte";
 import { models } from "./models.svelte";
 import { toolFor, WORKS } from "./tools";
 
-/** Where the pictures were asked from. */
-export type From = "viewer" | "shelf";
+/** Where the pictures were asked from: the viewer of one, what is chosen on the shelf, or
+ * the menu of one. */
+export type From = "viewer" | "shelf" | "menu";
 
 class Working {
   /** What came of what was asked last, where it was asked from. */

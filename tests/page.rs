@@ -128,6 +128,10 @@ const TESTS: &[Test] = &[
         "a gacha drawn from a narrow window is brought into view, with the keys on its first cell",
         drawn_in_a_narrow_window
     ),
+    test!(
+        "the menu of a picture opens back from the right and the bottom edge of the window, and in a small window lies within it, scrolling within itself",
+        menu_of_a_picture
+    ),
 ];
 
 /// The gachas the tests look at. The last asked for, of squares: how many candidates it has,
@@ -912,6 +916,103 @@ async fn finals_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
             }
             click(&page, "[role=radiogroup] [role=radio]", "M").await;
         }
+    }
+}
+
+/// A point of the window on the finished picture at `arguments[0]` of the shelf, at the corner
+/// of what the window shows of it that is furthest right and down, once it is brought into the
+/// window.
+const CORNER_JS: &str = "
+const cell = document.querySelectorAll('[data-region=finals] [data-cell]')[arguments[0]];
+cell.scrollIntoView({block: 'end', inline: 'nearest'});
+const at = cell.getBoundingClientRect();
+const x = Math.floor(Math.min(at.right, innerWidth)) - 3;
+const y = Math.floor(Math.min(at.bottom, innerHeight)) - 3;
+return document.elementFromPoint(x, y)?.closest('[data-cell]') === cell ? [x, y] : null;";
+
+/// Where the menu of a picture lies in the window, how much room it leaves at the window's
+/// right and bottom, whether its choices scroll within it, and how wide the page is.
+const MENU_AT_JS: &str = "
+const menu = document.querySelector('[role=menu]');
+if (!menu) return null;
+const at = menu.getBoundingClientRect();
+return {
+  box: [at.left, at.top, innerWidth - at.right, innerHeight - at.bottom],
+  end: [at.right, at.bottom],
+  scrolls: menu.scrollHeight > menu.clientHeight,
+  pageWidth: document.documentElement.scrollWidth,
+};";
+
+/// Presses the other button of the pointer at the corner of the finished picture at `index`
+/// of the shelf; answers the point pressed, and where the menu that opens lies. The menu is
+/// closed again.
+async fn menu_at_the_corner(page: &Page, index: usize) -> ((f64, f64), Value) {
+    let point = numbers(&page.settled(CORNER_JS, json!([index])).await);
+    page.pointer(&[
+        json!({"type": "pointerMove", "x": point[0], "y": point[1]}),
+        json!({"type": "pointerDown", "button": 2}),
+        json!({"type": "pointerUp", "button": 2}),
+    ])
+    .await;
+    page.until(
+        "the menu of the picture opens with the keys in it",
+        "return document.querySelector('[role=menu]')?.contains(document.activeElement);",
+        Value::Null,
+    )
+    .await;
+    let at = page.settled(MENU_AT_JS, Value::Null).await;
+    page.keys(&[ESCAPE]).await;
+    page.until(
+        "the menu closes, the keys back on its picture",
+        "return !document.querySelector('[role=menu]') \
+            && document.activeElement?.matches('[data-region=finals] [data-cell]');",
+        Value::Null,
+    )
+    .await;
+    ((point[0], point[1]), at)
+}
+
+/// The menu leaves 8 at each edge of the window, and the page as wide as the window.
+fn assert_menu_within(at: &Value, width: u32, look: &str) {
+    assert!(
+        numbers(&at["box"]).iter().all(|room| *room >= 8.0 - 0.01),
+        "{look}: the menu does not keep clear of the edges of the window: {at}"
+    );
+    assert_eq!(
+        at["pageWidth"], width,
+        "{look}: the page is wider than the window: {at}"
+    );
+}
+
+async fn menu_of_a_picture(page: Arc<Page>, server: Arc<Server>) {
+    // the square furthest right, and the landscape picture under the squares
+    page.look("dark", 1280, 720).await;
+    open_shelf(&page, &server).await;
+    let ((x, _), at) = menu_at_the_corner(&page, DRAWN - 1).await;
+    assert_menu_within(&at, 1280, "at the right edge");
+    assert!(
+        x > 1280.0 - 200.0 && near(numbers(&at["end"])[0], x),
+        "the menu does not open back from a pointer at the right edge ({x}): {at}"
+    );
+    let ((_, y), at) = menu_at_the_corner(&page, FINALS - 1).await;
+    assert_menu_within(&at, 1280, "at the bottom edge");
+    assert!(
+        near(numbers(&at["end"])[1], y) && at["scrolls"] == false,
+        "the menu does not open up from a pointer it has no room below ({y}): {at}"
+    );
+
+    // a window with room on no side of the pointer: within it, as high as it lets the menu be
+    for (width, height) in [(320, 360), (1280, 360)] {
+        let look = format!("{width}x{height}");
+        page.look("light", width, height).await;
+        open_shelf(&page, &server).await;
+        let (_, at) = menu_at_the_corner(&page, FINALS - 1).await;
+        assert_menu_within(&at, width, &look);
+        let room = numbers(&at["box"]);
+        assert!(
+            near(room[1], 8.0) && near(room[3], 8.0) && at["scrolls"] == true,
+            "{look}: the menu is not as high as the window, scrolling within: {at}"
+        );
     }
 }
 

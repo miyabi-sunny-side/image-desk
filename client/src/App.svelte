@@ -1,12 +1,18 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
 
+  import type { Choice } from "./lib/actionMenu";
   import {
     fetchFinal,
+    finalPicture,
     type Final,
     type Gacha,
     type HistoryEntry,
   } from "./lib/api";
+  import ContextMenu from "./lib/ContextMenu.svelte";
+  import { menuPoint, type Point } from "./lib/contextMenu";
+  import { candidateChoices, finalChoices } from "./lib/imageActions";
+  import { working } from "./lib/working.svelte";
   import CandidateViewer from "./lib/CandidateViewer.svelte";
   import { desk, loadDesk } from "./lib/desk.svelte";
   import { form } from "./lib/draft.svelte";
@@ -380,6 +386,161 @@
     }
   }
 
+  /** The menu open on a picture, one at a time: where it was asked for, what it lists, and the
+   * cell it was asked on, where the keys go back. */
+  let menu = $state.raw<{
+    at: Point;
+    choices: Choice[];
+    cell: HTMLElement;
+    region: Region;
+    id: number;
+  } | null>(null);
+
+  /** Opens `choices` as the menu of the picture `id` of `region` for what `event` asked on its
+   * cell, unless that leaves the menu to the browser or is no asking for one. */
+  function askMenu(
+    event: MouseEvent | KeyboardEvent,
+    region: Region,
+    id: number,
+    choices: () => Choice[],
+  ) {
+    const cell = event.currentTarget as HTMLElement;
+    const at = menuPoint(event, () => cell.getBoundingClientRect());
+    if (at === null) {
+      return;
+    }
+    event.preventDefault();
+    menu = { at, choices: choices(), cell, region, id };
+  }
+
+  /** Closes the menu; `back` puts the keys on the cell it was asked on, or once that is gone,
+   * where [`backTo`] finds them a place. */
+  function closeMenu(back: boolean) {
+    const was = menu;
+    if (was === null) {
+      return;
+    }
+    menu = null;
+    if (!back) {
+      return;
+    }
+    if (was.cell.isConnected) {
+      // where it is, which the page may have been scrolled away from
+      was.cell.focus({ preventScroll: true });
+    } else {
+      void backTo(was.region, was.id);
+    }
+  }
+
+  /** Puts the keys on the cell of `id` in `region`; once it is gone, on the cell the keys act
+   * on there, else on the place of the screen. */
+  async function backTo(region: Region, id: number) {
+    await tick();
+    const cell = cellOf(region, id);
+    if (cell === null) {
+      placeKeys();
+    } else {
+      cell.focus();
+    }
+  }
+
+  /** Saves finished picture `id`, as a link to it would. */
+  function save(id: number) {
+    const link = document.createElement("a");
+    link.href = finalPicture(id);
+    link.download = `image-desk-${id}.png`;
+    link.click();
+  }
+
+  /** What the menu of candidate `id` lists. */
+  function candidateMenu(id: number): Choice[] {
+    const found = feed.find(id);
+    if (found === null) {
+      return [];
+    }
+    const candidate = found.gacha.candidates[found.index];
+    // its finished picture, where the menu lists what is done with one
+    const final = candidate.final?.id ?? 0;
+    return candidateChoices(candidate, {
+      open: () => openCandidate(id),
+      askFinal: () => finalOf(id),
+      openFinal: () => finalOf(id),
+      cancelFinal: () => void feed.attempt(() => feed.cancelFinal(final)),
+      reuse: () => void reuse(found.gacha),
+      save: () => save(final),
+    });
+  }
+
+  /** The finished picture asked to be deleted from its menu, until it is or that is called
+   * off. */
+  let deleting = $state<{ id: number; region: Region; drawn: boolean } | null>(
+    null,
+  );
+
+  /** What the menu of the finished picture `final` lists, among the shelf's or the album's.
+   * It does each thing with that picture alone, whatever is chosen there. */
+  function finalMenu(final: Final, region: "finals" | "album"): Choice[] {
+    const id = final.id;
+    return finalChoices(
+      final,
+      region === "album" ? "album" : "shelf",
+      {
+        tools: models.tools,
+        sending: working.sending,
+        inpaint: models.inpaint,
+      },
+      {
+        open: () => openFinal(id, region),
+        relay: () => relay(id, false),
+        inpaint: () => void inpaint(final),
+        album: () =>
+          void album.toggle(id, region === "album" || final.album === true),
+        label: () => labeling.open([id]),
+        bundle: () => bundling.add([id], "menu"),
+        tool: (work) => void working.ask(work, [id], "menu"),
+        apply: () => applying.open([id], "menu"),
+        save: () => save(id),
+        cancel: () => void feed.attempt(() => feed.cancelFinal(id)),
+        remove: () =>
+          (deleting = { id, region, drawn: final.state === "done" }),
+      },
+    );
+  }
+
+  /** Asks for the menu of the finished picture `final` of the shelf. */
+  function askFinalMenu(event: MouseEvent | KeyboardEvent, final: Final) {
+    askMenu(event, "finals", final.id, () => finalMenu(final, "finals"));
+  }
+
+  /** Deletes the picture asked about, or keeps it: the keys go back to its cell, or on from
+   * the cell in its place. */
+  async function answerDeleting(remove: boolean) {
+    const asked = deleting;
+    deleting = null;
+    if (asked === null) {
+      return;
+    }
+    if (remove && (await feed.attempt(() => feed.removeFinal(asked.id)))) {
+      // a picture gone from the shelf is no picture of the edit either
+      edit.forget(asked.id);
+    }
+    await backTo(asked.region, asked.id);
+  }
+
+  // what the menu of a picture told goes with the pictures it was told among
+  $effect(() => {
+    void router.screen;
+    void view;
+    untrack(() => {
+      feed.failure = null;
+      for (const told of [applying, working, bundling]) {
+        if (told.told?.from === "menu") {
+          told.told = null;
+        }
+      }
+    });
+  });
+
   /** How many cells a row of `grid` holds, as it is laid out. */
   function columns(grid: Element): number {
     const cells = [...grid.querySelectorAll("[data-cell]")];
@@ -546,6 +707,10 @@
     ) {
       event.preventDefault();
       openKeys();
+      return;
+    }
+    // the menu of a picture answers its own keys
+    if (menu !== null) {
       return;
     }
     // the desks are gone to from any screen, but from a field, a dialog, the menu or the panel
@@ -854,11 +1019,17 @@
     {:else if router.screen === "templates"}
       <TemplatesScreen onopen={(id) => openFinal(id, "runs")} />
     {:else if router.screen === "album"}
-      <AlbumScreen onopen={(id) => openFinal(id, "album")} />
+      <AlbumScreen
+        onopen={(id) => openFinal(id, "album")}
+        onmenu={(event, picture) =>
+          askMenu(event, "album", picture.id, () =>
+            finalMenu(picture, "album"),
+          )}
+      />
     {:else if router.screen === "inbox"}
       <InboxScreen />
     {:else if router.screen === "shelf"}
-      <ShelfScreen onopen={(id) => openFinal(id)} />
+      <ShelfScreen onopen={(id) => openFinal(id)} onmenu={askFinalMenu} />
     {:else}
       <!-- put away, the form keeps what is being filled in -->
       <aside class="side" id="side" hidden={!panels.sideShown}>
@@ -878,13 +1049,15 @@
         hidden={viewport.wide && panels.tags}
       >
         {#if view === "shelf"}
-          <FinalList onopen={(id) => openFinal(id)} />
+          <FinalList onopen={(id) => openFinal(id)} onmenu={askFinalMenu} />
         {:else}
           <GachaFeed
             {now}
             onopen={openCandidate}
             onreuse={(gacha) => void reuse(gacha)}
             onfinal={finalOf}
+            onmenu={(event, id) =>
+              askMenu(event, "candidates", id, () => candidateMenu(id))}
           />
         {/if}
       </div>
@@ -976,6 +1149,18 @@
   />
 {/if}
 
+{#if deleting !== null}
+  <ConfirmModal
+    title="絵を削除"
+    message={deleting.drawn
+      ? "この絵の PNG を削除します。"
+      : "この絵を一覧から削除します。"}
+    action="削除する"
+    onconfirm={() => void answerDeleting(true)}
+    onclose={() => void answerDeleting(false)}
+  />
+{/if}
+
 {#if labeling.asked !== null}
   <LabelDialog ids={labeling.asked.ids} onclose={() => labeling.close()} />
 {/if}
@@ -985,6 +1170,17 @@
     count={applying.asked.ids.length}
     onclose={() => applying.close()}
   />
+{/if}
+
+{#if menu !== null}
+  {#key menu}
+    <ContextMenu
+      label="絵の操作"
+      at={menu.at}
+      choices={menu.choices}
+      onclose={closeMenu}
+    />
+  {/key}
 {/if}
 
 {#if dragged > 0}

@@ -1,18 +1,20 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
 
-  import {
-    Refused,
-    fetchFinal,
-    finalPicture,
-    type Final,
-    type ToolWork,
-  } from "./api";
+  import { Refused, fetchFinal, finalPicture, type Final } from "./api";
   import { bundling } from "./bundling.svelte";
   import { edit } from "./edit.svelte";
-  import ActionMenu, { type Choice } from "./ActionMenu.svelte";
+  import ActionMenu from "./ActionMenu.svelte";
+  import type { Choice } from "./actionMenu";
+  import {
+    applyChoice,
+    bundleChoice,
+    inpaintChoice,
+    labelChoice,
+    relayChoice,
+    toolChoices,
+  } from "./imageActions";
   import { models } from "./models.svelte";
-  import { toolFor, unusable, WORKS } from "./tools";
   import { working } from "./working.svelte";
   import { applying } from "./applying.svelte";
   import { album } from "./album.svelte";
@@ -171,54 +173,23 @@
       return [];
     }
     const shown = final;
-    const work = (does: ToolWork): Choice => ({
-      label: WORKS[does].ask,
-      mark: `data-${does}`,
-      run: () => void working.ask(does, [shown.id], "viewer"),
-      why: working.sending
-        ? "頼んでいます…"
-        : unusable(toolFor(models.tools, does)),
-    });
     return [
       ...(onrelay === undefined
         ? []
-        : [
-            {
-              label: "加工へ渡す",
-              mark: "data-relay",
-              run: () => onrelay?.(shown.id),
-            },
-          ]),
+        : [relayChoice(() => onrelay?.(shown.id))]),
       ...(oninpaint === undefined
         ? []
-        : [
-            {
-              label: "一部を描き直す",
-              mark: "data-inpaint",
-              run: () => oninpaint?.(shown),
-            },
-          ]),
-      ...(models.tools.length === 0 ? [] : [work("upscale"), work("cutout")]),
-      {
-        label: "型・流れを当てる…",
-        mark: "data-apply",
-        run: () => applying.open([shown.id], "viewer"),
-      },
-      {
-        label: "ラベル…",
-        mark: "data-label",
-        run: () => labeling.open([shown.id]),
-        apart: true,
-      },
+        : [inpaintChoice(() => oninpaint?.(shown))]),
+      ...toolChoices(
+        models.tools,
+        working.sending,
+        (does) => void working.ask(does, [shown.id], "viewer"),
+      ),
+      applyChoice(() => applying.open([shown.id], "viewer")),
+      { ...labelChoice(() => labeling.open([shown.id])), apart: true },
       ...(onbundle === undefined
         ? []
-        : [
-            {
-              label: "キャラクターへ足す",
-              mark: "data-bundle",
-              run: () => onbundle?.(shown.id),
-            },
-          ]),
+        : [bundleChoice(() => onbundle?.(shown.id))]),
     ];
   });
 

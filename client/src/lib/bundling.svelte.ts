@@ -6,8 +6,9 @@ import { changeCharacter, type Character } from "./api";
 import { appended } from "./characters";
 import { selection } from "./selection.svelte";
 
-/** Where the pictures were given from: the viewer of one, or what is chosen on the shelf. */
-export type From = "viewer" | "shelf";
+/** Where the pictures were given from: the viewer of one, what is chosen on the shelf, or
+ * the menu of one. */
+export type From = "viewer" | "shelf" | "menu";
 
 class Bundling {
   /** The pictures being given, where from, and whether a character is chosen for them or made

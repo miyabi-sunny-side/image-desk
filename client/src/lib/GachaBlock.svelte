@@ -16,6 +16,7 @@
     oncancel,
     ondelete,
     onfinal,
+    onmenu,
   }: {
     gacha: Gacha;
     /** The candidate the keys act on, if it is of this gacha. */
@@ -28,6 +29,7 @@
     oncancel: (gacha: Gacha) => void;
     ondelete: (gacha: Gacha) => void;
     onfinal?: (id: number) => void;
+    onmenu?: (event: MouseEvent | KeyboardEvent, id: number) => void;
   } = $props();
 
   const counted = $derived(counts(gacha.candidates));
@@ -120,6 +122,7 @@
           {onopen}
           {onfocus}
           {onfinal}
+          {onmenu}
         />
       </li>
     {/each}

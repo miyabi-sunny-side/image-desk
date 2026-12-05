@@ -12,19 +12,28 @@
   import { imports } from "./imports.svelte";
   import { loadModels } from "./models.svelte";
   import { selection } from "./selection.svelte";
-  import ActionMenu, { type Choice } from "./ActionMenu.svelte";
+  import ActionMenu from "./ActionMenu.svelte";
+  import type { Choice } from "./actionMenu";
+  import { applyChoice, bundleChoice, toolChoices } from "./imageActions";
+  import MenuTold from "./MenuTold.svelte";
   import { album } from "./album.svelte";
   import { labeling } from "./labeling.svelte";
   import HoldNotice from "./HoldNotice.svelte";
   import { models } from "./models.svelte";
-  import { toolFor, unusable, WORKS } from "./tools";
   import { working } from "./working.svelte";
   import { applying } from "./applying.svelte";
   import { kindOf, KIND_NAMES, markOf, sizeOf } from "./shelf";
   import ThumbSizes from "./ThumbSizes.svelte";
   import { stateName } from "./words";
 
-  let { onopen }: { onopen: (id: number) => void } = $props();
+  let {
+    onopen,
+    onmenu,
+  }: {
+    onopen: (id: number) => void;
+    /** Asks for the menu of a picture, by the pointer or by a key. */
+    onmenu?: (event: MouseEvent | KeyboardEvent, final: Final) => void;
+  } = $props();
 
   // what was chosen is let go of once the shelf is left
   $effect(() => () => selection.stop());
@@ -42,24 +51,14 @@
    * character made of them or added to. Nothing is done with none chosen. */
   const others = $derived.by((): Choice[] => {
     const none = selection.ids.length === 0 ? "絵を選んでください" : null;
-    const work = (does: ToolWork): Choice => ({
-      label: WORKS[does].ask,
-      mark: `data-${does}`,
-      run: () => void toolOn(does),
-      why:
-        none ??
-        (working.sending
-          ? "頼んでいます…"
-          : unusable(toolFor(models.tools, does))),
-    });
     return [
-      ...(models.tools.length === 0 ? [] : [work("upscale"), work("cutout")]),
-      {
-        label: "型・流れを当てる…",
-        mark: "data-apply",
-        run: () => applying.open([...selection.ids], "shelf"),
-        why: none,
-      },
+      ...toolChoices(
+        models.tools,
+        working.sending,
+        (does) => void toolOn(does),
+        none,
+      ),
+      applyChoice(() => applying.open([...selection.ids], "shelf"), none),
       {
         label: "キャラクターにする",
         mark: "data-create",
@@ -67,12 +66,11 @@
         why: none,
         apart: true,
       },
-      {
-        label: "キャラクターへ足す",
-        mark: "data-add",
-        run: () => bundling.add(selection.ids, "shelf"),
-        why: none,
-      },
+      bundleChoice(
+        () => bundling.add(selection.ids, "shelf"),
+        "data-add",
+        none,
+      ),
     ];
   });
 
@@ -204,6 +202,7 @@
   {#if album.failed !== null}
     <p class="msg error" role="alert">できませんでした: {album.failed}</p>
   {/if}
+  <MenuTold />
   {#each [applying.told, working.told, bundling.told] as said, index (index)}
     {#if said?.from === "shelf"}
       <p
@@ -242,6 +241,8 @@
               : ''}"
             onclick={() => press(final.id, final.state === "done")}
             onfocus={() => (feed.currentFinal = final.id)}
+            oncontextmenu={(event) => onmenu?.(event, final)}
+            onkeydown={(event) => onmenu?.(event, final)}
           >
             {#if final.state === "done"}
               <img

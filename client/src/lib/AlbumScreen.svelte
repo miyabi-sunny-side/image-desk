@@ -14,12 +14,20 @@
   import Icon from "./Icon.svelte";
   import { labeling } from "./labeling.svelte";
   import LabelsDialog from "./LabelsDialog.svelte";
+  import MenuTold from "./MenuTold.svelte";
   import { loadModels, models } from "./models.svelte";
   import { selection } from "./selection.svelte";
   import { KIND_NAMES, markOf, sizeOf } from "./shelf";
   import ThumbSizes from "./ThumbSizes.svelte";
 
-  let { onopen }: { onopen: (id: number) => void } = $props();
+  let {
+    onopen,
+    onmenu,
+  }: {
+    onopen: (id: number) => void;
+    /** Asks for the menu of a picture, by the pointer or by a key. */
+    onmenu?: (event: MouseEvent | KeyboardEvent, picture: AlbumEntry) => void;
+  } = $props();
 
   /** How many pictures are read at a time. */
   const PAGE = 60;
@@ -177,6 +185,7 @@
   {#if album.failed !== null}
     <p class="msg error" role="alert">できませんでした: {album.failed}</p>
   {/if}
+  <MenuTold />
   {#if reading === "loading"}
     <p class="msg">
       <span class="spinner" aria-hidden="true"></span>読み込み中…
@@ -218,6 +227,8 @@
               current = picture.id;
               place = pictures.indexOf(picture);
             }}
+            oncontextmenu={(event) => onmenu?.(event, picture)}
+            onkeydown={(event) => onmenu?.(event, picture)}
           >
             <img
               class="checker"

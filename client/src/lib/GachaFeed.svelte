@@ -12,12 +12,15 @@
     onopen,
     onreuse,
     onfinal,
+    onmenu,
   }: {
     now: number;
     onopen: (id: number) => void;
     onreuse: (gacha: Gacha) => void;
     /** Asks for the finished picture of a candidate. */
     onfinal?: (id: number) => void;
+    /** Asks for the menu of a candidate. */
+    onmenu?: (event: MouseEvent | KeyboardEvent, id: number) => void;
   } = $props();
 
   /** The gacha asked to be deleted, until it is or that is called off. */
@@ -117,6 +120,7 @@
         onfocus={(id) => (feed.current = id)}
         {onreuse}
         {onfinal}
+        {onmenu}
         oncancel={(gacha) => void cancel(gacha)}
         ondelete={(gacha) => (deleting = gacha)}
       />

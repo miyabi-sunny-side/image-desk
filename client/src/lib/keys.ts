@@ -529,6 +529,12 @@ const SHORTCUTS: readonly Shortcut[] = [
     description: "本番出力を頼む・できた本番を開く",
     group: "一覧",
   },
+  {
+    keys: ["Shift+F10", "メニューキー"],
+    description:
+      "升の絵の操作のメニューを開く（右クリックと同じ。Shift+右クリックはブラウザのメニュー）",
+    group: "一覧",
+  },
   { keys: ["h", "k", "←", "↑"], description: "前の候補へ", group: "拡大中" },
   { keys: ["l", "j", "→", "↓"], description: "次の候補へ", group: "拡大中" },
   {

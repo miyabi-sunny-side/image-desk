@@ -8,10 +8,18 @@
   import { kindOf, KIND_NAMES, markOf } from "./shelf";
   import Icon from "./Icon.svelte";
   import ImportButton from "./ImportButton.svelte";
+  import MenuTold from "./MenuTold.svelte";
   import { sizeOf } from "./shelf";
   import { stateName } from "./words";
 
-  let { onopen }: { onopen: (id: number) => void } = $props();
+  let {
+    onopen,
+    onmenu,
+  }: {
+    onopen: (id: number) => void;
+    /** Asks for the menu of a picture, by the pointer or by a key. */
+    onmenu?: (event: MouseEvent | KeyboardEvent, final: Final) => void;
+  } = $props();
 
   // the cell the keys act on: the one last in focus while it is shown, else the first
   const current = $derived(
@@ -74,6 +82,10 @@
   {#each imports.failures as why (why)}
     <p class="msg error" role="alert">取り込めませんでした: {why}</p>
   {/each}
+  {#if album.failed !== null}
+    <p class="msg error" role="alert">できませんでした: {album.failed}</p>
+  {/if}
+  <MenuTold />
   {#if feed.state === "ready" && feed.finals.length === 0}
     <p class="msg">
       {feed.finalKind === null
@@ -101,6 +113,8 @@
             data-album={final.album === true ? "" : undefined}
             onclick={() => onopen(final.id)}
             onfocus={() => (feed.currentFinal = final.id)}
+            oncontextmenu={(event) => onmenu?.(event, final)}
+            onkeydown={(event) => onmenu?.(event, final)}
           >
             {#if final.state === "done"}
               <img

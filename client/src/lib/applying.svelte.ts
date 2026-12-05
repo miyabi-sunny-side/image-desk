@@ -7,8 +7,9 @@ import { applyTemplate, runFlow, type Flow, type Template } from "./api";
 import { feed } from "./feed.svelte";
 import { selection } from "./selection.svelte";
 
-/** Where the pictures were asked from. */
-export type From = "viewer" | "shelf";
+/** Where the pictures were asked from: the viewer of one, what is chosen on the shelf, or
+ * the menu of one. */
+export type From = "viewer" | "shelf" | "menu";
 
 class Applying {
   /** The pictures a template or a flow is being chosen for, while it is. */

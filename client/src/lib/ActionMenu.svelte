@@ -1,22 +1,11 @@
-<script module lang="ts">
-  /** A choice: what it is called, the attribute it is found by, what it does, and why it
-   * cannot be done, when it cannot. */
-  export interface Choice {
-    label: string;
-    mark: string;
-    run: () => void;
-    why?: string | null;
-    /** Whether it begins a group of its own, set apart from those before it. */
-    apart?: boolean;
-  }
-</script>
-
 <script lang="ts">
   // One button for what is done with pictures elsewhere: pressed (or ↓ ↑ on it), its choices
   // open below it, gone through by ↑ ↓ (j k) and Home End, and closed by Esc, the keys back on
   // the button. A choice that cannot be done stays in its place, with why.
   import { tick } from "svelte";
 
+  import { stepped, type Choice } from "./actionMenu";
+  import ChoiceItems from "./ChoiceItems.svelte";
   import Icon from "./Icon.svelte";
 
   let {
@@ -82,9 +71,6 @@
 
   /** A choice is done from the button, so that a dialog it opens gives the keys back there. */
   function choose(choice: Choice) {
-    if (choice.why !== null && choice.why !== undefined) {
-      return;
-    }
     close();
     choice.run();
   }
@@ -113,17 +99,11 @@
 
   function onlistkey(event: KeyboardEvent) {
     const all = items();
-    const at = all.indexOf(document.activeElement as HTMLElement);
-    const to =
-      event.key === "ArrowDown" || event.key === "j"
-        ? Math.min(at + 1, all.length - 1)
-        : event.key === "ArrowUp" || event.key === "k"
-          ? Math.max(at - 1, 0)
-          : event.key === "Home"
-            ? 0
-            : event.key === "End"
-              ? all.length - 1
-              : null;
+    const to = stepped(
+      event.key,
+      all.indexOf(document.activeElement as HTMLElement),
+      all.length,
+    );
     if (to !== null) {
       event.preventDefault();
       all[to]?.focus();
@@ -160,7 +140,7 @@
   {#if open}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <ul
-      class="choices"
+      class="choices choice-list"
       class:up
       class:right
       {id}
@@ -169,23 +149,7 @@
       onkeydown={onlistkey}
       style:max-height={room === null ? undefined : `${room}px`}
     >
-      {#each choices as choice (choice.mark)}
-        <li class:apart={choice.apart === true}>
-          <button
-            type="button"
-            {...{ [choice.mark]: true }}
-            aria-disabled={choice.why === null || choice.why === undefined
-              ? undefined
-              : "true"}
-            onclick={() => choose(choice)}
-          >
-            {choice.label}
-            {#if choice.why !== null && choice.why !== undefined}
-              <span class="why">{choice.why}</span>
-            {/if}
-          </button>
-        </li>
-      {/each}
+      <ChoiceItems {choices} onchoose={choose} />
     </ul>
   {/if}
 </div>
@@ -214,16 +178,6 @@
     top: calc(100% + 4px)
     left: 0
     z-index: 2
-    min-width: 200px
-    max-width: min(320px, calc(100vw - 48px))
-    margin: 0
-    padding: var(--sp-1) 0
-    list-style: none
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-lg)
-    background: var(--c-surface-raised)
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25)
-    overflow-y: auto
 
     // above the button, where the window has no room below it
     &.up
@@ -234,39 +188,4 @@
     &.right
       left: auto
       right: 0
-
-    li.apart
-      margin-top: var(--sp-1)
-      padding-top: var(--sp-1)
-      border-top: 1px solid var(--c-border)
-
-    button
-      display: flex
-      flex-direction: column
-      width: 100%
-      padding: var(--sp-2) var(--sp-3)
-      border: none
-      background: transparent
-      color: var(--c-on-surface)
-      font: inherit
-      text-align: left
-      cursor: pointer
-
-      &:hover
-        background: var(--c-hover-1)
-
-      // the ring of the keys within the list, not cut by its edge
-      &:focus-visible
-        outline-offset: -2px
-
-      &[aria-disabled="true"]
-        color: var(--c-muted)
-        cursor: default
-
-        &:hover
-          background: transparent
-
-  .why
-    font-size: var(--fs-xs)
-    overflow-wrap: anywhere
 </style>

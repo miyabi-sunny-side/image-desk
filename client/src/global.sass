@@ -662,6 +662,73 @@ details.fold[open] > summary
   background: var(--c-danger-subtle)
   color: var(--c-danger)
 
+// The choices of a menu (DESIGN.md, 操作部品), which opens from a button or on a picture: a list
+// over what is around it, as high as its menu lets it be, scrolling within. A choice that
+// cannot be done stays in its place, with why.
+.choice-list
+  min-width: 200px
+  max-width: min(320px, calc(100vw - 48px))
+  margin: 0
+  padding: var(--sp-1) 0
+  list-style: none
+  border: 1px solid var(--c-border)
+  border-radius: var(--radius-lg)
+  background: var(--c-surface-raised)
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25)
+  overflow-y: auto
+
+  li.apart
+    margin-top: var(--sp-1)
+    padding-top: var(--sp-1)
+    border-top: 1px solid var(--c-border)
+
+  button
+    display: flex
+    flex-direction: column
+    width: 100%
+    padding: var(--sp-2) var(--sp-3)
+    border: none
+    background: transparent
+    color: var(--c-on-surface)
+    font: inherit
+    text-align: left
+    cursor: pointer
+
+    &:hover
+      background: var(--c-hover-1)
+
+    // the ring of the keys within the list, not cut by its edge
+    &:focus-visible
+      outline-offset: -2px
+
+    // what stops or takes away
+    &.danger
+      color: var(--c-danger)
+
+    &[aria-disabled="true"]
+      color: var(--c-muted)
+      cursor: default
+
+      &:hover
+        background: transparent
+
+  // the key that does the same, at the end of the choice's row
+  .keyed
+    display: flex
+    align-items: baseline
+    justify-content: space-between
+    gap: var(--sp-4)
+
+  kbd
+    color: var(--c-muted)
+    font: inherit
+    font-size: var(--fs-xs)
+    white-space: nowrap
+
+  .why
+    font-size: var(--fs-xs)
+    overflow-wrap: anywhere
+
 // Choices side by side in one frame (DESIGN.md, 操作部品): tabs, or one of a few; the one in use
 // raised and underlined.
 .segments

@@ -1043,6 +1043,34 @@ export class FakeDesk {
           201,
         );
       }
+      case "POST /api/turnarounds": {
+        const asked = body as {
+          picture: number;
+          frame_count?: number;
+          cutout?: boolean;
+          run_vggt?: boolean;
+        };
+        const now = Math.floor(Date.now() / 1000);
+        return json(
+          {
+            id: (this.#id += 1),
+            source_picture: asked.picture,
+            state: "waiting",
+            video_file: null,
+            frames: [],
+            frame_count: asked.frame_count ?? 12,
+            cutout: asked.cutout ?? false,
+            run_vggt: asked.run_vggt ?? false,
+            vggt_state: "idle",
+            vggt_cameras_file: null,
+            vggt_pointcloud_file: null,
+            error: null,
+            created: now,
+            updated: now,
+          },
+          202,
+        );
+      }
       case "PUT /api/hold": {
         const asked = body as {
           by: string;

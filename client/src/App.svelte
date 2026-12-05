@@ -76,6 +76,7 @@
   import { labeling } from "./lib/labeling.svelte";
   import { poseExtract } from "./lib/poseExtract.svelte";
   import ConfirmModal from "./lib/ConfirmModal.svelte";
+  import Modal from "./lib/Modal.svelte";
 
   type Region = "candidates" | "finals" | "album" | "runs";
 
@@ -1329,70 +1330,79 @@
 {/if}
 
 {#if turnaroundAsk !== null}
-  <div class="modal-backdrop">
-    <div
-      class="card turnaround-modal"
-      role="dialog"
-      aria-label="360度ターンアラウンドの設定"
+  <Modal
+    title="360度ターンアラウンドの設定"
+    onclose={() => (turnaroundAsk = null)}
+  >
+    <form
+      id="turnaround-form"
+      class="turnaround-form"
+      onsubmit={(e) => void submitTurnaround(e)}
     >
-      <form onsubmit={(e) => void submitTurnaround(e)}>
-        <h2>360 度ターンアラウンドを作成（画像 #{turnaroundAsk.pictureId}）</h2>
-        <label class="field">
-          <span>切り出しフレーム数（8〜16）</span>
-          <input
-            type="number"
-            min="8"
-            max="16"
-            step="1"
-            bind:value={turnaroundAsk.frameCount}
-          />
+      <p class="turnaround-lead">
+        画像 #{turnaroundAsk.pictureId} から 360 度ターンアラウンドを作成します。
+      </p>
+      <div class="turnaround-field">
+        <label class="label" for="turnaround-frames">
+          切り出しフレーム数（8〜16）
         </label>
-        <label class="check-row" class:disabled={!ben3Available}>
-          <input
-            type="checkbox"
-            disabled={!ben3Available}
-            bind:checked={turnaroundAsk.cutout}
-          />
-          <span>
-            BEN3 で事前に背景を切り抜く
-            {#if !ben3Available}
-              <small>（BEN3 未導入）</small>
-            {/if}
-          </span>
-        </label>
-        <label class="check-row" class:disabled={!vggtAvailable}>
-          <input
-            type="checkbox"
-            disabled={!vggtAvailable}
-            bind:checked={turnaroundAsk.runVggt}
-          />
-          <span>
-            完了後に VGGT カメラ推定を自動実行する
-            {#if !vggtAvailable}
-              <small>（VGGT 未導入）</small>
-            {/if}
-          </span>
-        </label>
-        <div class="modal-actions">
-          <button
-            type="button"
-            class="btn small"
-            onclick={() => (turnaroundAsk = null)}
-          >
-            キャンセル
-          </button>
-          <button
-            type="submit"
-            class="btn small primary"
-            data-submit-turnaround
-            disabled={turnaroundAsk.submitting}
-          >
-            {turnaroundAsk.submitting ? "開始中…" : "作成を開始"}
-          </button>
-        </div>
-      </form>
-    </div>
-  </div>
+        <input
+          id="turnaround-frames"
+          type="number"
+          min="8"
+          max="16"
+          step="1"
+          data-autofocus
+          bind:value={turnaroundAsk.frameCount}
+        />
+      </div>
+      <label class="turnaround-check" class:disabled={!ben3Available}>
+        <input
+          type="checkbox"
+          disabled={!ben3Available}
+          bind:checked={turnaroundAsk.cutout}
+        />
+        <span>
+          BEN3 で事前に背景を切り抜く
+          {#if !ben3Available}
+            <small>（BEN3 未導入）</small>
+          {/if}
+        </span>
+      </label>
+      <label class="turnaround-check" class:disabled={!vggtAvailable}>
+        <input
+          type="checkbox"
+          disabled={!vggtAvailable}
+          bind:checked={turnaroundAsk.runVggt}
+        />
+        <span>
+          完了後に VGGT カメラ推定を自動実行する
+          {#if !vggtAvailable}
+            <small>（VGGT 未導入）</small>
+          {/if}
+        </span>
+      </label>
+    </form>
+
+    {#snippet footer()}
+      <button type="button" class="btn" onclick={() => (turnaroundAsk = null)}>
+        キャンセル
+      </button>
+      <button
+        type="submit"
+        form="turnaround-form"
+        class="btn primary"
+        data-submit-turnaround
+        disabled={turnaroundAsk?.submitting === true}
+        aria-busy={turnaroundAsk?.submitting === true}
+      >
+        {#if turnaroundAsk?.submitting === true}
+          <span class="spinner" aria-hidden="true"></span>
+        {/if}
+        {turnaroundAsk?.submitting === true ? "開始中…" : "作成を開始"}
+      </button>
+    {/snippet}
+  </Modal>
 {/if}
 
 {#if activeToast !== null}
@@ -1616,45 +1626,39 @@
       border-color: var(--c-danger)
       color: var(--c-danger)
 
-  .modal-backdrop
-    position: fixed
-    inset: 0
-    z-index: 50
-    display: flex
-    align-items: center
-    justify-content: center
-    background: rgba(0, 0, 0, 0.5)
-    padding: var(--sp-4)
-
-  .turnaround-modal
-    width: min(420px, 100%)
+  .turnaround-form
     display: flex
     flex-direction: column
     gap: var(--sp-3)
 
-    h2
-      margin: 0
-      font-size: var(--fs-md)
+  .turnaround-lead
+    margin: 0
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
 
-    .field
-      display: flex
-      flex-direction: column
-      gap: var(--sp-1)
-      font-size: var(--fs-sm)
+  .turnaround-field
+    display: flex
+    flex-direction: column
+    gap: var(--sp-1)
+    font-size: var(--fs-sm)
 
-    .check-row
-      display: flex
-      align-items: center
-      gap: var(--sp-2)
-      font-size: var(--fs-sm)
+    input[type="number"]
+      min-height: 44px
+      padding: var(--sp-2) var(--sp-3)
+      border: 1px solid var(--c-border-strong)
+      border-radius: var(--radius-sm)
+      background: var(--c-input)
+      color: var(--c-on-surface)
+      font: inherit
 
-      &.disabled
-        opacity: 0.6
+  .turnaround-check
+    display: flex
+    align-items: center
+    gap: var(--sp-2)
+    font-size: var(--fs-sm)
 
-    .modal-actions
-      display: flex
-      justify-content: flex-end
-      gap: var(--sp-2)
+    &.disabled
+      opacity: 0.6
 
   // a narrow window lets the end of the page come above the panel at the bottom
   @media (max-width: 1023px)

@@ -185,7 +185,10 @@ describe("SAM 3D Body & MiniMini-H3 + VGGT UI", () => {
     expect(screen.getAllByAltText(/フレーム /)).toHaveLength(3);
     const video = document.querySelector<HTMLVideoElement>("video.ta-video");
     expect(video?.getAttribute("src")).toBe("/api/turnarounds/7/video");
-    expect(screen.getByText("MP4 を保存")).toBeTruthy();
+    const saveLink = screen.getByText("MP4 を保存");
+    expect(saveLink.classList.contains("btn")).toBe(true);
+    expect(saveLink.classList.contains("compact")).toBe(true);
+    expect(saveLink.classList.contains("small")).toBe(false);
     const vggtBtn =
       document.querySelector<HTMLButtonElement>("[data-run-vggt]");
     expect(vggtBtn?.disabled).toBe(true);

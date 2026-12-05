@@ -920,4 +920,100 @@ describe("App", () => {
     await screen.findByRole("heading", { name: "設定" });
     await stopped("the settings");
   });
+
+  it("opens turnaround settings in the shared Modal, closes on Escape/cancel, and submits options", async () => {
+    const desk = new FakeDesk();
+    desk.tools.push(
+      {
+        id: "minimini-h3-turnaround",
+        kind: "minimini-h3-turnaround",
+        does: "turnaround",
+        name: "MiniMini-H3 360",
+        available: true,
+        missing: [],
+        nodes: true,
+      },
+      {
+        id: "vggt-geometry",
+        kind: "vggt-geometry",
+        does: "vggt",
+        name: "VGGT",
+        available: true,
+        missing: [],
+        nodes: true,
+      },
+    );
+    const pic = desk.shelved("gacha");
+    await opened(desk);
+    await showTab("最近の棚");
+    await waitFor(() => expect(finalCells()).toHaveLength(1));
+
+    const openTurnaround = async () => {
+      await fireEvent.contextMenu(finalCells()[0], {
+        clientX: 40,
+        clientY: 40,
+      });
+      const item = await screen.findByRole("menuitem", {
+        name: "360 度ターンアラウンドを作成",
+      });
+      await fireEvent.click(item);
+      return await screen.findByRole("dialog", {
+        name: "360度ターンアラウンドの設定",
+      });
+    };
+
+    // Opens as a real Modal (aria-modal="true") and closes on Escape
+    let dialog = await openTurnaround();
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.querySelector(".btn.small")).toBeNull();
+    expect(dialog.querySelector(".modal-foot .btn.primary")).toBeTruthy();
+    await key("Escape");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "360度ターンアラウンドの設定" }),
+      ).toBeNull(),
+    );
+
+    // Reopens and closes on Cancel
+    dialog = await openTurnaround();
+    await fireEvent.click(
+      within(dialog).getByRole("button", { name: "キャンセル" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "360度ターンアラウンドの設定" }),
+      ).toBeNull(),
+    );
+
+    // Reopens, configures frame_count / cutout / run_vggt, and submits
+    dialog = await openTurnaround();
+    const frames = within(dialog).getByLabelText("切り出しフレーム数（8〜16）");
+    await fireEvent.input(frames, { target: { value: "16" } });
+    await fireEvent.click(
+      within(dialog).getByLabelText(/BEN3 で事前に背景を切り抜く/),
+    );
+    await fireEvent.click(
+      within(dialog).getByLabelText(/完了後に VGGT カメラ推定を自動実行する/),
+    );
+    await fireEvent.click(
+      within(dialog).getByRole("button", { name: "作成を開始" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "360度ターンアラウンドの設定" }),
+      ).toBeNull(),
+    );
+    expect(sent("/api/turnarounds", desk)).toEqual([
+      {
+        method: "POST",
+        path: "/api/turnarounds",
+        body: {
+          picture: pic.id,
+          frame_count: 16,
+          cutout: true,
+          run_vggt: true,
+        },
+      },
+    ]);
+  });
 });

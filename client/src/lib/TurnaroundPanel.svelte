@@ -266,7 +266,7 @@
                 playsinline
               ></video>
               <a
-                class="btn small"
+                class="btn compact"
                 href={turnaroundVideoUrl(item.id)}
                 download="turnaround-{item.id}.mp4"
               >

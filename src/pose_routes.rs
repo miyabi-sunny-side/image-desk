@@ -25,6 +25,8 @@ pub fn routes() -> Router<Desk> {
             "/poses/import",
             post(import_pose).layer(DefaultBodyLimit::max(IMPORT_MAX)),
         )
+        .route("/poses/extract", post(extract_pose))
+        .route("/poses/extract/{id}", get(get_pose_extraction))
         .route(
             "/poses/{id}",
             get(get_pose).patch(update_pose).delete(delete_pose),
@@ -113,6 +115,49 @@ async fn update_pose(
     }
     let pose = desk.jobs.update_pose(id, &patch)?;
     Ok(Json(pose))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExtractAsked {
+    picture: i64,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+async fn extract_pose(
+    State(desk): State<Desk>,
+    asked: Result<Json<ExtractAsked>, JsonRejection>,
+) -> Result<(StatusCode, Json<poses::PoseExtraction>), Failure> {
+    let Json(input) = asked.map_err(|rejection| unreadable(&rejection))?;
+    if let Some(name) = &input.name {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > poses::NAME_MAX {
+            return Err(bad(format!(
+                "name: must be 1 to {} characters",
+                poses::NAME_MAX
+            )));
+        }
+    }
+    crate::turnaround_routes::require_tool(&desk, image_desk_catalog::ToolKind::Sam3dBody).await?;
+    let raw_name = input
+        .name
+        .unwrap_or_else(|| format!("SAM 3D Pose #{}", input.picture));
+    let job = desk.jobs.create_pose_extraction(input.picture, &raw_name)?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+async fn get_pose_extraction(
+    State(desk): State<Desk>,
+    Id(id): Id,
+) -> Result<Json<poses::PoseExtraction>, Failure> {
+    let job = desk.jobs.pose_extraction(id)?.ok_or_else(|| {
+        Failure(
+            StatusCode::NOT_FOUND,
+            format!("there is no pose extraction {id}"),
+        )
+    })?;
+    Ok(Json(job))
 }
 
 async fn delete_pose(State(desk): State<Desk>, Id(id): Id) -> Result<StatusCode, Failure> {

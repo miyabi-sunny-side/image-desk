@@ -3,7 +3,7 @@
 // on a finished picture. Each choice is told what to do; nothing is done here.
 import type { Choice } from "./actionMenu";
 import type { Candidate, Final, Tool, ToolWork } from "./api";
-import { toolFor, unusable, WORKS } from "./tools";
+import { toolFor, toolUnavailableReason, unusable, WORKS } from "./tools";
 
 /** Hands the picture on to an edit. */
 export function relayChoice(run: () => void): Choice {
@@ -24,6 +24,32 @@ export function img2imgChoice(
   why: string | null = null,
 ): Choice {
   return { label: "差分を作る (img2img)", mark: "data-img2img", run, why };
+}
+
+/** Extracts a 3D pose from the picture with SAM 3D Body. */
+export function extractPoseChoice(
+  run: () => void,
+  why: string | null = null,
+): Choice {
+  return {
+    label: "3D ポーズを抽出 (SAM 3D Body)",
+    mark: "data-extract-pose",
+    run,
+    why,
+  };
+}
+
+/** Generates a 360-degree turnaround (+ optional VGGT) from the picture. */
+export function turnaroundChoice(
+  run: () => void,
+  why: string | null = null,
+): Choice {
+  return {
+    label: "360 度ターンアラウンドを作成",
+    mark: "data-turnaround",
+    run,
+    why,
+  };
 }
 
 /** What the tools do with pictures, `run` told which work: one that cannot be run stays, with
@@ -91,6 +117,8 @@ export interface FinalDoes {
   label: () => void;
   bundle: () => void;
   tool: (work: ToolWork) => void;
+  extractPose?: () => void;
+  turnaround?: () => void;
   apply: () => void;
   save: () => void;
   cancel: () => void;
@@ -158,6 +186,22 @@ export function finalChoices(
     drawn
       ? [
           ...toolChoices(can.tools, can.sending, does.tool),
+          ...(can.tools.length > 0 && does.extractPose !== undefined
+            ? [
+                extractPoseChoice(
+                  does.extractPose,
+                  toolUnavailableReason(can.tools, "sam-3d-body"),
+                ),
+              ]
+            : []),
+          ...(can.tools.length > 0 && does.turnaround !== undefined
+            ? [
+                turnaroundChoice(
+                  does.turnaround,
+                  toolUnavailableReason(can.tools, "minimini-h3-turnaround"),
+                ),
+              ]
+            : []),
           applyChoice(does.apply),
         ]
       : [],

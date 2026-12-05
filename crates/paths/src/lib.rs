@@ -27,15 +27,18 @@ pub mod in_state {
     pub const INBOX: &str = "inbox";
     /// `ControlNet` guidance images (`OpenPose` / Depth / Normal etc.), kept apart from the shelf.
     pub const CONTROL_IMAGES: &str = "control-images";
+    /// 360-degree turnaround videos, extracted multiview frames, and VGGT geometry outputs.
+    pub const TURNAROUNDS: &str = "turnarounds";
 
     /// Every name the server keeps in its state directory.
-    pub const ALL: [&str; 6] = [
+    pub const ALL: [&str; 7] = [
         DATABASE,
         PICTURES,
         TAG_DICTIONARY,
         TAG_FETCH,
         INBOX,
         CONTROL_IMAGES,
+        TURNAROUNDS,
     ];
 }
 

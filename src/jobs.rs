@@ -201,6 +201,17 @@ impl Jobs {
             .join(format!("{id}.png"))
     }
 
+    /// Directory holding artifacts of turnaround `id`: `<state>/turnarounds/{id}`.
+    #[must_use]
+    pub fn turnaround_dir(&self, id: i64) -> PathBuf {
+        self.shared
+            .pictures
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(image_desk_paths::in_state::TURNAROUNDS)
+            .join(id.to_string())
+    }
+
     /// Stores a `ControlNet` guidance image (normalized PNG, deduplicated by SHA-256).
     ///
     /// # Errors
@@ -1123,6 +1134,311 @@ impl Jobs {
     /// Waits `longest`, or less when there may be something to do.
     pub async fn pause(&self, longest: Duration) {
         let _ = tokio::time::timeout(longest, self.woken()).await;
+    }
+
+    /// Queues a SAM 3D Body pose extraction job for shelf picture `source_picture`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] if the picture does not exist, or [`Refused::Failed`].
+    pub fn create_pose_extraction(
+        &self,
+        source_picture: i64,
+        name: &str,
+    ) -> Result<crate::poses::PoseExtraction, Refused> {
+        let db = self.db();
+        if store::final_view(&db, source_picture)?.is_none() {
+            return Err(Refused::NotFound(format!(
+                "there is no picture {source_picture}"
+            )));
+        }
+        let job = crate::poses::create_extraction(&db, source_picture, name, now())?;
+        drop(db);
+        self.changed();
+        Ok(job)
+    }
+
+    /// Fetches pose extraction job `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] on database error.
+    pub fn pose_extraction(
+        &self,
+        id: i64,
+    ) -> Result<Option<crate::poses::PoseExtraction>, Refused> {
+        crate::poses::get_extraction(&self.db(), id)
+    }
+
+    /// Claims the next pending pose extraction job for the worker.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] on database error.
+    pub fn next_pose_extraction(&self) -> Result<Option<crate::poses::PoseExtraction>, Refused> {
+        let claimed = crate::poses::claim_next_extraction(&self.db(), now())?;
+        if claimed.is_some() {
+            self.changed();
+        }
+        Ok(claimed)
+    }
+
+    /// Marks pose extraction `id` as completed with the created `pose_id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] on database error.
+    pub fn finish_pose_extraction(&self, id: i64, pose_id: i64) -> Result<(), Refused> {
+        crate::poses::finish_extraction(&self.db(), id, pose_id, now())?;
+        self.changed();
+        Ok(())
+    }
+
+    /// Marks pose extraction `id` as failed.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] on database error.
+    pub fn fail_pose_extraction(&self, id: i64, error: &str) -> Result<(), Refused> {
+        crate::poses::fail_extraction(&self.db(), id, error, now())?;
+        self.changed();
+        Ok(())
+    }
+
+    /// Lists all 360-degree turnarounds, newest first.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] on database error.
+    pub fn list_turnarounds(&self) -> Result<Vec<crate::turnarounds::Turnaround>, Refused> {
+        crate::turnarounds::list(&self.db())
+    }
+
+    /// Fetches turnaround `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] on database error.
+    pub fn turnaround(&self, id: i64) -> Result<Option<crate::turnarounds::Turnaround>, Refused> {
+        crate::turnarounds::get(&self.db(), id)
+    }
+
+    /// Queues a new 360-degree turnaround job for shelf picture `source_picture`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] if the picture does not exist, or [`Refused::Failed`].
+    pub fn create_turnaround(
+        &self,
+        source_picture: i64,
+        frame_count: u32,
+        cutout: bool,
+        run_vggt: bool,
+    ) -> Result<crate::turnarounds::Turnaround, Refused> {
+        let db = self.db();
+        if store::final_view(&db, source_picture)?.is_none() {
+            return Err(Refused::NotFound(format!(
+                "there is no picture {source_picture}"
+            )));
+        }
+        let item =
+            crate::turnarounds::create(&db, source_picture, frame_count, cutout, run_vggt, now())?;
+        drop(db);
+        self.changed();
+        Ok(item)
+    }
+
+    /// Deletes turnaround `id` from the database and removes its state directory.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] or [`Refused::Failed`].
+    pub fn delete_turnaround(&self, id: i64) -> Result<(), Refused> {
+        crate::turnarounds::delete(&self.db(), id)?;
+        let dir = self.turnaround_dir(id);
+        if dir.exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// Cancels turnaround `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] or [`Refused::Failed`].
+    pub fn cancel_turnaround(&self, id: i64) -> Result<crate::turnarounds::Turnaround, Refused> {
+        let item = crate::turnarounds::cancel(&self.db(), id, now())?;
+        self.changed();
+        Ok(item)
+    }
+
+    /// Queues Step 2 (VGGT estimation) for turnaround `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`], [`Refused::Conflict`], or [`Refused::Failed`].
+    pub fn queue_turnaround_vggt(
+        &self,
+        id: i64,
+    ) -> Result<crate::turnarounds::Turnaround, Refused> {
+        let item = crate::turnarounds::queue_vggt(&self.db(), id, now())?;
+        self.changed();
+        Ok(item)
+    }
+
+    /// Claims the next turnaround needing Step 1.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] on database error.
+    pub fn next_turnaround_step1(&self) -> Result<Option<crate::turnarounds::Turnaround>, Refused> {
+        let item = crate::turnarounds::claim_next_step1(&self.db(), now())?;
+        if item.is_some() {
+            self.changed();
+        }
+        Ok(item)
+    }
+
+    /// Completes Step 1 for turnaround `id`, writing frames to `<state>/turnarounds/{id}/frames/`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] or [`Refused::Failed`].
+    pub fn finish_turnaround_step1(
+        &self,
+        id: i64,
+        video_file: Option<&str>,
+        frames: &[Vec<u8>],
+    ) -> Result<crate::turnarounds::Turnaround, Refused> {
+        let dir = self.turnaround_dir(id);
+        let mut rel_paths = Vec::with_capacity(frames.len());
+        for (idx, bytes) in frames.iter().enumerate() {
+            let rel = format!("frames/{idx:03}.png");
+            write(&dir.join(&rel), bytes).map_err(|e| Refused::Failed(e.to_string()))?;
+            rel_paths.push(rel);
+        }
+        let item = crate::turnarounds::finish_step1(&self.db(), id, video_file, &rel_paths, now())?;
+        self.changed();
+        Ok(item)
+    }
+
+    /// Marks Step 1 of turnaround `id` as failed.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] on database error.
+    pub fn fail_turnaround_step1(&self, id: i64, error: &str) -> Result<(), Refused> {
+        crate::turnarounds::fail_step1(&self.db(), id, error, now())?;
+        self.changed();
+        Ok(())
+    }
+
+    /// Claims the next turnaround needing Step 2 (VGGT).
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] on database error.
+    pub fn next_turnaround_vggt(&self) -> Result<Option<crate::turnarounds::Turnaround>, Refused> {
+        let item = crate::turnarounds::claim_next_vggt(&self.db(), now())?;
+        if item.is_some() {
+            self.changed();
+        }
+        Ok(item)
+    }
+
+    /// Completes Step 2 (VGGT) for turnaround `id`, saving cameras JSON, PLY pointcloud, and
+    /// optional depth maps under `<state>/turnarounds/{id}/vggt/`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] or [`Refused::Failed`].
+    pub fn finish_turnaround_vggt(
+        &self,
+        id: i64,
+        cameras_json: Option<&[u8]>,
+        pointcloud_ply: Option<&[u8]>,
+        depth_maps: &[Vec<u8>],
+    ) -> Result<crate::turnarounds::Turnaround, Refused> {
+        let dir = self.turnaround_dir(id);
+        let cameras_rel = if let Some(bytes) = cameras_json {
+            let rel = "vggt/cameras.json";
+            write(&dir.join(rel), bytes).map_err(|e| Refused::Failed(e.to_string()))?;
+            Some(rel)
+        } else {
+            None
+        };
+        let pointcloud_rel = if let Some(bytes) = pointcloud_ply {
+            let rel = "vggt/pointcloud.ply";
+            write(&dir.join(rel), bytes).map_err(|e| Refused::Failed(e.to_string()))?;
+            Some(rel)
+        } else {
+            None
+        };
+        for (idx, bytes) in depth_maps.iter().enumerate() {
+            let rel = format!("vggt/depth_{idx:03}.png");
+            write(&dir.join(rel), bytes).map_err(|e| Refused::Failed(e.to_string()))?;
+        }
+        let item =
+            crate::turnarounds::finish_vggt(&self.db(), id, cameras_rel, pointcloud_rel, now())?;
+        self.changed();
+        Ok(item)
+    }
+
+    /// Marks Step 2 (VGGT) of turnaround `id` as failed.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] on database error.
+    pub fn fail_turnaround_vggt(&self, id: i64, error: &str) -> Result<(), Refused> {
+        crate::turnarounds::fail_vggt(&self.db(), id, error, now())?;
+        self.changed();
+        Ok(())
+    }
+
+    /// Reads frame `idx` PNG bytes of turnaround `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] or [`Refused::Failed`].
+    pub fn turnaround_frame(&self, id: i64, idx: usize) -> Result<Vec<u8>, Refused> {
+        let item = self
+            .turnaround(id)?
+            .ok_or_else(|| Refused::NotFound(format!("there is no turnaround {id}")))?;
+        let rel = item
+            .frames
+            .get(idx)
+            .ok_or_else(|| Refused::NotFound(format!("turnaround {id} has no frame {idx}")))?;
+        std::fs::read(self.turnaround_dir(id).join(rel)).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Refused::NotFound(format!("frame {idx} of turnaround {id} is missing"))
+            } else {
+                Refused::Failed(e.to_string())
+            }
+        })
+    }
+
+    /// Reads the VGGT `cameras.json` bytes of turnaround `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] or [`Refused::Failed`].
+    pub fn turnaround_vggt_cameras(&self, id: i64) -> Result<Vec<u8>, Refused> {
+        let item = self
+            .turnaround(id)?
+            .ok_or_else(|| Refused::NotFound(format!("there is no turnaround {id}")))?;
+        let rel = item
+            .vggt_cameras_file
+            .as_deref()
+            .ok_or_else(|| Refused::NotFound(format!("turnaround {id} has no VGGT cameras yet")))?;
+        std::fs::read(self.turnaround_dir(id).join(rel)).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Refused::NotFound(format!("VGGT cameras of turnaround {id} are missing"))
+            } else {
+                Refused::Failed(e.to_string())
+            }
+        })
     }
 }
 

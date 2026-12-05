@@ -83,11 +83,14 @@ export interface ControlImage {
 /** What a tool does with a picture of the shelf. */
 export type ToolWork = "upscale" | "cutout";
 
+/** All operations a catalog tool can perform. */
+export type ToolOperation = ToolWork | "pose_extract" | "turnaround" | "vggt";
+
 /** A tool that does one thing with a picture of the shelf, without a prompt. */
 export interface Tool {
   id: string;
   kind: string;
-  does: ToolWork;
+  does: ToolOperation;
   name: string;
   /** Whether ComfyUI has its files and its nodes. */
   available: boolean;
@@ -1466,4 +1469,98 @@ export function takeFromInbox(
 /** Throws a picture of the inbox away. */
 export async function throwAway(id: number): Promise<void> {
   await send("DELETE", `/api/inbox/${id}`);
+}
+
+/** An asynchronous SAM 3D Body pose extraction job. */
+export interface PoseExtraction {
+  id: number;
+  source_picture: number;
+  name: string;
+  state: JobState;
+  pose_id: number | null;
+  error: string | null;
+  created: number;
+  updated: number;
+}
+
+/** Queues SAM 3D Body 3D pose extraction from shelf picture `picture`. */
+export function extractPoseFromPicture(
+  picture: number,
+  name?: string,
+): Promise<PoseExtraction> {
+  return send("POST", "/api/poses/extract", {
+    picture,
+    ...(name !== undefined && name.trim() !== "" ? { name: name.trim() } : {}),
+  });
+}
+
+/** Fetches the status of pose extraction job `id`. */
+export function fetchPoseExtraction(id: number): Promise<PoseExtraction> {
+  return requestJson(`/api/poses/extract/${id}`);
+}
+
+/** A 360-degree turnaround job and its serial VGGT geometry estimation state. */
+export interface Turnaround {
+  id: number;
+  source_picture: number;
+  state: JobState;
+  video_file: string | null;
+  frames: string[];
+  frame_count: number;
+  cutout: boolean;
+  run_vggt: boolean;
+  vggt_state: "idle" | JobState;
+  vggt_cameras_file: string | null;
+  vggt_pointcloud_file: string | null;
+  error: string | null;
+  created: number;
+  updated: number;
+}
+
+/** Lists all 360-degree turnarounds, newest first. */
+export async function fetchTurnarounds(): Promise<Turnaround[]> {
+  return (
+    (await requestJson<{ turnarounds?: Turnaround[] }>("/api/turnarounds"))
+      .turnarounds ?? []
+  );
+}
+
+/** Fetches turnaround `id`. */
+export function fetchTurnaround(id: number): Promise<Turnaround> {
+  return requestJson(`/api/turnarounds/${id}`);
+}
+
+/** Starts a 360-degree turnaround job (MiniMini-H3 + optional VGGT). */
+export function createTurnaround(body: {
+  picture: number;
+  frame_count?: number;
+  cutout?: boolean;
+  run_vggt?: boolean;
+}): Promise<Turnaround> {
+  return send("POST", "/api/turnarounds", body);
+}
+
+/** Cancels a running or waiting turnaround. */
+export function cancelTurnaround(id: number): Promise<Turnaround> {
+  return send("POST", `/api/turnarounds/${id}/cancel`);
+}
+
+/** Deletes a turnaround and its files. */
+export async function deleteTurnaround(id: number): Promise<void> {
+  await send("DELETE", `/api/turnarounds/${id}`);
+}
+
+/** Runs or re-runs VGGT geometry estimation for turnaround `id`. */
+export function runTurnaroundVggt(id: number): Promise<Turnaround> {
+  return send("POST", `/api/turnarounds/${id}/vggt`);
+}
+
+/** URL of extracted turnaround frame `idx`. */
+export function turnaroundFrameUrl(id: number, idx: number): string {
+  return `/api/turnarounds/${id}/frames/${idx}`;
+}
+
+/** Fetches VGGT camera parameters JSON for turnaround `id`. */
+export function fetchTurnaroundCameras(id: number): Promise<unknown> {
+  return requestJson(`/api/turnarounds/${id}/vggt/cameras`);
 }

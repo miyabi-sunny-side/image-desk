@@ -232,6 +232,17 @@ pub enum ToolKind {
     /// BEN3: takes the background out of a picture (`BEN3RemoveBackground`), with its model
     /// in `ben3/`.
     Ben3,
+    /// SAM 3D Body: extracts a 3D human pose skeleton from a single image.
+    #[serde(rename = "sam-3d-body")]
+    Sam3dBody,
+    /// MiniMini-H3 + 360-degree LoRA: generates a 360-degree turnaround video/frames from a
+    /// single image.
+    #[serde(rename = "minimini-h3-turnaround")]
+    MiniminiH3Turnaround,
+    /// VGGT: estimates camera extrinsics/intrinsics, depth, and 3D point cloud from multiview
+    /// images.
+    #[serde(rename = "vggt-geometry")]
+    VggtGeometry,
 }
 
 /// What a tool does with a picture.
@@ -242,6 +253,12 @@ pub enum Operation {
     Upscale,
     /// Makes its background transparent.
     Cutout,
+    /// Extracts a 3D pose skeleton from a single image.
+    PoseExtract,
+    /// Generates a 360-degree turnaround video and multiview frames.
+    Turnaround,
+    /// Estimates cameras, depth, and a 3D point cloud from multiview frames.
+    Vggt,
 }
 
 impl ToolKind {
@@ -250,6 +267,9 @@ impl ToolKind {
         match self {
             Self::KandinskyImageSr => Operation::Upscale,
             Self::Ben3 => Operation::Cutout,
+            Self::Sam3dBody => Operation::PoseExtract,
+            Self::MiniminiH3Turnaround => Operation::Turnaround,
+            Self::VggtGeometry => Operation::Vggt,
         }
     }
 
@@ -257,8 +277,10 @@ impl ToolKind {
     #[must_use]
     pub const fn model_folder(self) -> &'static str {
         match self {
-            Self::KandinskyImageSr => "diffusion_models",
+            Self::KandinskyImageSr | Self::MiniminiH3Turnaround => "diffusion_models",
             Self::Ben3 => "ben3",
+            Self::Sam3dBody => "sam3d_body",
+            Self::VggtGeometry => "vggt",
         }
     }
 
@@ -267,7 +289,8 @@ impl ToolKind {
     pub const fn more(self) -> &'static [Role] {
         match self {
             Self::KandinskyImageSr => &[Role::Vae],
-            Self::Ben3 => &[],
+            Self::MiniminiH3Turnaround => &[Role::Lora],
+            Self::Ben3 | Self::Sam3dBody | Self::VggtGeometry => &[],
         }
     }
 }
@@ -510,7 +533,14 @@ pub struct Gacha {
 #[must_use]
 pub const fn folders(role: Role) -> &'static [&'static str] {
     match role {
-        Role::Model => &["checkpoints", "diffusion_models", "unet", "ben3"],
+        Role::Model => &[
+            "checkpoints",
+            "diffusion_models",
+            "unet",
+            "ben3",
+            "sam3d_body",
+            "vggt",
+        ],
         Role::TextEncoder => &["text_encoders", "clip"],
         Role::Vae => &["vae"],
         Role::Lora => &["loras"],
@@ -746,13 +776,15 @@ impl Catalog {
 
     fn check_model(&self, model: &Model) -> Result<(), String> {
         let loaded = self.loaded(Entry::from(model))?;
-        if let Some((used, _)) = loaded
-            .iter()
-            .find(|(used, file)| file.role == Role::Model && used.path.starts_with("ben3/"))
-        {
+        if let Some((used, _)) = loaded.iter().find(|(used, file)| {
+            file.role == Role::Model
+                && (used.path.starts_with("ben3/")
+                    || used.path.starts_with("sam3d_body/")
+                    || used.path.starts_with("vggt/"))
+        }) {
             return Err(format!(
                 "file `{}`: the model file of a model lies in checkpoints/, diffusion_models/ \
-                 or unet/, not ben3/ (which holds the model of a tool)",
+                 or unet/, not a tool folder",
                 used.path
             ));
         }

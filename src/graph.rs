@@ -841,8 +841,224 @@ pub fn tool(
             );
             "cutout"
         }
+        ToolKind::Sam3dBody | ToolKind::MiniminiH3Turnaround | ToolKind::VggtGeometry => {
+            return Err(format!(
+                "`{}` uses its dedicated pipeline graph, not the single-image tool graph",
+                tool.id
+            ));
+        }
     };
     nodes.add(PICTURE, "PreviewImage", json!({"images": link(made, 0)}));
+    Ok(Value::Object(nodes.0))
+}
+
+/// Resolves a tool file of `role` through `listed`.
+fn tool_file(
+    catalog: &Catalog,
+    tool: &Tool,
+    role: Role,
+    listed: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, String> {
+    let path = tool
+        .files
+        .iter()
+        .map(|used| used.path.as_str())
+        .find(|path| catalog.file(path).is_some_and(|file| file.role == role))
+        .ok_or_else(|| format!("`{}` loads no file of the role {role:?}", tool.id))?;
+    listed(path).ok_or_else(|| format!("ComfyUI does not have {path}"))
+}
+
+/// The ComfyUI graph for SAM 3D Body (`PozzettiAndrea/ComfyUI-SAM3DBody`): loads an input
+/// picture, runs `SAM3DBodyProcess`, saves the 3D skeleton JSON via `SAM3DBodySaveSkeleton`,
+/// and previews the rendered overlay.
+///
+/// # Errors
+///
+/// Tells when `tool` is not `Sam3dBody` or a required model file is missing.
+pub fn sam3d_body(
+    catalog: &Catalog,
+    tool: &Tool,
+    picture: &str,
+    listed: &dyn Fn(&str) -> Option<String>,
+) -> Result<Value, String> {
+    if tool.kind != ToolKind::Sam3dBody {
+        return Err(format!("`{}` is not a sam-3d-body tool", tool.id));
+    }
+    let model_path = tool_file(catalog, tool, Role::Model, listed)?;
+    let mut nodes = Nodes::default();
+    nodes.add("load", "LoadImage", json!({"image": picture}));
+    nodes.add(
+        "model",
+        "LoadSAM3DBodyModel",
+        json!({"model_path": model_path, "device": "auto"}),
+    );
+    nodes.add(
+        "process",
+        "SAM3DBodyProcess",
+        json!({
+            "model": link("model", 0),
+            "image": link("load", 0),
+            "inference_type": "full",
+        }),
+    );
+    nodes.add(
+        "skeleton",
+        "SAM3DBodySaveSkeleton",
+        json!({
+            "skeleton_data": link("process", 1),
+            "filename_prefix": "image-desk-sam3d",
+            "format": "json",
+        }),
+    );
+    nodes.add(
+        PICTURE,
+        "PreviewImage",
+        json!({"images": link("process", 0)}),
+    );
+    Ok(Value::Object(nodes.0))
+}
+
+/// The ComfyUI graph for MiniMini-H3 + 360-degree LoRA (`ComfyUI-OrbitX2V`): optionally runs
+/// `BEN3RemoveBackground` on `picture`, loads `OrbitX2VLoadH3UNET` + 360-degree LoRA, and
+/// generates `frame_count` turnaround frames.
+///
+/// # Errors
+///
+/// Tells when `tool` is not `MiniminiH3Turnaround`, `frame_count` is out of `8..=16`, or a
+/// required model file is missing.
+pub fn turnaround_360(
+    catalog: &Catalog,
+    tool: &Tool,
+    picture: &str,
+    frame_count: u32,
+    cutout_tool: Option<&Tool>,
+    listed: &dyn Fn(&str) -> Option<String>,
+) -> Result<Value, String> {
+    if tool.kind != ToolKind::MiniminiH3Turnaround {
+        return Err(format!(
+            "`{}` is not a minimini-h3-turnaround tool",
+            tool.id
+        ));
+    }
+    if !(8..=16).contains(&frame_count) {
+        return Err(format!(
+            "frame_count {frame_count} must be between 8 and 16"
+        ));
+    }
+    let unet_name = tool_file(catalog, tool, Role::Model, listed)?;
+    let lora_name = tool_file(catalog, tool, Role::Lora, listed)?;
+    let mut nodes = Nodes::default();
+    nodes.add("load", "LoadImage", json!({"image": picture}));
+    let source_image = if let Some(ben3) = cutout_tool {
+        if ben3.kind != ToolKind::Ben3 {
+            return Err(format!("`{}` is not a ben3 cutout tool", ben3.id));
+        }
+        let ben3_model = tool_file(catalog, ben3, Role::Model, listed)?;
+        nodes.add(
+            "cutout",
+            "BEN3RemoveBackground",
+            json!({
+                "image": link("load", 0),
+                "model_name": ben3_model,
+                "background": "transparent",
+                "batch_size": 1,
+                "precision": "fp16",
+            }),
+        );
+        link("cutout", 0)
+    } else {
+        link("load", 0)
+    };
+    nodes.add(
+        "unet",
+        "OrbitX2VLoadH3UNET",
+        json!({"unet_name": unet_name}),
+    );
+    nodes.add(
+        "lora",
+        "LoraLoaderModelOnly",
+        json!({
+            "model": link("unet", 0),
+            "lora_name": lora_name,
+            "strength_model": 1.0,
+        }),
+    );
+    nodes.add(
+        "turnaround",
+        "OrbitX2VTurnaround",
+        json!({
+            "model": link("lora", 0),
+            "image": source_image,
+            "frame_count": frame_count,
+            "azimuth_span": 360.0,
+        }),
+    );
+    nodes.add(
+        PICTURE,
+        "PreviewImage",
+        json!({"images": link("turnaround", 0)}),
+    );
+    Ok(Value::Object(nodes.0))
+}
+
+/// The ComfyUI graph for VGGT multiview camera, depth, and 3D point cloud estimation: batches
+/// `frames` via `LoadImage` + `ImageBatch`, runs `VideoPoseEstimator` with `VGGTModelLoader`,
+/// and outputs depth previews + camera/pointcloud artifacts.
+///
+/// # Errors
+///
+/// Tells when `tool` is not `VggtGeometry`, `frames` is empty, or the model file is missing.
+pub fn vggt_estimate(
+    catalog: &Catalog,
+    tool: &Tool,
+    frames: &[String],
+    listed: &dyn Fn(&str) -> Option<String>,
+) -> Result<Value, String> {
+    if tool.kind != ToolKind::VggtGeometry {
+        return Err(format!("`{}` is not a vggt-geometry tool", tool.id));
+    }
+    if frames.is_empty() {
+        return Err("vggt_estimate requires at least one frame".into());
+    }
+    let model_name = tool_file(catalog, tool, Role::Model, listed)?;
+    let mut nodes = Nodes::default();
+    let mut batch = {
+        nodes.add("frame-1", "LoadImage", json!({"image": frames[0]}));
+        link("frame-1", 0)
+    };
+    for (idx, frame) in frames.iter().enumerate().skip(1) {
+        let load_id = format!("frame-{}", idx + 1);
+        nodes.add(&load_id, "LoadImage", json!({"image": frame}));
+        let batch_id = format!("batch-{}", idx + 1);
+        nodes.add(
+            &batch_id,
+            "ImageBatch",
+            json!({"image1": batch, "image2": link(&load_id, 0)}),
+        );
+        batch = link(&batch_id, 0);
+    }
+    nodes.add(
+        "model",
+        "VGGTModelLoader",
+        json!({"model_name": model_name}),
+    );
+    nodes.add(
+        "vggt",
+        "VideoPoseEstimator",
+        json!({
+            "model": link("model", 0),
+            "frames": batch,
+        }),
+    );
+    nodes.add(
+        "pointcloud",
+        "SavePointCloudPLY",
+        json!({
+            "pointcloud": link("vggt", 2),
+            "filename_prefix": "image-desk-vggt",
+        }),
+    );
+    nodes.add(PICTURE, "PreviewImage", json!({"images": link("vggt", 1)}));
     Ok(Value::Object(nodes.0))
 }
 
@@ -2665,5 +2881,71 @@ tools:
         )
         .unwrap();
         assert_stacked_controlnets(&i2i);
+    }
+
+    #[test]
+    fn sam3d_turnaround_and_vggt_graphs_wire_nodes_and_validate_inputs() {
+        let sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let cat = image_desk_catalog::parse(&format!(
+            "\
+files:
+  sam3d_body/sam3d-body.safetensors: {{url: https://example.com/sam3d, sha256: {sum}, size: 1, role: model}}
+  diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors: {{url: https://example.com/h3, sha256: {sum}, size: 1, role: model}}
+  loras/turnaround-360.safetensors: {{url: https://example.com/lora, sha256: {sum}, size: 1, role: lora}}
+  vggt/vggt-1b.safetensors: {{url: https://example.com/vggt, sha256: {sum}, size: 1, role: model}}
+  ben3/ben3.pth: {{url: https://example.com/ben3, sha256: {sum}, size: 1, role: model}}
+tools:
+  - id: sam3d
+    kind: sam-3d-body
+    name: SAM 3D Body
+    files: [{{path: sam3d_body/sam3d-body.safetensors}}]
+  - id: turnaround
+    kind: minimini-h3-turnaround
+    name: MiniMini-H3 360
+    files:
+      - path: diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors
+      - path: loras/turnaround-360.safetensors
+  - id: vggt
+    kind: vggt-geometry
+    name: VGGT
+    files: [{{path: vggt/vggt-1b.safetensors}}]
+  - id: ben3
+    kind: ben3
+    name: BEN3
+    files: [{{path: ben3/ben3.pth}}]
+"
+        ))
+        .expect("parse catalog");
+
+        let sam = cat.tool("sam3d").unwrap();
+        let g_sam = sam3d_body(&cat, sam, "image-desk/pic.png", &everything).unwrap();
+        assert_eq!(g_sam["model"]["class_type"], "LoadSAM3DBodyModel");
+        assert_eq!(g_sam["process"]["class_type"], "SAM3DBodyProcess");
+        assert_eq!(g_sam["skeleton"]["class_type"], "SAM3DBodySaveSkeleton");
+        assert_eq!(g_sam["process"]["inputs"]["image"], json!(["load", 0]));
+
+        let ta = cat.tool("turnaround").unwrap();
+        let ben3 = cat.tool("ben3").unwrap();
+        let g_ta =
+            turnaround_360(&cat, ta, "image-desk/pic.png", 12, Some(ben3), &everything).unwrap();
+        assert_eq!(g_ta["cutout"]["class_type"], "BEN3RemoveBackground");
+        assert_eq!(g_ta["unet"]["class_type"], "OrbitX2VLoadH3UNET");
+        assert_eq!(g_ta["lora"]["class_type"], "LoraLoaderModelOnly");
+        assert_eq!(g_ta["turnaround"]["inputs"]["image"], json!(["cutout", 0]));
+        assert_eq!(g_ta["turnaround"]["inputs"]["frame_count"], json!(12));
+        assert!(turnaround_360(&cat, ta, "image-desk/pic.png", 4, None, &everything).is_err());
+
+        let vg = cat.tool("vggt").unwrap();
+        let frames = vec![
+            "image-desk/f0.png".to_owned(),
+            "image-desk/f1.png".to_owned(),
+            "image-desk/f2.png".to_owned(),
+        ];
+        let g_vg = vggt_estimate(&cat, vg, &frames, &everything).unwrap();
+        assert_eq!(g_vg["model"]["class_type"], "VGGTModelLoader");
+        assert_eq!(g_vg["vggt"]["class_type"], "VideoPoseEstimator");
+        assert_eq!(g_vg["vggt"]["inputs"]["frames"], json!(["batch-3", 0]));
+        assert_eq!(g_vg["pointcloud"]["class_type"], "SavePointCloudPLY");
+        assert!(vggt_estimate(&cat, vg, &[], &everything).is_err());
     }
 }

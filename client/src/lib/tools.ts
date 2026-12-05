@@ -18,6 +18,26 @@ export function toolFor(tools: readonly Tool[], work: ToolWork): Tool | null {
   return doing.find((tool) => tool.available) ?? doing[0] ?? null;
 }
 
+/** Finds a catalog tool by its `kind` (e.g. `sam-3d-body`, `minimini-h3-turnaround`,
+ * `vggt-geometry`), preferring one that is available. */
+export function toolByKind(tools: readonly Tool[], kind: string): Tool | null {
+  const matching = tools.filter((tool) => tool.kind === kind);
+  return matching.find((tool) => tool.available) ?? matching[0] ?? null;
+}
+
+/** Returns `null` when a tool of `kind` is available, or a short Japanese guidance message
+ * explaining that the required model/nodes must be installed. */
+export function toolUnavailableReason(
+  tools: readonly Tool[],
+  kind: string,
+): string | null {
+  const tool = toolByKind(tools, kind);
+  if (tool !== null && tool.available) {
+    return null;
+  }
+  return "必要なモデル・ノードを導入してください";
+}
+
 /** Why `tool` cannot be run, if it cannot: the nodes ComfyUI lacks, the files it lacks. */
 export function unusable(tool: Tool | null): string | null {
   if (tool === null) {

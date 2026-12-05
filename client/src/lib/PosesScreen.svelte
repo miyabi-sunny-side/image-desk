@@ -6,13 +6,20 @@
   import {
     controlImageUrl,
     deletePose,
+    extractPoseFromPicture,
+    fetchFinals,
     fetchPoses,
+    finalSmall,
     importPoseFiles,
+    type Final,
     type Pose,
   } from "./api";
   import { form } from "./draft.svelte";
+  import { models } from "./models.svelte";
   import PoseEditor from "./PoseEditor.svelte";
   import { go } from "./router.svelte";
+  import { toolUnavailableReason } from "./tools";
+  import TurnaroundPanel from "./TurnaroundPanel.svelte";
 
   let poses = $state<Pose[]>([]);
   let query = $state("");
@@ -23,6 +30,44 @@
   let editing = $state<{ mode: "new" } | { mode: "edit"; pose: Pose } | null>(
     null,
   );
+  let pickingExtract = $state(false);
+  let shelfFinals = $state<Final[]>([]);
+  let shelfLoading = $state(false);
+  let extractNotice = $state<string | null>(null);
+  let extracting = $state(false);
+
+  const sam3dUnavailable = $derived(
+    toolUnavailableReason(models.tools, "sam-3d-body"),
+  );
+
+  async function openExtractPicker() {
+    pickingExtract = true;
+    shelfLoading = true;
+    extractNotice = null;
+    try {
+      const list = await fetchFinals(null, 40);
+      shelfFinals = list.filter((f) => f.state === "done");
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      shelfLoading = false;
+    }
+  }
+
+  async function startExtract(pictureId: number) {
+    extracting = true;
+    error = null;
+    extractNotice = null;
+    try {
+      const job = await extractPoseFromPicture(pictureId);
+      pickingExtract = false;
+      extractNotice = `画像 #${pictureId} から 3D ポーズ抽出を開始しました（ジョブ #${job.id}）。完了するとポーズ一覧に追加されます。`;
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      extracting = false;
+    }
+  }
 
   async function load() {
     loading = true;
@@ -106,6 +151,16 @@
       />
       <button
         type="button"
+        class="btn"
+        data-extract-from-picture
+        disabled={sam3dUnavailable !== null || extracting}
+        title={sam3dUnavailable ?? undefined}
+        onclick={() => void openExtractPicker()}
+      >
+        画像から 3D ポーズを抽出
+      </button>
+      <button
+        type="button"
         class="btn primary"
         onclick={() => (editing = { mode: "new" })}
       >
@@ -113,6 +168,48 @@
       </button>
     {/if}
   </header>
+
+  {#if editing === null && sam3dUnavailable !== null}
+    <p class="hint">SAM 3D Body: {sam3dUnavailable}</p>
+  {/if}
+  {#if extractNotice !== null}
+    <p class="notice" role="status">{extractNotice}</p>
+  {/if}
+
+  {#if pickingExtract}
+    <section class="card extract-picker" aria-label="抽出する棚画像を選択">
+      <div class="picker-head">
+        <h2>3D ポーズを抽出する棚画像を選択</h2>
+        <button
+          type="button"
+          class="btn small"
+          onclick={() => (pickingExtract = false)}
+        >
+          閉じる
+        </button>
+      </div>
+      {#if shelfLoading}
+        <p class="state">棚画像を読み込み中…</p>
+      {:else if shelfFinals.length === 0}
+        <p class="state">棚に完了済みの画像がありません。</p>
+      {:else}
+        <ul class="picker-grid">
+          {#each shelfFinals as pic (pic.id)}
+            <li>
+              <button
+                type="button"
+                class="picker-cell"
+                disabled={extracting}
+                onclick={() => void startExtract(pic.id)}
+              >
+                <img src={finalSmall(pic.id)} alt="棚画像 #{pic.id}" />
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  {/if}
 
   {#if editing !== null}
     <PoseEditor
@@ -221,6 +318,8 @@
         {/each}
       </ul>
     {/if}
+
+    <TurnaroundPanel />
   {/if}
 </div>
 
@@ -357,4 +456,53 @@
     margin: 0
     color: var(--c-danger)
     font-size: var(--fs-sm)
+
+  .hint
+    margin: 0
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
+
+  .notice
+    margin: 0
+    padding: var(--sp-2) var(--sp-3)
+    border: 1px solid var(--c-accent)
+    border-radius: var(--radius-sm)
+    font-size: var(--fs-sm)
+
+  .extract-picker
+    display: flex
+    flex-direction: column
+    gap: var(--sp-2)
+
+  .picker-head
+    display: flex
+    align-items: center
+    justify-content: space-between
+
+    h2
+      margin: 0
+      font-size: var(--fs-md)
+
+  .picker-grid
+    list-style: none
+    margin: 0
+    padding: 0
+    display: grid
+    grid-template-columns: repeat(auto-fill, minmax(72px, 1fr))
+    gap: var(--sp-2)
+
+  .picker-cell
+    padding: 0
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: transparent
+    cursor: pointer
+    overflow: hidden
+    width: 72px
+    height: 72px
+
+    img
+      width: 100%
+      height: 100%
+      object-fit: cover
 </style>

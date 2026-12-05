@@ -9,12 +9,15 @@
   import {
     applyChoice,
     bundleChoice,
+    extractPoseChoice,
     img2imgChoice,
     inpaintChoice,
     labelChoice,
     relayChoice,
     toolChoices,
+    turnaroundChoice,
   } from "./imageActions";
+  import { toolUnavailableReason } from "./tools";
   import { models } from "./models.svelte";
   import { working } from "./working.svelte";
   import { applying } from "./applying.svelte";
@@ -37,6 +40,8 @@
     oninpaint,
     onimg2img,
     onbundle,
+    onextractpose,
+    onturnaround,
     list,
     total,
   }: {
@@ -52,6 +57,10 @@
     onimg2img?: (final: Final) => void;
     /** Adds the picture to a character. */
     onbundle?: (id: number) => void;
+    /** Starts SAM 3D Body pose extraction from this picture. */
+    onextractpose?: (id: number) => void;
+    /** Starts 360-degree turnaround generation from this picture. */
+    onturnaround?: (id: number) => void;
     /** The pictures it goes through, when not the shelf's, and how many there are of them. */
     list?: Final[];
     total?: number;
@@ -199,6 +208,22 @@
         working.sending,
         (does) => void working.ask(does, [shown.id], "viewer"),
       ),
+      ...(models.tools.length > 0 && onextractpose !== undefined
+        ? [
+            extractPoseChoice(
+              () => onextractpose?.(shown.id),
+              toolUnavailableReason(models.tools, "sam-3d-body"),
+            ),
+          ]
+        : []),
+      ...(models.tools.length > 0 && onturnaround !== undefined
+        ? [
+            turnaroundChoice(
+              () => onturnaround?.(shown.id),
+              toolUnavailableReason(models.tools, "minimini-h3-turnaround"),
+            ),
+          ]
+        : []),
       applyChoice(() => applying.open([shown.id], "viewer")),
       { ...labelChoice(() => labeling.open([shown.id])), apart: true },
       ...(onbundle === undefined

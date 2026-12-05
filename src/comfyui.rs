@@ -37,6 +37,8 @@ pub fn lister(path: &str) -> Option<(Lister, String)> {
         "vae_approx" => return Some((lister("VAELoader", "vae_name"), tiny(inside))),
         "loras" => lister("LoraLoaderModelOnly", "lora_name"),
         "ben3" => lister("BEN3RemoveBackground", "model_name"),
+        "sam3d_body" => lister("LoadSAM3DBodyModel", "model_path"),
+        "vggt" => lister("VGGTModelLoader", "model_name"),
         "controlnet" => lister("ControlNetLoader", "control_net_name"),
         _ => return None,
     };
@@ -620,6 +622,16 @@ impl ComfyUi {
         uploaded_name(&answer).map_err(|error| format!("{url}: {error}"))
     }
 
+    /// Raw history entry for prompt `id` (`GET /history/{id}`), or `None` when not present.
+    ///
+    /// # Errors
+    ///
+    /// Tells why `ComfyUI` did not answer.
+    pub async fn history_entry(&self, id: &str) -> Result<Option<Value>, String> {
+        let history = self.json(&format!("/history/{id}")).await?;
+        Ok(history.get(id).cloned())
+    }
+
     /// Takes prompt `id`, with the graph and the prompts it held, out of the history of
     /// `ComfyUI`.
     ///
@@ -686,6 +698,15 @@ pub const fn tool_nodes(kind: image_desk_catalog::ToolKind) -> &'static [&'stati
             &["KandinskySRModelLoader", "KandinskySRUpscale"]
         }
         image_desk_catalog::ToolKind::Ben3 => &["BEN3RemoveBackground"],
+        image_desk_catalog::ToolKind::Sam3dBody => &[
+            "LoadSAM3DBodyModel",
+            "SAM3DBodyProcess",
+            "SAM3DBodySaveSkeleton",
+        ],
+        image_desk_catalog::ToolKind::MiniminiH3Turnaround => {
+            &["OrbitX2VLoadH3UNET", "LoraLoaderModelOnly"]
+        }
+        image_desk_catalog::ToolKind::VggtGeometry => &["VGGTModelLoader", "VideoPoseEstimator"],
     }
 }
 
@@ -699,6 +720,11 @@ pub const fn tool_package(kind: image_desk_catalog::ToolKind) -> &'static str {
         image_desk_catalog::ToolKind::Ben3 => {
             "custom nodes that have BEN3RemoveBackground, as the README tells"
         }
+        image_desk_catalog::ToolKind::Sam3dBody => "PozzettiAndrea/ComfyUI-SAM3DBody",
+        image_desk_catalog::ToolKind::MiniminiH3Turnaround => {
+            "OrientLuna/MiniMini-H3-FL2VA + ComfyUI-OrbitX2V"
+        }
+        image_desk_catalog::ToolKind::VggtGeometry => "VGGT ComfyUI nodes (camera-comfyUI)",
     }
 }
 

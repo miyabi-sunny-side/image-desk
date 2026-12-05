@@ -31,6 +31,240 @@ pub struct Pose {
     pub updated: i64,
 }
 
+/// An asynchronous SAM 3D Body pose extraction job record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PoseExtraction {
+    pub id: i64,
+    pub source_picture: i64,
+    pub name: String,
+    pub state: String,
+    pub pose_id: Option<i64>,
+    pub error: Option<String>,
+    pub created: i64,
+    pub updated: i64,
+}
+
+/// Standard 19 humanoid bone names used by `PoseDocument`.
+pub const STANDARD_BONES: [&str; 19] = [
+    "hips",
+    "spine",
+    "chest",
+    "neck",
+    "head",
+    "leftShoulder",
+    "leftUpperArm",
+    "leftLowerArm",
+    "leftHand",
+    "rightShoulder",
+    "rightUpperArm",
+    "rightLowerArm",
+    "rightHand",
+    "leftUpperLeg",
+    "leftLowerLeg",
+    "leftFoot",
+    "rightUpperLeg",
+    "rightLowerLeg",
+    "rightFoot",
+];
+
+fn normalize_quat(q: [f64; 4]) -> [f64; 4] {
+    let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if !len.is_finite() || len < 1e-12 {
+        [0.0, 0.0, 0.0, 1.0]
+    } else {
+        [q[0] / len, q[1] / len, q[2] / len, q[3] / len]
+    }
+}
+
+/// Converts a Rodrigues axis-angle 3-vector (radians) to a unit quaternion `[x, y, z, w]`.
+fn axis_angle_to_quat(aa: [f64; 3]) -> [f64; 4] {
+    let angle = (aa[0] * aa[0] + aa[1] * aa[1] + aa[2] * aa[2]).sqrt();
+    if !angle.is_finite() || angle < 1e-12 {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let half = angle * 0.5;
+    let s = half.sin() / angle;
+    normalize_quat([aa[0] * s, aa[1] * s, aa[2] * s, half.cos()])
+}
+
+fn parse_vec3(v: &Value) -> Option<[f64; 3]> {
+    let arr = v.as_array()?;
+    if arr.len() != 3 {
+        return None;
+    }
+    let out = [arr[0].as_f64()?, arr[1].as_f64()?, arr[2].as_f64()?];
+    out.iter().all(|n| n.is_finite()).then_some(out)
+}
+
+fn parse_rotation(v: &Value) -> Option<[f64; 4]> {
+    let arr = v.as_array()?;
+    match arr.len() {
+        4 => {
+            let q = [
+                arr[0].as_f64()?,
+                arr[1].as_f64()?,
+                arr[2].as_f64()?,
+                arr[3].as_f64()?,
+            ];
+            q.iter().all(|n| n.is_finite()).then(|| normalize_quat(q))
+        }
+        3 => {
+            let aa = [arr[0].as_f64()?, arr[1].as_f64()?, arr[2].as_f64()?];
+            aa.iter()
+                .all(|n| n.is_finite())
+                .then(|| axis_angle_to_quat(aa))
+        }
+        _ => None,
+    }
+}
+
+fn map_sam3d_bone_name(raw: &str) -> Option<&'static str> {
+    let key = raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' ', '.'], "_");
+    match key.as_str() {
+        "hips" | "pelvis" | "root" => Some("hips"),
+        "spine" | "spine1" | "spine_1" => Some("spine"),
+        "chest" | "spine2" | "spine3" | "spine_2" | "spine_3" | "upper_chest" => Some("chest"),
+        "neck" => Some("neck"),
+        "head" => Some("head"),
+        "leftshoulder" | "left_shoulder" | "left_collar" | "l_collar" | "l_clavicle" => {
+            Some("leftShoulder")
+        }
+        "leftupperarm" | "left_upper_arm" | "l_shoulder" | "left_arm" => Some("leftUpperArm"),
+        "leftlowerarm" | "left_lower_arm" | "left_elbow" | "l_elbow" | "left_forearm" => {
+            Some("leftLowerArm")
+        }
+        "lefthand" | "left_hand" | "left_wrist" | "l_wrist" => Some("leftHand"),
+        "rightshoulder" | "right_shoulder" | "right_collar" | "r_collar" | "r_clavicle" => {
+            Some("rightShoulder")
+        }
+        "rightupperarm" | "right_upper_arm" | "r_shoulder" | "right_arm" => Some("rightUpperArm"),
+        "rightlowerarm" | "right_lower_arm" | "right_elbow" | "r_elbow" | "right_forearm" => {
+            Some("rightLowerArm")
+        }
+        "righthand" | "right_hand" | "right_wrist" | "r_wrist" => Some("rightHand"),
+        "leftupperleg" | "left_upper_leg" | "left_hip" | "l_hip" | "left_thigh" => {
+            Some("leftUpperLeg")
+        }
+        "leftlowerleg" | "left_lower_leg" | "left_knee" | "l_knee" | "left_shin" => {
+            Some("leftLowerLeg")
+        }
+        "leftfoot" | "left_foot" | "left_ankle" | "l_ankle" => Some("leftFoot"),
+        "rightupperleg" | "right_upper_leg" | "right_hip" | "r_hip" | "right_thigh" => {
+            Some("rightUpperLeg")
+        }
+        "rightlowerleg" | "right_lower_leg" | "right_knee" | "r_knee" | "right_shin" => {
+            Some("rightLowerLeg")
+        }
+        "rightfoot" | "right_foot" | "right_ankle" | "r_ankle" => Some("rightFoot"),
+        _ => None,
+    }
+}
+
+/// Converts a SAM 3D Body skeleton JSON payload into a validated `PoseDocument` (version 1).
+///
+/// Accepts bone rotations under `bones` or `rotations` (as `[x, y, z, w]` quaternions or
+/// `[rx, ry, rz]` Rodrigues axis-angle vectors), optional `root` / `global_orient` / `transl`,
+/// and optional `camera`. Also accepts a `joints` map/array as a valid skeleton payload.
+///
+/// # Errors
+///
+/// Returns an error when `raw` is not an object or contains no recognizable skeleton fields.
+pub fn sam3d_to_pose_doc(raw: &Value) -> Result<Value, String> {
+    let Some(obj) = raw.as_object() else {
+        return Err("sam3d skeleton: expected a JSON object".into());
+    };
+    let mut bones = serde_json::Map::new();
+    for name in STANDARD_BONES {
+        bones.insert(name.to_owned(), serde_json::json!([0.0, 0.0, 0.0, 1.0]));
+    }
+
+    let mut recognized = false;
+    for field in ["bones", "rotations", "body_pose"] {
+        if let Some(map) = obj.get(field).and_then(Value::as_object) {
+            recognized = true;
+            for (k, v) in map {
+                if let (Some(std_name), Some(q)) = (map_sam3d_bone_name(k), parse_rotation(v)) {
+                    bones.insert(std_name.to_owned(), serde_json::json!(q));
+                }
+            }
+        }
+    }
+
+    if let Some(joints) = obj.get("joints") {
+        if let Some(map) = joints.as_object() {
+            recognized = true;
+            for (k, v) in map {
+                if let Some(rot) = v.get("rotation").and_then(parse_rotation)
+                    && let Some(std_name) = map_sam3d_bone_name(k)
+                {
+                    bones.insert(std_name.to_owned(), serde_json::json!(rot));
+                }
+            }
+        } else if joints.as_array().is_some_and(|arr| !arr.is_empty()) {
+            recognized = true;
+        }
+    }
+
+    let root_pos = obj
+        .get("root")
+        .and_then(|r| r.get("position"))
+        .and_then(parse_vec3)
+        .or_else(|| obj.get("transl").and_then(parse_vec3))
+        .unwrap_or([0.0, 0.0, 0.0]);
+    let root_rot = obj
+        .get("root")
+        .and_then(|r| r.get("rotation"))
+        .and_then(parse_rotation)
+        .or_else(|| obj.get("global_orient").and_then(parse_rotation))
+        .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+
+    if obj.contains_key("global_orient") || obj.contains_key("transl") {
+        recognized = true;
+    }
+
+    if !recognized {
+        return Err("sam3d skeleton: missing bones, rotations, or joints".into());
+    }
+
+    let cam_obj = obj.get("camera").and_then(Value::as_object);
+    let cam_pos = cam_obj
+        .and_then(|c| c.get("position"))
+        .and_then(parse_vec3)
+        .unwrap_or([0.0, 1.15, 2.8]);
+    let cam_target = cam_obj
+        .and_then(|c| c.get("target"))
+        .and_then(parse_vec3)
+        .unwrap_or([0.0, 0.95, 0.0]);
+    let cam_fov = cam_obj
+        .and_then(|c| c.get("fov"))
+        .and_then(Value::as_f64)
+        .filter(|fov| fov.is_finite() && (5.0..=150.0).contains(fov))
+        .unwrap_or(40.0);
+
+    let doc = serde_json::json!({
+        "version": 1,
+        "camera": {
+            "position": cam_pos,
+            "target": cam_target,
+            "fov": cam_fov,
+        },
+        "actors": [{
+            "id": "actor-1",
+            "rig": "mannequin",
+            "root": {
+                "position": root_pos,
+                "rotation": root_rot,
+            },
+            "bones": Value::Object(bones),
+        }],
+    });
+    validate_pose_json(&doc)?;
+    Ok(doc)
+}
+
 /// Payload for creating a pose (`POST /api/poses`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -457,6 +691,120 @@ pub fn delete(conn: &Connection, id: i64) -> Result<(), Refused> {
     Ok(())
 }
 
+fn read_extraction(row: &Row) -> rusqlite::Result<PoseExtraction> {
+    Ok(PoseExtraction {
+        id: row.get("id")?,
+        source_picture: row.get("source_picture")?,
+        name: row.get("name")?,
+        state: row.get("state")?,
+        pose_id: row.get("pose_id")?,
+        error: row.get("error")?,
+        created: row.get("created")?,
+        updated: row.get("updated")?,
+    })
+}
+
+/// Queues a new SAM 3D Body pose extraction job.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn create_extraction(
+    conn: &Connection,
+    source_picture: i64,
+    name: &str,
+    now: i64,
+) -> Result<PoseExtraction, Refused> {
+    conn.execute(
+        "INSERT INTO pose_extractions (source_picture, name, state, created, updated) \
+         VALUES (?1, ?2, 'waiting', ?3, ?3)",
+        params![source_picture, name.trim(), now],
+    )?;
+    let id = conn.last_insert_rowid();
+    get_extraction(conn, id)?
+        .ok_or_else(|| Refused::Failed("created extraction disappeared".into()))
+}
+
+/// Fetches a pose extraction job by `id`.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn get_extraction(conn: &Connection, id: i64) -> Result<Option<PoseExtraction>, Refused> {
+    Ok(conn
+        .query_row(
+            "SELECT id, source_picture, name, state, pose_id, error, created, updated \
+             FROM pose_extractions WHERE id = ?1",
+            [id],
+            read_extraction,
+        )
+        .optional()?)
+}
+
+/// Claims the next waiting/running pose extraction job for the worker.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn claim_next_extraction(
+    conn: &Connection,
+    now: i64,
+) -> Result<Option<PoseExtraction>, Refused> {
+    let next = conn
+        .query_row(
+            "SELECT id, source_picture, name, state, pose_id, error, created, updated \
+             FROM pose_extractions WHERE state IN ('running', 'waiting') \
+             ORDER BY CASE state WHEN 'running' THEN 0 ELSE 1 END, id ASC LIMIT 1",
+            [],
+            read_extraction,
+        )
+        .optional()?;
+    let Some(mut job) = next else {
+        return Ok(None);
+    };
+    if job.state == "waiting" {
+        conn.execute(
+            "UPDATE pose_extractions SET state = 'running', updated = ?1 WHERE id = ?2",
+            params![now, job.id],
+        )?;
+        "running".clone_into(&mut job.state);
+        job.updated = now;
+    }
+    Ok(Some(job))
+}
+
+/// Marks pose extraction `id` as completed with `pose_id`.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn finish_extraction(
+    conn: &Connection,
+    id: i64,
+    pose_id: i64,
+    now: i64,
+) -> Result<(), Refused> {
+    conn.execute(
+        "UPDATE pose_extractions SET state = 'done', pose_id = ?1, error = NULL, updated = ?2 \
+         WHERE id = ?3",
+        params![pose_id, now, id],
+    )?;
+    Ok(())
+}
+
+/// Marks pose extraction `id` as failed with `error`.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn fail_extraction(conn: &Connection, id: i64, error: &str, now: i64) -> Result<(), Refused> {
+    conn.execute(
+        "UPDATE pose_extractions SET state = 'failed', error = ?1, updated = ?2 WHERE id = ?3",
+        params![error, now, id],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -563,5 +911,45 @@ mod tests {
 
         delete(&conn, created.id).expect("delete");
         assert!(get(&conn, created.id).expect("get").is_none());
+    }
+
+    #[test]
+    fn sam3d_to_pose_doc_normalizes_quaternions_axis_angles_and_aliases() {
+        let raw = json!({
+            "global_orient": [0.0, 0.0, 0.0],
+            "transl": [0.1, 0.2, 0.3],
+            "rotations": {
+                "pelvis": [0.0, 0.0, 0.0, 2.0],
+                "l_shoulder": [0.0, 0.0, std::f64::consts::FRAC_PI_2],
+                "right_elbow": [0.5, 0.5, 0.5, 0.5],
+                "unknown_bone": [1.0, 0.0, 0.0, 0.0]
+            },
+            "camera": {
+                "position": [0.0, 1.5, 3.2],
+                "target": [0.0, 1.0, 0.0],
+                "fov": 45.0
+            }
+        });
+        let doc = sam3d_to_pose_doc(&raw).expect("valid conversion");
+        assert!(validate_pose_json(&doc).is_ok());
+        assert_eq!(doc["camera"]["fov"], json!(45.0));
+        let actor = &doc["actors"][0];
+        assert_eq!(actor["root"]["position"], json!([0.1, 0.2, 0.3]));
+        assert_eq!(actor["bones"]["hips"], json!([0.0, 0.0, 0.0, 1.0]));
+        let l_arm = actor["bones"]["leftUpperArm"].as_array().unwrap();
+        let norm: f64 = l_arm
+            .iter()
+            .map(|v| v.as_f64().unwrap().powi(2))
+            .sum::<f64>()
+            .sqrt();
+        assert!((norm - 1.0).abs() < 1e-6);
+        assert!(l_arm[2].as_f64().unwrap() > 0.7);
+        assert_eq!(
+            actor["bones"].as_object().unwrap().len(),
+            STANDARD_BONES.len()
+        );
+
+        assert!(sam3d_to_pose_doc(&json!({})).is_err());
+        assert!(sam3d_to_pose_doc(&json!("not-an-object")).is_err());
     }
 }

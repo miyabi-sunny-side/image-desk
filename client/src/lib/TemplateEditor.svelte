@@ -128,7 +128,11 @@
     if (Object.keys(errors).length > 0) {
       return;
     }
-    const doing = models.tools.find((one) => one.id === tool);
+    const imageTools = models.tools.filter(
+      (one): one is typeof one & { does: "upscale" | "cutout" } =>
+        one.does === "upscale" || one.does === "cutout",
+    );
+    const doing = imageTools.find((one) => one.id === tool);
     const given: TemplateGiven =
       kind === "model"
         ? {
@@ -341,7 +345,7 @@
       <div class="field">
         <label class="label" for="template-tool">道具</label>
         <select id="template-tool" bind:value={tool}>
-          {#each models.tools as one (one.id)}
+          {#each models.tools.filter((one): one is typeof one & { does: "upscale" | "cutout" } => one.does === "upscale" || one.does === "cutout") as one (one.id)}
             <option value={one.id}
               >{WORKS[one.does].made}（{one.name}）{one.available
                 ? ""

@@ -448,6 +448,37 @@ const MIGRATIONS: &[&str] = &[
         updated INTEGER NOT NULL
     );
     ",
+    // 18: 360-degree turnarounds (+ VGGT geometry estimation) and async SAM 3D Body pose extraction
+    "
+    CREATE TABLE turnarounds (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source_picture INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('waiting', 'running', 'done', 'failed', 'cancelled')),
+        video_file TEXT,
+        frames_json TEXT NOT NULL DEFAULT '[]',
+        frame_count INTEGER NOT NULL DEFAULT 12,
+        cutout INTEGER NOT NULL DEFAULT 0,
+        run_vggt INTEGER NOT NULL DEFAULT 1,
+        vggt_state TEXT NOT NULL DEFAULT 'idle' CHECK (vggt_state IN ('idle', 'waiting', 'running', 'done', 'failed', 'cancelled')),
+        vggt_cameras_file TEXT,
+        vggt_pointcloud_file TEXT,
+        error TEXT,
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL
+    );
+    CREATE INDEX turnarounds_open ON turnarounds(state, vggt_state);
+    CREATE TABLE pose_extractions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source_picture INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('waiting', 'running', 'done', 'failed', 'cancelled')),
+        pose_id INTEGER REFERENCES poses(id) ON DELETE SET NULL,
+        error TEXT,
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL
+    );
+    CREATE INDEX pose_extractions_open ON pose_extractions(state);
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the

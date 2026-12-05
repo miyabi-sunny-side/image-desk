@@ -3,6 +3,8 @@
 
   import type { Choice } from "./lib/actionMenu";
   import {
+    createTurnaround,
+    extractPoseFromPicture,
     fetchFinal,
     finalPicture,
     type Final,
@@ -523,6 +525,46 @@
     null,
   );
 
+  /** Status banner for background SAM 3D Body pose extraction or 360-degree turnaround jobs. */
+  let auxNotice = $state<{ text: string; linkToPoses?: boolean } | null>(null);
+
+  async function startPoseExtract(pictureId: number) {
+    auxNotice = null;
+    try {
+      const job = await extractPoseFromPicture(pictureId);
+      auxNotice = {
+        text: `画像 #${pictureId} の 3D ポーズ抽出を開始しました（ジョブ #${job.id}）。`,
+        linkToPoses: true,
+      };
+    } catch (error) {
+      auxNotice = {
+        text: `3D ポーズ抽出を開始できませんでした: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  }
+
+  async function startTurnaround(pictureId: number) {
+    auxNotice = null;
+    const hasVggt = models.tools.some(
+      (t) => t.kind === "vggt-geometry" && t.available,
+    );
+    try {
+      const job = await createTurnaround({
+        picture: pictureId,
+        frame_count: 12,
+        run_vggt: hasVggt,
+      });
+      auxNotice = {
+        text: `画像 #${pictureId} の 360 度ターンアラウンドを開始しました（#${job.id}${hasVggt ? "・VGGT 自動実行" : ""}）。`,
+        linkToPoses: true,
+      };
+    } catch (error) {
+      auxNotice = {
+        text: `ターンアラウンドを開始できませんでした: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  }
+
   /** What the menu of the finished picture `final` lists, among the shelf's or the album's.
    * It does each thing with that picture alone, whatever is chosen there. */
   function finalMenu(final: Final, region: "finals" | "album"): Choice[] {
@@ -548,6 +590,8 @@
         label: () => labeling.open([id]),
         bundle: () => bundling.add([id], "menu"),
         tool: (work) => void working.ask(work, [id], "menu"),
+        extractPose: () => void startPoseExtract(id),
+        turnaround: () => void startTurnaround(id),
         apply: () => applying.open([id], "menu"),
         save: () => save(id),
         cancel: () => void feed.attempt(() => feed.cancelFinal(id)),
@@ -1150,7 +1194,36 @@
     oninpaint={(final) => void inpaint(final)}
     onimg2img={(final) => void openImg2Img(final)}
     onbundle={(id) => bundling.add([id], "viewer")}
+    onextractpose={(id) => void startPoseExtract(id)}
+    onturnaround={(id) => void startTurnaround(id)}
   />
+{/if}
+
+{#if auxNotice !== null}
+  <div class="aux-toast" role="status">
+    <span>{auxNotice.text}</span>
+    {#if auxNotice.linkToPoses}
+      <button
+        type="button"
+        class="btn small"
+        onclick={() => {
+          auxNotice = null;
+          closeViewer();
+          go("poses");
+        }}
+      >
+        ポーズ管理を開く
+      </button>
+    {/if}
+    <button
+      type="button"
+      class="btn small"
+      aria-label="通知を閉じる"
+      onclick={() => (auxNotice = null)}
+    >
+      ×
+    </button>
+  </div>
 {/if}
 
 {#if bundling.asked?.step === "choose"}
@@ -1318,6 +1391,22 @@
       background: var(--c-surface-raised)
       color: var(--c-on-surface)
       font-weight: 600
+
+  .aux-toast
+    position: fixed
+    bottom: var(--sp-4)
+    right: var(--sp-4)
+    z-index: 40
+    display: flex
+    align-items: center
+    gap: var(--sp-2)
+    padding: var(--sp-2) var(--sp-3)
+    border: 1px solid var(--c-accent)
+    border-radius: var(--radius-md)
+    background: var(--c-surface-raised)
+    color: var(--c-on-surface)
+    font-size: var(--fs-sm)
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25)
 
   // a narrow window lets the end of the page come above the panel at the bottom
   @media (max-width: 1023px)

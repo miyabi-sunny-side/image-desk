@@ -91,11 +91,16 @@ impl Worker {
             }
             match self.jobs.next() {
                 Ok(Some(job)) => self.draw(job, &mut memory).await,
-                // nothing to draw, or the queue is held: until there may be, or a hold ends
-                Ok(None) => match self.jobs.until_a_hold_ends() {
-                    Some(left) => self.jobs.pause(left + Duration::from_secs(1)).await,
-                    None => self.jobs.woken().await,
-                },
+                // nothing to draw, or the queue is held: check pose extraction / turnaround pipelines
+                Ok(None) => {
+                    if self.work_aux(&mut memory).await {
+                        continue;
+                    }
+                    match self.jobs.until_a_hold_ends() {
+                        Some(left) => self.jobs.pause(left + Duration::from_secs(1)).await,
+                        None => self.jobs.woken().await,
+                    }
+                }
                 Err(error) => {
                     tracing::error!(?error, "the next job could not be read");
                     self.jobs.pause(Duration::from_secs(5)).await;
@@ -605,6 +610,404 @@ impl Worker {
             Ok(false) => tracing::info!(job = job.id, "drawn, and no longer wanted"),
             Err(error) => tracing::error!(job = job.id, ?error, "the picture was not kept"),
         }
+    }
+
+    /// Runs one pending auxiliary pipeline job (SAM 3D Body pose extraction, MiniMini-H3
+    /// turnaround Step 1, or VGGT Step 2) if the queue is not held. Returns `true` if work was
+    /// processed.
+    async fn work_aux(&self, memory: &mut Memory) -> bool {
+        if self.jobs.until_a_hold_ends().is_some() {
+            return false;
+        }
+        if let Ok(Some(job)) = self.jobs.next_pose_extraction() {
+            self.run_pose_extraction(job, memory).await;
+            return true;
+        }
+        if let Ok(Some(ta)) = self.jobs.next_turnaround_step1() {
+            self.run_turnaround_step1(ta, memory).await;
+            return true;
+        }
+        if let Ok(Some(ta)) = self.jobs.next_turnaround_vggt() {
+            self.run_turnaround_vggt(ta, memory).await;
+            return true;
+        }
+        false
+    }
+
+    /// Releases VRAM via `ComfyUI::let_go` when switching model families/tools under local
+    /// `manage_models` mode, and updates `memory.last`.
+    async fn prepare_holds(
+        &self,
+        holds: crate::orders::Holds,
+        memory: &mut Memory,
+    ) -> Result<(), String> {
+        if queue::free_before(self.manage_models, memory.last, holds) {
+            tracing::info!(from = ?memory.last, to = ?holds, "ComfyUI lets go of its models");
+            self.comfyui.let_go().await?;
+        }
+        memory.last = Some(holds);
+        Ok(())
+    }
+
+    /// Submits `graph` under `prompt`, polls until completion/failure/cancellation, and returns
+    /// the raw ComfyUI history `outputs` object plus any preview pictures.
+    async fn execute_aux_graph(
+        &self,
+        graph: &serde_json::Value,
+        prompt: &str,
+        still_active: impl Fn() -> bool,
+    ) -> Result<(Vec<comfyui::Picture>, serde_json::Value), String> {
+        if let Err(err) = self.comfyui.submit(graph, prompt).await {
+            return Err(format!("{err:?}"));
+        }
+        loop {
+            if !still_active() {
+                let _ = self.comfyui.stop(prompt).await;
+                self.forget_when_ended(prompt.to_owned());
+                return Err("cancelled".into());
+            }
+            self.jobs.pause(comfyui::LOOK).await;
+            match self.comfyui.look(prompt).await {
+                Ok(Progress::Working | Progress::Unknown) => {}
+                Ok(Progress::Done(pics)) => {
+                    let entry = self
+                        .comfyui
+                        .history_entry(prompt)
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    let _ = self.comfyui.forget(prompt).await;
+                    return Ok((pics, entry["outputs"].clone()));
+                }
+                Ok(Progress::Failed(why)) => {
+                    let _ = self.comfyui.forget(prompt).await;
+                    return Err(why);
+                }
+                Err(why) => return Err(why),
+            }
+        }
+    }
+
+    /// Executes a SAM 3D Body pose extraction job and stores the resulting `PoseDocument`.
+    async fn run_pose_extraction(&self, job: crate::poses::PoseExtraction, memory: &mut Memory) {
+        let result: Result<i64, String> = async {
+            let tool = self
+                .catalog
+                .tools
+                .iter()
+                .find(|t| t.kind == image_desk_catalog::ToolKind::Sam3dBody)
+                .ok_or_else(|| "no sam-3d-body tool in catalog".to_owned())?;
+            let installed = self
+                .comfyui
+                .installed(tool.files.iter().map(|u| u.path.as_str()))
+                .await?;
+            let png = self
+                .jobs
+                .picture(Kind::Final, job.source_picture, crate::jobs::Size::Whole)
+                .map_err(|e| format!("picture {} unreadable: {e:?}", job.source_picture))?;
+            let uploaded = self
+                .upload(&png, memory)
+                .await
+                .map_err(|step| format!("{step:?}"))?;
+            let listed = |p: &str| installed.name(p).map(str::to_owned);
+            let graph = graph::sam3d_body(&self.catalog, tool, &uploaded, &listed)?;
+            self.prepare_holds(
+                crate::orders::Holds::Tool(image_desk_catalog::Operation::PoseExtract),
+                memory,
+            )
+            .await?;
+            let prompt = comfyui::prompt_id(queue::prompt_bits(
+                self.jobs.instance() ^ 0x5A3D_0001,
+                job.id,
+            ));
+            let (pics, outputs) = self.execute_aux_graph(&graph, &prompt, || true).await?;
+            let raw_skeleton = self.fetch_skeleton_json(&outputs).await?;
+            let pose_doc = crate::poses::sam3d_to_pose_doc(&raw_skeleton)?;
+            let preview_image = if let Some(first) = pics.first()
+                && let Ok(Some(bytes)) = self.comfyui.picture(first).await
+                && let Ok(imported) = picture::imported(&bytes)
+            {
+                self.jobs.add_control_image(&imported).ok().map(|c| c.id)
+            } else {
+                None
+            };
+            let unique = self
+                .jobs
+                .unique_pose_name(&job.name)
+                .map_err(|e| format!("{e:?}"))?;
+            let pose = self
+                .jobs
+                .create_pose(&crate::poses::CreatePose {
+                    name: unique,
+                    reading: String::new(),
+                    pose_json: Some(pose_doc),
+                    tags: String::new(),
+                    openpose_image: None,
+                    depth_image: None,
+                    normal_image: None,
+                    preview_image,
+                })
+                .map_err(|e| format!("{e:?}"))?;
+            Ok(pose.id)
+        }
+        .await;
+        match result {
+            Ok(pose_id) => {
+                let _ = self.jobs.finish_pose_extraction(job.id, pose_id);
+            }
+            Err(why) => {
+                let _ = self.jobs.fail_pose_extraction(job.id, &why);
+            }
+        }
+    }
+
+    /// Extracts a skeleton JSON payload from ComfyUI `outputs` (either inline text/object or a
+    /// saved output file fetched via `GET /view`).
+    async fn fetch_skeleton_json(
+        &self,
+        outputs: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        if let Some(obj) = outputs.as_object() {
+            for node_out in obj.values() {
+                if let Some(arr) = node_out.get("text").and_then(serde_json::Value::as_array) {
+                    for entry in arr {
+                        if let Some(s) = entry.as_str()
+                            && let Ok(val) = serde_json::from_str::<serde_json::Value>(s)
+                        {
+                            return Ok(val);
+                        }
+                    }
+                }
+                for key in ["files", "skeleton", "json"] {
+                    if let Some(arr) = node_out.get(key).and_then(serde_json::Value::as_array)
+                        && let Some(first) = arr.first()
+                        && let Some(filename) =
+                            first.get("filename").and_then(serde_json::Value::as_str)
+                    {
+                        let pic = comfyui::Picture {
+                            filename: filename.to_owned(),
+                            subfolder: first
+                                .get("subfolder")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned(),
+                            kind: first
+                                .get("type")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("output")
+                                .to_owned(),
+                        };
+                        if let Ok(Some(bytes)) = self.comfyui.picture(&pic).await
+                            && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                        {
+                            return Ok(val);
+                        }
+                    }
+                }
+            }
+        }
+        Err("SAM 3D Body produced no skeleton JSON output".into())
+    }
+
+    /// Executes Step 1 of a turnaround job (MiniMini-H3 + 360-degree LoRA).
+    async fn run_turnaround_step1(&self, ta: crate::turnarounds::Turnaround, memory: &mut Memory) {
+        let result: Result<(Option<String>, Vec<Vec<u8>>), String> = async {
+            let tool = self
+                .catalog
+                .tools
+                .iter()
+                .find(|t| t.kind == image_desk_catalog::ToolKind::MiniminiH3Turnaround)
+                .ok_or_else(|| "no minimini-h3-turnaround tool in catalog".to_owned())?;
+            let cutout_tool = if ta.cutout {
+                Some(
+                    self.catalog
+                        .tools
+                        .iter()
+                        .find(|t| t.kind == image_desk_catalog::ToolKind::Ben3)
+                        .ok_or_else(|| "no ben3 tool in catalog".to_owned())?,
+                )
+            } else {
+                None
+            };
+            let files = tool
+                .files
+                .iter()
+                .chain(cutout_tool.into_iter().flat_map(|t| t.files.iter()))
+                .map(|u| u.path.as_str());
+            let installed = self.comfyui.installed(files).await?;
+            let png = self
+                .jobs
+                .picture(Kind::Final, ta.source_picture, crate::jobs::Size::Whole)
+                .map_err(|e| format!("picture {} unreadable: {e:?}", ta.source_picture))?;
+            let uploaded = self
+                .upload(&png, memory)
+                .await
+                .map_err(|step| format!("{step:?}"))?;
+            let listed = |p: &str| installed.name(p).map(str::to_owned);
+            let graph = graph::turnaround_360(
+                &self.catalog,
+                tool,
+                &uploaded,
+                ta.frame_count,
+                cutout_tool,
+                &listed,
+            )?;
+            self.prepare_holds(
+                crate::orders::Holds::Tool(image_desk_catalog::Operation::Turnaround),
+                memory,
+            )
+            .await?;
+            let prompt = comfyui::prompt_id(queue::prompt_bits(
+                self.jobs.instance() ^ 0x3600_0001,
+                ta.id,
+            ));
+            let (pics, _outputs) = self
+                .execute_aux_graph(&graph, &prompt, || {
+                    self.jobs
+                        .turnaround(ta.id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|t| t.state == "running")
+                })
+                .await?;
+            let indices = crate::turnarounds::select_frame_indices(
+                pics.len(),
+                usize::try_from(ta.frame_count).unwrap_or(12),
+            );
+            let mut frames = Vec::with_capacity(indices.len());
+            for idx in indices {
+                if let Some(bytes) = self.comfyui.picture(&pics[idx]).await? {
+                    frames.push(bytes);
+                }
+            }
+            if frames.is_empty() {
+                return Err("turnaround produced no frames".into());
+            }
+            Ok((None, frames))
+        }
+        .await;
+        match result {
+            Ok((video, frames)) => {
+                let _ = self
+                    .jobs
+                    .finish_turnaround_step1(ta.id, video.as_deref(), &frames);
+            }
+            Err(why) if why == "cancelled" => {}
+            Err(why) => {
+                let _ = self.jobs.fail_turnaround_step1(ta.id, &why);
+            }
+        }
+    }
+
+    /// Executes Step 2 of a turnaround job (VGGT multiview camera, depth, and 3D pointcloud).
+    async fn run_turnaround_vggt(&self, ta: crate::turnarounds::Turnaround, memory: &mut Memory) {
+        type VggtOutput = (Option<Vec<u8>>, Option<Vec<u8>>, Vec<Vec<u8>>);
+        let result: Result<VggtOutput, String> = async {
+            let tool = self
+                .catalog
+                .tools
+                .iter()
+                .find(|t| t.kind == image_desk_catalog::ToolKind::VggtGeometry)
+                .ok_or_else(|| "no vggt-geometry tool in catalog".to_owned())?;
+            let installed = self
+                .comfyui
+                .installed(tool.files.iter().map(|u| u.path.as_str()))
+                .await?;
+            let mut uploaded_frames = Vec::with_capacity(ta.frames.len());
+            for idx in 0..ta.frames.len() {
+                let bytes = self
+                    .jobs
+                    .turnaround_frame(ta.id, idx)
+                    .map_err(|e| format!("frame {idx} unreadable: {e:?}"))?;
+                let name = self
+                    .upload(&bytes, memory)
+                    .await
+                    .map_err(|step| format!("{step:?}"))?;
+                uploaded_frames.push(name);
+            }
+            let listed = |p: &str| installed.name(p).map(str::to_owned);
+            let graph = graph::vggt_estimate(&self.catalog, tool, &uploaded_frames, &listed)?;
+            self.prepare_holds(
+                crate::orders::Holds::Tool(image_desk_catalog::Operation::Vggt),
+                memory,
+            )
+            .await?;
+            let prompt = comfyui::prompt_id(queue::prompt_bits(
+                self.jobs.instance() ^ 0x3600_0002,
+                ta.id,
+            ));
+            let (pics, outputs) = self
+                .execute_aux_graph(&graph, &prompt, || {
+                    self.jobs
+                        .turnaround(ta.id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|t| t.vggt_state == "running")
+                })
+                .await?;
+            let mut depth_maps = Vec::with_capacity(pics.len());
+            for pic in &pics {
+                if let Ok(Some(bytes)) = self.comfyui.picture(pic).await {
+                    depth_maps.push(bytes);
+                }
+            }
+            let cameras = self.fetch_named_artifact(&outputs, ".json").await;
+            let pointcloud = self.fetch_named_artifact(&outputs, ".ply").await;
+            Ok((cameras, pointcloud, depth_maps))
+        }
+        .await;
+        match result {
+            Ok((cameras, pointcloud, depth_maps)) => {
+                let _ = self.jobs.finish_turnaround_vggt(
+                    ta.id,
+                    cameras.as_deref(),
+                    pointcloud.as_deref(),
+                    &depth_maps,
+                );
+            }
+            Err(why) if why == "cancelled" => {}
+            Err(why) => {
+                let _ = self.jobs.fail_turnaround_vggt(ta.id, &why);
+            }
+        }
+    }
+
+    async fn fetch_named_artifact(
+        &self,
+        outputs: &serde_json::Value,
+        ext: &str,
+    ) -> Option<Vec<u8>> {
+        for node_out in outputs.as_object()?.values() {
+            for key in ["files", "pointcloud", "cameras", "text"] {
+                if let Some(arr) = node_out.get(key).and_then(serde_json::Value::as_array) {
+                    for item in arr {
+                        if let Some(filename) =
+                            item.get("filename").and_then(serde_json::Value::as_str)
+                            && filename.to_ascii_lowercase().ends_with(ext)
+                        {
+                            let pic = comfyui::Picture {
+                                filename: filename.to_owned(),
+                                subfolder: item
+                                    .get("subfolder")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                                kind: item
+                                    .get("type")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("output")
+                                    .to_owned(),
+                            };
+                            if let Ok(Some(bytes)) = self.comfyui.picture(&pic).await {
+                                return Some(bytes);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 }
 

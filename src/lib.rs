@@ -31,6 +31,8 @@ pub mod store;
 pub mod switches;
 pub mod tags;
 pub mod templates;
+mod turnaround_routes;
+pub mod turnarounds;
 pub mod worker;
 
 use axum::{
@@ -90,6 +92,7 @@ pub fn app(desk: Desk) -> Router {
         .route("/models", get(models))
         .merge(api::routes())
         .merge(pose_routes::routes())
+        .merge(turnaround_routes::routes())
         .merge(flow_routes::routes())
         .merge(album_routes::routes())
         .merge(inbox_routes::routes())

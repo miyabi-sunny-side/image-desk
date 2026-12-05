@@ -833,6 +833,9 @@ pub fn operation_word(operation: Operation) -> &'static str {
     match operation {
         Operation::Upscale => "upscale",
         Operation::Cutout => "cutout",
+        Operation::PoseExtract => "pose_extract",
+        Operation::Turnaround => "turnaround",
+        Operation::Vggt => "vggt",
     }
 }
 
@@ -841,7 +844,7 @@ pub fn operation_word(operation: Operation) -> &'static str {
 pub const fn scale(operation: Operation) -> u32 {
     match operation {
         Operation::Upscale => 2,
-        Operation::Cutout => 1,
+        Operation::Cutout | Operation::PoseExtract | Operation::Turnaround | Operation::Vggt => 1,
     }
 }
 

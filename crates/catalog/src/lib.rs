@@ -102,6 +102,27 @@ pub struct Catalog {
     /// The `ControlNet` models, in the order they are offered.
     #[serde(default)]
     pub controlnets: Vec<ControlNet>,
+    /// Curated bundles of entries (and optional custom nodes), in the order they are offered.
+    #[serde(default)]
+    pub bundles: Vec<Bundle>,
+}
+
+/// A curated set of catalog entries (and optional custom nodes) installed together.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bundle {
+    /// Names the bundle for good; no other bundle has it.
+    pub id: String,
+    /// What the bundle is called on the page.
+    pub name: String,
+    /// Optional one-line description of what the bundle enables.
+    #[serde(default)]
+    pub summary: String,
+    /// IDs of catalog entries (`models`, `controlnets`, `tools`) included in this bundle.
+    pub entries: Vec<String>,
+    /// Optional custom node IDs required by this bundle.
+    #[serde(default)]
+    pub nodes: Vec<String>,
 }
 
 /// A `ControlNet` model the desk offers for pose/composition guidance.
@@ -616,12 +637,20 @@ impl Catalog {
         if let Some(entry) = other.entries().find(|entry| self.entry(entry.id).is_some()) {
             return Err(format!("`{}` is in two catalogs", entry.id));
         }
+        if let Some(bundle) = other
+            .bundles
+            .iter()
+            .find(|bundle| self.bundle(&bundle.id).is_some())
+        {
+            return Err(format!("bundle `{}` is in two catalogs", bundle.id));
+        }
         for (path, file) in other.files {
             self.files.entry(path).or_insert(file);
         }
         self.models.extend(other.models);
         self.tools.extend(other.tools);
         self.controlnets.extend(other.controlnets);
+        self.bundles.extend(other.bundles);
         Ok(())
     }
 
@@ -647,6 +676,12 @@ impl Catalog {
     #[must_use]
     pub fn controlnet(&self, id: &str) -> Option<&ControlNet> {
         self.controlnets.iter().find(|cn| cn.id == id)
+    }
+
+    /// The bundle of `id`, when the catalog has one.
+    #[must_use]
+    pub fn bundle(&self, id: &str) -> Option<&Bundle> {
+        self.bundles.iter().find(|bundle| bundle.id == id)
     }
 
     /// The models, then the tools, then the `ControlNets`, as the launcher installs them.
@@ -696,6 +731,18 @@ impl Catalog {
             self.check_controlnet(controlnet)
                 .map_err(|error| format!("controlnet `{}`: {error}", controlnet.id))?;
         }
+        let bundle_ids: Vec<&str> = self.bundles.iter().map(|b| b.id.as_str()).collect();
+        if let Some((_, id)) = bundle_ids
+            .iter()
+            .enumerate()
+            .find(|(at, id)| bundle_ids[..*at].contains(id))
+        {
+            return Err(format!("bundle `{id}` is there twice"));
+        }
+        for bundle in &self.bundles {
+            self.check_bundle(bundle)
+                .map_err(|error| format!("bundle `{}`: {error}", bundle.id))?;
+        }
         if let Some(path) = self.files.keys().find(|path| {
             !self
                 .entries()
@@ -725,6 +772,33 @@ impl Catalog {
             loaded.push((used, file));
         }
         Ok(loaded)
+    }
+
+    fn check_bundle(&self, bundle: &Bundle) -> Result<(), String> {
+        check_id(&bundle.id)?;
+        if bundle.name.trim().is_empty() {
+            return Err("the name is empty".into());
+        }
+        if bundle.entries.is_empty() {
+            return Err("a bundle must list at least one entry".into());
+        }
+        for (at, id) in bundle.entries.iter().enumerate() {
+            if self.entry(id).is_none() {
+                return Err(format!("entry `{id}` is not in the catalog"));
+            }
+            if bundle.entries[..at].contains(id) {
+                return Err(format!("entry `{id}` is listed twice"));
+            }
+        }
+        for (at, node) in bundle.nodes.iter().enumerate() {
+            if node.trim().is_empty() {
+                return Err("a node id is empty".into());
+            }
+            if bundle.nodes[..at].contains(node) {
+                return Err(format!("node `{node}` is listed twice"));
+            }
+        }
+        Ok(())
     }
 
     fn check_controlnet(&self, controlnet: &ControlNet) -> Result<(), String> {
@@ -1894,5 +1968,146 @@ controlnets:
 "
         );
         assert!(parse(&wrong_role).is_err());
+    }
+
+    fn pose_and_3d_catalog_yaml() -> String {
+        format!(
+            "\
+files:
+  controlnet/union-promax.safetensors: {{url: https://example.com/union.safetensors, sha256: {SUM}, size: 2513342408, role: controlnet}}
+  controlnet/noobai-openpose.safetensors: {{url: https://example.com/openpose.safetensors, sha256: {SUM}, size: 2502140008, role: controlnet}}
+  controlnet/noobai-depth.safetensors: {{url: https://example.com/depth.safetensors, sha256: {SUM}, size: 2502139136, role: controlnet}}
+  sam3d_body/sam_3d_body_dinov3_bf16.safetensors: {{url: https://example.com/sam3d.safetensors, sha256: {SUM}, size: 2830737652, role: model}}
+  diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors: {{url: https://example.com/h3.safetensors, sha256: {SUM}, size: 9971432872, role: model}}
+  loras/minimax_h3_flf2v_lora_v1.safetensors: {{url: https://example.com/h3lora.safetensors, sha256: {SUM}, size: 155111424, role: lora}}
+  vggt/vggt_1b.safetensors: {{url: https://example.com/vggt.safetensors, sha256: {SUM}, size: 5026367224, role: model}}
+  trellis2/trellis_2_int8_convrot.safetensors: {{url: https://example.com/trellis2.safetensors, sha256: {SUM}, size: 5253048192, role: model}}
+  hunyuan3d/hunyuan3d_dit_v2_mv_turbo.safetensors: {{url: https://example.com/hunyuan3d.safetensors, sha256: {SUM}, size: 4930777530, role: model}}
+  unirig/skeleton.safetensors: {{url: https://example.com/unirig.safetensors, sha256: {SUM}, size: 1440598432, role: model}}
+  make_it_animatable/joints.pth: {{url: https://example.com/mia.pth, sha256: {SUM}, size: 424693381, role: model}}
+controlnets:
+  - {{id: sdxl-union-promax, family: sdxl, name: SDXL Union ProMax, kind: {{type: union, types: [openpose, depth, normal, canny, lineart, tile, softedge]}}, files: [{{path: controlnet/union-promax.safetensors}}]}}
+  - {{id: noobai-openpose, family: sdxl, name: NoobAI OpenPose, kind: {{type: single, mode: openpose}}, files: [{{path: controlnet/noobai-openpose.safetensors}}]}}
+  - {{id: noobai-depth, family: sdxl, name: NoobAI Depth, kind: {{type: single, mode: depth}}, files: [{{path: controlnet/noobai-depth.safetensors}}]}}
+tools:
+  - {{id: sam-3d-body, kind: sam-3d-body, name: SAM 3D Body, files: [{{path: sam3d_body/sam_3d_body_dinov3_bf16.safetensors}}]}}
+  - {{id: minimini-h3-turnaround, kind: minimini-h3-turnaround, name: MiniMini-H3 360°, files: [{{path: diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors}}, {{path: loras/minimax_h3_flf2v_lora_v1.safetensors}}]}}
+  - {{id: vggt-1b, kind: vggt-geometry, name: VGGT 1B, files: [{{path: vggt/vggt_1b.safetensors}}]}}
+  - {{id: trellis2, kind: trellis2, name: TRELLIS.2, files: [{{path: trellis2/trellis_2_int8_convrot.safetensors}}]}}
+  - {{id: hunyuan3d-2mv, kind: hunyuan3d, name: Hunyuan3D 2-MV Turbo, files: [{{path: hunyuan3d/hunyuan3d_dit_v2_mv_turbo.safetensors}}]}}
+  - {{id: unirig, kind: unirig, name: UniRig, files: [{{path: unirig/skeleton.safetensors}}]}}
+  - {{id: make-it-animatable, kind: make-it-animatable, name: Make-It-Animatable, files: [{{path: make_it_animatable/joints.pth}}]}}
+bundles:
+  - id: illustrious-pose
+    name: Illustrious ポーズ制御セット
+    summary: SDXL / Illustrious 向けの ControlNet 一式
+    entries: [sdxl-union-promax, noobai-openpose, noobai-depth]
+  - id: pose-extract-3d
+    name: 3D ポーズ抽出セット
+    summary: 1 枚絵から 3D 骨格を抽出
+    entries: [sam-3d-body]
+    nodes: [ComfyUI-SAM3DBody]
+  - id: character-3d-studio
+    name: 3D モデル生成・リギングセット
+    entries: [minimini-h3-turnaround, vggt-1b, trellis2, hunyuan3d-2mv, unirig, make-it-animatable]
+    nodes: [ComfyUI-OrbitX2V, ComfyUI-TRELLIS2, ComfyUI-Hunyuan3DWrapper, ComfyUI-UniRig, ComfyUI_Make-It-Animatable]
+"
+        )
+    }
+
+    #[test]
+    fn bundles_parse_validate_and_merge_with_controlnets_and_tools() {
+        let catalog = parse(&pose_and_3d_catalog_yaml()).unwrap();
+        assert_eq!(catalog.bundles.len(), 3);
+        let pose = catalog.bundle("illustrious-pose").unwrap();
+        assert_eq!(pose.entries.len(), 3);
+        assert!(pose.nodes.is_empty());
+        // ControlNets are resolved via the common Entry view.
+        assert!(catalog.entry("sdxl-union-promax").is_some());
+        assert_eq!(catalog.bundle("character-3d-studio").unwrap().summary, "");
+
+        // Merging combines bundles and rejects duplicate bundle IDs.
+        let mut base = parse(&whole()).unwrap();
+        base.merge(catalog.clone()).unwrap();
+        assert_eq!(base.bundles.len(), 3);
+        let err = base.merge(catalog).unwrap_err();
+        assert!(err.contains("sam-3d-body"), "{err}");
+    }
+
+    #[test]
+    fn bundles_reject_duplicate_ids_unknown_entries_and_empty_fields() {
+        let base = format!(
+            "\
+files:
+  controlnet/u.safetensors: {{url: https://example.com/u, sha256: {SUM}, size: 1, role: controlnet}}
+controlnets:
+  - id: cn-a
+    family: sdxl
+    name: CN A
+    kind: {{type: single, mode: openpose}}
+    files: [{{path: controlnet/u.safetensors}}]
+"
+        );
+        // Duplicate bundle id
+        refused(
+            &format!(
+                "{base}bundles:\n  - {{id: dup, name: A, entries: [cn-a]}}\n  - {{id: dup, name: B, entries: [cn-a]}}\n"
+            ),
+            &["dup", "twice"],
+        );
+        // Unknown entry id
+        refused(
+            &format!("{base}bundles:\n  - {{id: b, name: B, entries: [missing-id]}}\n"),
+            &["missing-id"],
+        );
+        // Duplicate entry id inside a bundle
+        refused(
+            &format!("{base}bundles:\n  - {{id: b, name: B, entries: [cn-a, cn-a]}}\n"),
+            &["cn-a", "twice"],
+        );
+        // Empty entries
+        refused(
+            &format!("{base}bundles:\n  - {{id: b, name: B, entries: []}}\n"),
+            &["b", "entry"],
+        );
+        // Empty name
+        refused(
+            &format!("{base}bundles:\n  - {{id: b, name: '   ', entries: [cn-a]}}\n"),
+            &["b", "name"],
+        );
+        // Duplicate node id
+        refused(
+            &format!(
+                "{base}bundles:\n  - {{id: b, name: B, entries: [cn-a], nodes: [NodeA, NodeA]}}\n"
+            ),
+            &["NodeA", "twice"],
+        );
+        // Empty node id
+        refused(
+            &format!("{base}bundles:\n  - {{id: b, name: B, entries: [cn-a], nodes: ['']}}\n"),
+            &["b", "node"],
+        );
+        // Merge duplicate bundle id with distinct entries
+        let mut left = parse(&format!(
+            "{base}bundles:\n  - {{id: shared-bundle, name: A, entries: [cn-a]}}\n"
+        ))
+        .unwrap();
+        let right = parse(&format!(
+            "\
+files:
+  controlnet/v.safetensors: {{url: https://example.com/v, sha256: {SUM}, size: 1, role: controlnet}}
+controlnets:
+  - id: cn-b
+    family: sdxl
+    name: CN B
+    kind: {{type: single, mode: depth}}
+    files: [{{path: controlnet/v.safetensors}}]
+bundles:
+  - {{id: shared-bundle, name: B, entries: [cn-b]}}
+"
+        ))
+        .unwrap();
+        let err = left.merge(right).unwrap_err();
+        assert!(err.contains("shared-bundle"), "{err}");
     }
 }

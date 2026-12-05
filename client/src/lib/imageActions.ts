@@ -18,6 +18,14 @@ export function inpaintChoice(
   return { label: "一部を描き直す", mark: "data-inpaint", run, why };
 }
 
+/** Redraws the whole picture with SDXL img2img; `why` it cannot be, when it cannot. */
+export function img2imgChoice(
+  run: () => void,
+  why: string | null = null,
+): Choice {
+  return { label: "差分を作る (img2img)", mark: "data-img2img", run, why };
+}
+
 /** What the tools do with pictures, `run` told which work: one that cannot be run stays, with
  * why (`none` first, what is missing to do anything; then that one is being asked). Nothing
  * where the desk has no tool. */
@@ -77,6 +85,7 @@ export interface FinalDoes {
   open: () => void;
   relay: () => void;
   inpaint: () => void;
+  img2img?: () => void;
   /** Puts it in the album, or takes it out. */
   album: () => void;
   label: () => void;
@@ -95,6 +104,8 @@ export interface Can {
   sending: boolean;
   /** Whether ComfyUI has the nodes an inpaint is drawn with. */
   inpaint: boolean;
+  /** Whether an available SDXL model exists for img2img. */
+  img2img?: boolean;
 }
 
 /** The menu of the finished picture `final`, opened on the shelf or in the album: looking at
@@ -119,6 +130,16 @@ export function finalChoices(
               does.inpaint,
               can.inpaint ? null : "ComfyUIに描き直しのノードがありません",
             ),
+            ...(does.img2img === undefined
+              ? []
+              : [
+                  img2imgChoice(
+                    does.img2img,
+                    can.img2img === false
+                      ? "使えるSDXLモデルがありません"
+                      : null,
+                  ),
+                ]),
           ]
         : []),
     ],

@@ -486,6 +486,15 @@ impl Jobs {
             .ok_or_else(|| Refused::NotFound(format!("edit {order} has no mask")))
     }
 
+    /// The mask of `order`, or `None` when the order is not masked (e.g. img2img).
+    ///
+    /// # Errors
+    ///
+    /// When the database fails.
+    pub fn mask_if_any(&self, order: i64) -> Result<Option<Vec<u8>>, Refused> {
+        store::mask(&self.db(), order)
+    }
+
     /// Edit `id`.
     ///
     /// # Errors

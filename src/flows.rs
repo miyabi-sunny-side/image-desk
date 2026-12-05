@@ -724,6 +724,7 @@ mod tests {
             gacha: None,
             inputs,
             strength: None,
+            masked: None,
             tool,
         }
     }

@@ -21,6 +21,7 @@ colors:
   link: "#14506e"
   danger: "#b83227"
   danger-subtle: "#faeaea"
+  warn: "#945800"
   hover-1: "rgba(38, 43, 45, 0.07)"
 typography:
   title:
@@ -175,6 +176,7 @@ components:
 | link | #14506e | #7fdbff |
 | danger | #b83227 | #f06a6a |
 | danger-subtle | #faeaea | #331b1d |
+| warn | #945800 | #e5a93c |
 | scrim | rgba(38,43,45,.4) | rgba(0,0,0,.6) |
 | hover-1 | rgba(38,43,45,.07) | #272e35 |
 

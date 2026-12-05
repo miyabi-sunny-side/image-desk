@@ -149,7 +149,7 @@ fn tooled(graph: &Value, inputs: &HashMap<String, Vec<u8>>) -> Option<((u32, u32
 /// The size of the picture `graph` shows: a draft after it was shrunk; that an edit's
 /// conditioning tells, or a square of its resolution.
 fn size(graph: &Value) -> (u32, u32) {
-    let node = ["shrink", "latent", "condition"]
+    let node = ["shrink", "resize", "latent", "condition"]
         .into_iter()
         .map(|id| &graph[id])
         .find(|node| node["inputs"]["width"].is_u64())
@@ -164,10 +164,14 @@ fn size(graph: &Value) -> (u32, u32) {
     (side("width"), side("height"))
 }
 
-/// The size of the picture an inpaint `graph` stitches its drawing back into: that of the
-/// picture it loads, among the `inputs`.
+/// The size of the picture an inpaint `graph` stitches its drawing back into, or an unresized
+/// img2img `graph` redraws: that of the picture it loads, among the `inputs`.
 fn stitched(graph: &Value, inputs: &HashMap<String, Vec<u8>>) -> Option<(u32, u32)> {
-    graph.get("stitch")?;
+    let keeps_source = graph.get("stitch").is_some()
+        || (graph.get("encode").is_some() && graph.get("resize").is_none());
+    if !keeps_source {
+        return None;
+    }
     let name = graph["picture-1"]["inputs"]["image"].as_str()?;
     let png = inputs.get(name)?;
     let side = |at: usize| Some(u32::from_be_bytes(png.get(at..at + 4)?.try_into().ok()?));

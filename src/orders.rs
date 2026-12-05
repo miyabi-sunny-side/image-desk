@@ -76,6 +76,38 @@ pub struct InpaintAsked {
     pub seed: Option<u64>,
 }
 
+/// An image-to-image (img2img) order: a model of SDXL redraws the finished picture `picture`
+/// at `denoise` strength, `count` times.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Img2ImgAsked {
+    pub picture: i64,
+    pub model: String,
+    pub positive: String,
+    #[serde(default)]
+    pub negative: String,
+    /// Denoise strength in `0.05..=1.0`.
+    pub denoise: f64,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    pub count: u32,
+    #[serde(default)]
+    pub seed: Option<u64>,
+    #[serde(default)]
+    pub steps: Option<u32>,
+    #[serde(default)]
+    pub cfg: Option<f64>,
+    #[serde(default)]
+    pub sampler: Option<String>,
+    #[serde(default)]
+    pub scheduler: Option<String>,
+    /// Reserved for `ControlNet` integration.
+    #[serde(default)]
+    pub controlnets: Vec<serde_json::Value>,
+}
+
 /// The work of a tool as it is asked for: a tool that does it (an upscale, a cutout) makes one
 /// finished picture of the finished picture `picture`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -194,9 +226,12 @@ pub struct Recipe {
     /// The finished pictures an edit makes its pictures from, the first the one it edits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<i64>,
-    /// How strongly an inpaint draws again what its mask paints: an inpaint has one.
+    /// How strongly an inpaint or img2img redraws its input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strength: Option<f64>,
+    /// Whether a strength-based SDXL edit uses an inpaint mask (`true`) or full-frame img2img (`false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masked: Option<bool>,
     /// What a tool did to its one input: the work of a tool has it, and no prompts, no LoRAs
     /// and none of the settings but its size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -327,6 +362,7 @@ pub fn gacha(
         gacha: Some(cut),
         inputs: Vec::new(),
         strength: None,
+        masked: None,
         tool: None,
     };
     Ok((recipe, seeds))
@@ -388,6 +424,116 @@ pub fn inpaint(
         gacha: None,
         inputs: vec![asked.picture],
         strength: Some(strength),
+        masked: Some(true),
+        tool: None,
+    };
+    Ok((recipe, seeds))
+}
+
+/// Minimum denoise strength for img2img.
+pub const IMG2IMG_DENOISE_MIN: f64 = 0.05;
+/// Grid alignment for img2img dimensions (VAE latent factor).
+const IMG2IMG_GRID: u32 = 8;
+
+/// The recipe of the SDXL img2img `asked` of a picture of `source_size` and the seeds of its
+/// pictures, by `catalog`.
+///
+/// # Errors
+///
+/// Tells what of `asked` cannot be drawn, or why a prompt could not be written.
+pub fn img2img(
+    catalog: &Catalog,
+    asked: Img2ImgAsked,
+    random: u64,
+    render: &dyn Fn(&str, Family) -> Result<Rendered, String>,
+    source_size: (u32, u32),
+) -> Result<(Recipe, Vec<u64>), String> {
+    let model = catalog
+        .model(&asked.model)
+        .ok_or_else(|| format!("model: there is no model `{}` in the catalogs", asked.model))?;
+    if model.family != Family::Sdxl {
+        return Err(format!(
+            "model: `{}` is of {}, and img2img is drawn by a model of sdxl",
+            model.id,
+            crate::loras::store::word(model.family)
+        ));
+    }
+    if !(asked.denoise.is_finite() && (IMG2IMG_DENOISE_MIN..=1.0).contains(&asked.denoise)) {
+        return Err(format!(
+            "denoise: {} is not from {IMG2IMG_DENOISE_MIN} to 1.0",
+            asked.denoise
+        ));
+    }
+    if !(1..=EDIT_COUNT_MAX).contains(&asked.count) {
+        return Err(format!(
+            "count: {} is not from 1 to {EDIT_COUNT_MAX}",
+            asked.count
+        ));
+    }
+    if asked.positive.trim().is_empty() {
+        return Err("positive: the prompt is empty".into());
+    }
+    crate::prompt::checked("positive", &asked.positive)?;
+    crate::prompt::checked("negative", &asked.negative)?;
+    let round_side = |len: u32| {
+        (((len + IMG2IMG_GRID / 2) / IMG2IMG_GRID) * IMG2IMG_GRID).clamp(SIDE_MIN, SIDE_MAX)
+    };
+    let check_side = |name: &str, given: Option<u32>, fallback: u32| -> Result<u32, String> {
+        match given {
+            None => Ok(round_side(fallback)),
+            Some(side)
+                if (SIDE_MIN..=SIDE_MAX).contains(&side) && side.is_multiple_of(IMG2IMG_GRID) =>
+            {
+                Ok(side)
+            }
+            Some(side) => Err(format!(
+                "{name}: {side} is not a multiple of {IMG2IMG_GRID} from {SIDE_MIN} to {SIDE_MAX}"
+            )),
+        }
+    };
+    let width = check_side("width", asked.width, source_size.0)?;
+    let height = check_side("height", asked.height, source_size.1)?;
+    let steps = match asked.steps {
+        None => model.recommended.steps,
+        Some(s) if (1..=150).contains(&s) => s,
+        Some(s) => return Err(format!("steps: {s} is not from 1 to 150")),
+    };
+    let cfg = match asked.cfg {
+        None => model.recommended.cfg,
+        Some(c) if c.is_finite() && (1.0..=30.0).contains(&c) => c,
+        Some(c) => return Err(format!("cfg: {c} is not from 1.0 to 30.0")),
+    };
+    let sampler = match asked.sampler {
+        None => model.recommended.sampler.clone(),
+        Some(s) if !s.trim().is_empty() => s.trim().to_owned(),
+        Some(_) => return Err("sampler: it is empty".into()),
+    };
+    let scheduler = match asked.scheduler {
+        None => model.recommended.scheduler.clone(),
+        Some(s) if !s.trim().is_empty() => s.trim().to_owned(),
+        Some(_) => return Err("scheduler: it is empty".into()),
+    };
+    let seeds = seeds(asked.count, asked.seed, random)?;
+    let (sent, loras) = rendered(&asked.positive, &asked.negative, model.family, render)?;
+    let recipe = Recipe {
+        model: model.id.clone(),
+        family: Some(model.family),
+        positive: asked.positive,
+        negative: asked.negative,
+        sent,
+        loras,
+        settings: Settings {
+            width,
+            height,
+            steps,
+            cfg,
+            sampler,
+            scheduler,
+        },
+        gacha: None,
+        inputs: vec![asked.picture],
+        strength: Some(asked.denoise),
+        masked: Some(false),
         tool: None,
     };
     Ok((recipe, seeds))
@@ -518,6 +664,7 @@ pub fn edit(
         gacha: None,
         inputs: asked.inputs,
         strength: None,
+        masked: None,
         tool: None,
     };
     Ok((recipe, seeds))
@@ -613,6 +760,7 @@ pub fn work(
         gacha: None,
         inputs: vec![asked.picture],
         strength: None,
+        masked: None,
         tool: Some(operation),
     })
 }
@@ -1152,6 +1300,7 @@ models:
                 gacha: Some(Gacha { cut: 0.4 }),
                 inputs: Vec::new(),
                 strength: None,
+                masked: None,
                 tool: None,
             }
         );

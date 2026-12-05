@@ -2651,11 +2651,15 @@ async fn drawn_in_a_narrow_window(page: Arc<Page>, server: Arc<Server>) {
         Value::Null,
     )
     .await;
-    // what it asked for is called off again: nothing else is drawn
+    // what it asked for is called off and removed again so later tests see the initial gachas
     let gachas = until(&server, "/api/gachas", |_| true).await;
     let id = &gachas["gachas"][0]["id"];
-    reqwest::Client::new()
-        .post(server.url(&format!("/api/gachas/{id}/cancel")))
+    let http = reqwest::Client::new();
+    http.post(server.url(&format!("/api/gachas/{id}/cancel")))
+        .send()
+        .await
+        .unwrap();
+    http.delete(server.url(&format!("/api/gachas/{id}")))
         .send()
         .await
         .unwrap();

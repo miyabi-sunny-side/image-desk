@@ -1068,3 +1068,57 @@ async fn what_an_edit_left_in_comfyui_is_taken_out_once_no_job_takes_it() {
         "written over once the inpaint was made"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn img2img_redraws_a_picture_records_lineage_and_refuses_bad_requests() {
+    let rig = Rig::start().await;
+    let (_, brought) = rig.import("sea.png", patterned(512, 512)).await;
+    let asked = json!({
+        "picture": brought["id"],
+        "model": "xl-one",
+        "positive": "a smiling girl, blue dress",
+        "negative": "blurry",
+        "denoise": 0.6,
+        "count": 2,
+        "seed": 10
+    });
+    let (status, made) = rig.post("/api/img2img", &asked).await;
+    assert_eq!(status, 201, "{made}");
+    assert_eq!(made["recipe"]["inputs"], json!([brought["id"]]));
+    assert_eq!(made["recipe"]["strength"], json!(0.6));
+    assert_eq!(made["recipe"]["masked"], json!(false));
+    assert_eq!(made["finals"].as_array().expect("finals").len(), 2);
+
+    let done = rig.made(&made["id"]).await;
+    assert_eq!(done["finals"][0]["state"], "done");
+    assert_eq!(done["finals"][1]["state"], "done");
+
+    let graph = rig
+        .painter
+        .graph(rig.painter.prompts().last().expect("prompt"));
+    assert_eq!(graph["picture-1"]["class_type"], "LoadImage");
+    assert_eq!(graph["encode"]["class_type"], "VAEEncode");
+    assert_eq!(graph["sigmas"]["inputs"]["denoise"], json!(0.6));
+    assert!(
+        graph.get("crop").is_none(),
+        "img2img must not use inpaint crop"
+    );
+
+    // Validation refusals: denoise out of range, non-SDXL model, bad width, missing picture.
+    for bad in [
+        json!({"picture": brought["id"], "model": "xl-one", "positive": "sky", "denoise": 0.0, "count": 1}),
+        json!({"picture": brought["id"], "model": "xl-one", "positive": "sky", "denoise": 1.05, "count": 1}),
+        json!({"picture": brought["id"], "model": "anima-one", "positive": "sky", "denoise": 0.6, "count": 1}),
+        json!({"picture": brought["id"], "model": "xl-one", "positive": "sky", "denoise": 0.6, "width": 513, "count": 1}),
+    ] {
+        let (code, body) = rig.post("/api/img2img", &bad).await;
+        assert_eq!(code, 400, "{bad}: {body}");
+    }
+    let (code, _) = rig
+        .post(
+            "/api/img2img",
+            &json!({"picture": 987_654, "model": "xl-one", "positive": "sky", "denoise": 0.6, "count": 1}),
+        )
+        .await;
+    assert_eq!(code, 404);
+}

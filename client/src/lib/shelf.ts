@@ -36,11 +36,18 @@ export function toggled(ids: readonly number[], id: number): number[] {
   return ids.includes(id) ? ids.filter((one) => one !== id) : [...ids, id];
 }
 
-/** What `final` is called on the shelf: what a tool did, for a picture a tool made, else its
- * kind. */
+/** What `final` is called on the shelf: what a tool did, for a picture a tool made, inpaint or
+ * img2img for strength-based SDXL edits, else its kind. */
 export function nameOf(final: Final): string {
   const tool = final.recipe?.tool;
-  return tool === undefined ? KIND_NAMES[kindOf(final)] : WORKS[tool].mark;
+  if (tool !== undefined) {
+    return WORKS[tool].mark;
+  }
+  const kind = kindOf(final);
+  if (kind === "edit" && final.recipe?.strength !== undefined) {
+    return final.recipe.masked === false ? "差分" : "描き直し";
+  }
+  return KIND_NAMES[kind];
 }
 
 /** The model an edit was made with, by the name `models` give it (else its family's, else its

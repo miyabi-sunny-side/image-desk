@@ -17,7 +17,9 @@ use crate::Desk;
 use crate::hold;
 use crate::jobs::{Size, Status, Unheld};
 use crate::loras;
-use crate::orders::{self, Asked, EditAsked, InpaintAsked, Recipe, Rendered, ToolAsked};
+use crate::orders::{
+    self, Asked, EditAsked, Img2ImgAsked, InpaintAsked, Recipe, Rendered, ToolAsked,
+};
 use crate::prompt::{self, Item};
 use crate::queue::Kind;
 use crate::store::{EditView, FinalView, GachaView, Made, Refused};
@@ -41,6 +43,7 @@ pub fn routes() -> Router<Desk> {
         .route("/finals/{id}/small", get(final_small))
         .route("/edits", post(add_edit))
         .route("/edits/many", post(add_edits))
+        .route("/img2img", post(add_img2img))
         .route("/upscales", post(add_upscale))
         .route("/cutouts", post(add_cutout))
         .route("/edits/{id}", get(edit_view))
@@ -390,6 +393,20 @@ async fn add_inpaint(
         orders::inpaint(&desk.catalog, asked, random(), &writer(&desk), size).map_err(bad)?;
     lacking(&desk, &recipe).await?;
     let view = desk.jobs.add_inpaint(&recipe, &mask, &seeds)?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// `POST /api/img2img`: redraws a completed shelf picture with an SDXL model at `denoise`.
+async fn add_img2img(
+    State(desk): State<Desk>,
+    asked: Result<Json<Img2ImgAsked>, JsonRejection>,
+) -> Result<(StatusCode, Json<EditView>), Failure> {
+    let Json(asked) = asked.map_err(|rejection| unreadable(&rejection))?;
+    let size = desk.jobs.size(asked.picture).map_err(as_picture)?;
+    let (recipe, seeds) =
+        orders::img2img(&desk.catalog, asked, random(), &writer(&desk), size).map_err(bad)?;
+    lacking(&desk, &recipe).await?;
+    let view = desk.jobs.add_edit(&recipe, &seeds)?;
     Ok((StatusCode::CREATED, Json(view)))
 }
 

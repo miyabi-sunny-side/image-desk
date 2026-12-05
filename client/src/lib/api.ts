@@ -78,8 +78,10 @@ export interface Recipe {
   gacha: { cut: number } | null;
   /** The finished pictures an edit is made from, the first the one it edits. */
   inputs?: number[];
-  /** How strongly an inpaint draws again what its mask paints. */
+  /** How strongly an inpaint or img2img redraws its input. */
   strength?: number;
+  /** Whether a strength-based edit uses a mask (`true` = inpaint, `false` = img2img). */
+  masked?: boolean;
   /** What a tool did to its one input: the work of a tool has no prompt, and of the settings
    * its size alone. */
   tool?: ToolWork;
@@ -928,6 +930,29 @@ export interface InpaintAsked {
 
 export function askInpaint(asked: InpaintAsked): Promise<Edit> {
   return send("POST", "/api/inpaints", asked);
+}
+
+/** An SDXL image-to-image order (`POST /api/img2img`). */
+export interface Img2ImgAsked {
+  picture: number;
+  model: string;
+  positive: string;
+  negative: string;
+  denoise: number;
+  width?: number;
+  height?: number;
+  count: number;
+  seed?: number;
+  steps?: number;
+  cfg?: number;
+  sampler?: string;
+  scheduler?: string;
+  controlnets?: unknown[];
+}
+
+/** Redraws a finished picture with an SDXL model at `denoise` (`POST /api/img2img`). */
+export function askImg2Img(asked: Img2ImgAsked): Promise<Edit> {
+  return send("POST", "/api/img2img", asked);
 }
 
 /** A picture a character holds: on the shelf, with its role. */

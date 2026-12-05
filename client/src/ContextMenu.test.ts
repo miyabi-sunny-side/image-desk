@@ -301,6 +301,7 @@ describe("the menu of a picture", () => {
       "拡大",
       "加工へ渡す",
       "一部を描き直す",
+      "差分を作る (img2img)",
       "—",
       "アルバムに入れる",
       "ラベル…",
@@ -468,7 +469,7 @@ describe("the menu of a picture", () => {
     const labelled = await shown("album", a.id);
 
     await ask(labelled);
-    expect(listed().slice(3, 7)).toEqual([
+    expect(listed().slice(4, 8)).toEqual([
       "—",
       "アルバムから外す",
       "ラベル…",

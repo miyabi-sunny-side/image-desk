@@ -536,6 +536,171 @@ pub fn inpaint(
     Ok(Value::Object(nodes.0))
 }
 
+/// Source picture, its original dimensions, and denoise strength for SDXL image-to-image.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Img2Img<'a> {
+    pub picture: &'a str,
+    pub source_size: (u32, u32),
+    pub denoise: f64,
+}
+
+fn finish_pass(
+    nodes: &mut Nodes,
+    order: &Order,
+    latent: &Value,
+    vae: Value,
+    tiny: Option<&str>,
+    pass: Pass,
+) -> Result<(), String> {
+    let settings = order.settings;
+    let (sigmas, sampled) = match pass {
+        Pass::Gacha => {
+            let cut = order
+                .gacha
+                .ok_or("a gacha without the share of its drafts")?
+                .cut;
+            let step = share(cut, settings.steps);
+            nodes.add(
+                "cut",
+                "SplitSigmas",
+                json!({"sigmas": link("sigmas", 0), "step": step}),
+            );
+            (link("cut", 0), 1)
+        }
+        Pass::Final => (link("sigmas", 0), 0),
+    };
+    nodes.add(
+        "sample",
+        "SamplerCustomAdvanced",
+        json!({
+            "noise": link("noise", 0),
+            "guider": link("guider", 0),
+            "sampler": link("sampler", 0),
+            "sigmas": sigmas,
+            "latent_image": latent,
+        }),
+    );
+    let decoder = match (pass, tiny) {
+        (Pass::Gacha, Some(tiny)) => {
+            nodes.add("tiny-vae", "VAELoader", json!({"vae_name": tiny}));
+            link("tiny-vae", 0)
+        }
+        _ => vae,
+    };
+    nodes.add(
+        "decode",
+        "VAEDecode",
+        json!({"samples": link("sample", sampled), "vae": decoder}),
+    );
+    let mut picture = link("decode", 0);
+    let (width, height) = picture::within(settings.width, settings.height);
+    if pass == Pass::Gacha && (width, height) != (settings.width, settings.height) {
+        nodes.add(
+            "shrink",
+            "ImageScale",
+            json!({
+                "image": picture,
+                "upscale_method": "area",
+                "width": width,
+                "height": height,
+                "crop": "disabled",
+            }),
+        );
+        picture = link("shrink", 0);
+    }
+    nodes.add(PICTURE, "PreviewImage", json!({"images": picture}));
+    Ok(())
+}
+
+/// The graph that redraws `source.picture` with `model` (SDXL family only) at `source.denoise`.
+///
+/// Inserts an `ImageScale` (`lanczos`) node only when the target size differs from
+/// `source.source_size`. Supports both [`Pass::Final`] and [`Pass::Gacha`] (`SplitSigmas` +
+/// `denoised_output` + optional TAESD + 384px shrink).
+///
+/// # Errors
+///
+/// As [`graph`], and when `model` is not of SDXL.
+pub fn img2img(
+    catalog: &Catalog,
+    model: &Model,
+    order: &Order,
+    source: Img2Img<'_>,
+    pass: Pass,
+    listed: &dyn Fn(&str) -> Option<String>,
+) -> Result<Value, String> {
+    if model.family != Family::Sdxl {
+        return Err(format!(
+            "`{}` is not of sdxl, which draws an img2img",
+            model.id
+        ));
+    }
+    let files = Files::of(catalog, model, listed)?;
+    let way = Way::of(model.family);
+    let mut nodes = Nodes::default();
+    let (weights, text_encoder, vae) = files.load(&way, &mut nodes)?;
+    let (weights, text_encoder) = user_loras(&mut nodes, &way, order.loras, weights, text_encoder);
+    let settings = order.settings;
+    encode(&mut nodes, order, settings.cfg, &text_encoder);
+    nodes.add("picture-1", "LoadImage", json!({"image": source.picture}));
+    let pixels = if (settings.width, settings.height) == source.source_size {
+        link("picture-1", 0)
+    } else {
+        nodes.add(
+            "resize",
+            "ImageScale",
+            json!({
+                "image": link("picture-1", 0),
+                "upscale_method": "lanczos",
+                "width": settings.width,
+                "height": settings.height,
+                "crop": "disabled",
+            }),
+        );
+        link("resize", 0)
+    };
+    nodes.add(
+        "encode",
+        "VAEEncode",
+        json!({"pixels": pixels, "vae": vae.clone()}),
+    );
+    nodes.add(
+        "sigmas",
+        "BasicScheduler",
+        json!({
+            "model": weights,
+            "scheduler": settings.scheduler,
+            "steps": settings.steps,
+            "denoise": source.denoise,
+        }),
+    );
+    nodes.add("noise", "RandomNoise", json!({"noise_seed": order.seed}));
+    nodes.add(
+        "sampler",
+        "KSamplerSelect",
+        json!({"sampler_name": settings.sampler}),
+    );
+    nodes.add(
+        "guider",
+        "CFGGuider",
+        json!({
+            "model": weights,
+            "positive": link("positive", 0),
+            "negative": link("negative", 0),
+            "cfg": settings.cfg,
+        }),
+    );
+    finish_pass(
+        &mut nodes,
+        order,
+        &link("encode", 0),
+        vae,
+        files.tiny.as_deref(),
+        pass,
+    )?;
+    Ok(Value::Object(nodes.0))
+}
+
 /// The graph that has `tool` of `catalog` do its work on `picture` (as `LoadImage` loads it),
 /// with the settings of its makers' reference: Kandinsky `ImageSR` makes it twice as large (at
 /// creativity 4 of 8, its tiles overlapping by a quarter, its weights as they are), BEN3 takes
@@ -2180,5 +2345,110 @@ tools:
                 decoder(&graph);
             }
         }
+    }
+
+    #[test]
+    fn img2img_wires_vae_encode_optional_resize_denoise_loras_and_gacha_pass() {
+        let catalog = catalog();
+        let sdxl = catalog
+            .models
+            .iter()
+            .find(|model| model.family == Family::Sdxl)
+            .expect("sdxl model in sample catalog");
+        let (settings, gacha) = order(sdxl);
+        let loras = vec![("image-desk/style.safetensors".to_owned(), 0.7)];
+        let ord = Order {
+            positive: POSITIVE,
+            negative: NEGATIVE,
+            seed: SEED,
+            settings: &settings,
+            gacha,
+            loras: &loras,
+        };
+
+        // Same size omits resize node; Final pass uses full sigmas and sample output 0.
+        let same = img2img(
+            &catalog,
+            sdxl,
+            &ord,
+            Img2Img {
+                picture: "image-desk/src.png",
+                source_size: (settings.width, settings.height),
+                denoise: 0.6,
+            },
+            Pass::Final,
+            &everything,
+        )
+        .unwrap();
+        assert!(same.get("resize").is_none());
+        assert_eq!(same["picture-1"]["class_type"], "LoadImage");
+        assert_eq!(same["encode"]["class_type"], "VAEEncode");
+        assert_eq!(same["encode"]["inputs"]["pixels"], json!(["picture-1", 0]));
+        assert_eq!(same["sigmas"]["inputs"]["denoise"], json!(0.6));
+        assert_eq!(same["user-lora-1"]["class_type"], "LoraLoader");
+        assert_eq!(
+            same["sample"]["inputs"]["latent_image"],
+            json!(["encode", 0])
+        );
+        assert_eq!(same["sample"]["inputs"]["sigmas"], json!(["sigmas", 0]));
+        assert_eq!(same["decode"]["inputs"]["samples"], json!(["sample", 0]));
+
+        // Different size inserts lanczos ImageScale before VAEEncode.
+        let resized = img2img(
+            &catalog,
+            sdxl,
+            &ord,
+            Img2Img {
+                picture: "image-desk/src.png",
+                source_size: (512, 512),
+                denoise: 0.45,
+            },
+            Pass::Final,
+            &everything,
+        )
+        .unwrap();
+        assert_eq!(resized["resize"]["class_type"], "ImageScale");
+        assert_eq!(resized["resize"]["inputs"]["upscale_method"], "lanczos");
+        assert_eq!(resized["encode"]["inputs"]["pixels"], json!(["resize", 0]));
+
+        // Gacha pass inserts SplitSigmas and decodes denoised_output (index 1).
+        let draft = img2img(
+            &catalog,
+            sdxl,
+            &ord,
+            Img2Img {
+                picture: "image-desk/src.png",
+                source_size: (settings.width, settings.height),
+                denoise: 0.6,
+            },
+            Pass::Gacha,
+            &everything,
+        )
+        .unwrap();
+        assert_eq!(draft["cut"]["class_type"], "SplitSigmas");
+        assert_eq!(draft["sample"]["inputs"]["sigmas"], json!(["cut", 0]));
+        assert_eq!(draft["decode"]["inputs"]["samples"], json!(["sample", 1]));
+
+        // Non-SDXL model is refused.
+        let anima = catalog
+            .models
+            .iter()
+            .find(|model| model.family == Family::Anima)
+            .expect("anima model in sample catalog");
+        assert!(
+            img2img(
+                &catalog,
+                anima,
+                &ord,
+                Img2Img {
+                    picture: "image-desk/src.png",
+                    source_size: (512, 512),
+                    denoise: 0.6,
+                },
+                Pass::Final,
+                &everything,
+            )
+            .is_err()
+        );
     }
 }

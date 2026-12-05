@@ -1908,6 +1908,55 @@ export class FakeDesk {
           201,
         );
       }
+      case "POST /api/img2img": {
+        const asked = body as {
+          picture: number;
+          model: string;
+          positive: string;
+          negative: string;
+          denoise: number;
+          width?: number;
+          height?: number;
+          count: number;
+        };
+        const source = this.finals.find((final) => final.id === asked.picture);
+        if (source === undefined) {
+          return json(
+            { error: `no picture ${asked.picture} is on the shelf` },
+            404,
+          );
+        }
+        const model = MODELS.find((one) => one.id === asked.model);
+        if (model === undefined || model.family !== "sdxl") {
+          return json({ error: "model: not sdxl" }, 400);
+        }
+        if (asked.denoise < 0.05 || asked.denoise > 1.0) {
+          return json({ error: "denoise: out of range" }, 400);
+        }
+        const recipe = {
+          model: model.id,
+          family: model.family,
+          positive: asked.positive,
+          negative: asked.negative ?? "",
+          settings: {
+            ...model.recommended,
+            width: asked.width ?? source.width ?? model.recommended.width,
+            height: asked.height ?? source.height ?? model.recommended.height,
+          },
+          gacha: null,
+          inputs: [asked.picture],
+          strength: asked.denoise,
+          masked: false,
+        };
+        const made = Array.from({ length: asked.count }, () =>
+          this.shelved("edit", { state: "done", recipe }),
+        );
+        this.bump();
+        return json(
+          { id: (this.#id += 1), created: Date.now(), recipe, finals: made },
+          201,
+        );
+      }
       case "POST /api/prompts/convert": {
         const asked = body as {
           text: string;

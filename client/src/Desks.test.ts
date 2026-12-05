@@ -120,6 +120,7 @@ describe("the desks and their words", () => {
     expect(choices()).toEqual([
       "加工へ渡す",
       "一部を描き直す",
+      "差分を作る (img2img)",
       "2倍化",
       "背景を切り抜く",
       "型・流れを当てる…",
@@ -131,7 +132,7 @@ describe("the desks and their words", () => {
     await fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
     expect(on()).toBe("一部を描き直す");
     await fireEvent.keyDown(document.activeElement!, { key: "j" });
-    expect(on()).toBe("2倍化");
+    expect(on()).toBe("差分を作る (img2img)");
     await fireEvent.keyDown(document.activeElement!, { key: "End" });
     expect(on()).toBe("キャラクターへ足す");
     await fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });

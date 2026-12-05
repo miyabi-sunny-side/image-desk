@@ -49,6 +49,7 @@
   import SetsScreen from "./lib/SetsScreen.svelte";
   import LorasScreen from "./lib/LorasScreen.svelte";
   import EditForm from "./lib/EditForm.svelte";
+  import Img2ImgDialog from "./lib/Img2ImgDialog.svelte";
   import InpaintDialog from "./lib/InpaintDialog.svelte";
   import ShelfScreen from "./lib/ShelfScreen.svelte";
   import { edit } from "./lib/edit.svelte";
@@ -242,6 +243,50 @@
   let inpainting = $state<Final | null>(null);
   /** Where the keys go back to once the drawing again is closed. */
   let beforeInpaint: { region: Region; id: number } | HTMLElement | null = null;
+  /** The picture being redrawn with SDXL img2img, while the dialog is open. */
+  let img2imgPicture = $state<Final | null>(null);
+  /** Where focus returns once the img2img dialog closes. */
+  let beforeImg2Img: { region: Region; id: number } | HTMLElement | null = null;
+
+  async function openImg2Img(target: Final | number) {
+    const opener =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const final =
+      typeof target === "number"
+        ? (feed.finals.find((one) => one.id === target) ??
+          (await fetchFinal(target).catch(() => null)))
+        : target;
+    if (final === null) {
+      return;
+    }
+    if (viewing !== null) {
+      viewing = null;
+      beforeImg2Img = back;
+      back = null;
+    } else {
+      beforeImg2Img = opener;
+    }
+    img2imgPicture = final;
+  }
+
+  function closeImg2Img() {
+    img2imgPicture = null;
+    const to = beforeImg2Img;
+    beforeImg2Img = null;
+    if (to instanceof HTMLElement) {
+      void tick().then(() => {
+        if (to.isConnected && !(to as HTMLButtonElement).disabled) {
+          to.focus();
+        } else {
+          void toPrompt();
+        }
+      });
+    } else if (to !== null) {
+      void focusCell(to.region, to.id);
+    }
+  }
 
   /** Opens finished picture `target` to draw a part of it again, over what was shown: the
    * keys go into it, and back to where it was opened from once it closes. */
@@ -488,11 +533,15 @@
         tools: models.tools,
         sending: working.sending,
         inpaint: models.inpaint,
+        img2img: models.list.some(
+          (one) => one.family === "sdxl" && one.available,
+        ),
       },
       {
         open: () => openFinal(id, region),
         relay: () => relay(id, false),
         inpaint: () => void inpaint(final),
+        img2img: () => void openImg2Img(final),
         album: () =>
           void album.toggle(id, region === "album" || final.album === true),
         label: () => labeling.open([id]),
@@ -1094,6 +1143,7 @@
     onclose={closeViewer}
     onrelay={(id) => relay(id, true)}
     oninpaint={(final) => void inpaint(final)}
+    onimg2img={(final) => void openImg2Img(final)}
     onbundle={(id) => bundling.add([id], "viewer")}
   />
 {/if}
@@ -1130,6 +1180,10 @@
 
 {#if inpainting !== null}
   <InpaintDialog picture={inpainting} onclose={closeInpaint} />
+{/if}
+
+{#if img2imgPicture !== null}
+  <Img2ImgDialog picture={img2imgPicture} onclose={closeImg2Img} />
 {/if}
 
 {#if panels.saving !== null}

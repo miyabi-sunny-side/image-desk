@@ -252,24 +252,8 @@ impl Worker {
         };
         let listed = |path: &str| installed.name(path).map(str::to_owned);
         let graph = if let Some(strength) = recipe.strength {
-            let pictures = self.uploaded(&recipe.inputs, memory).await?;
-            let mask = self
-                .jobs
-                .mask(job.order)
-                .map_err(|error| Step::Fail(format!("the mask cannot be read: {error:?}")))?;
-            let mask = self.upload(&mask, memory).await?;
-            let picture = pictures
-                .first()
-                .ok_or_else(|| Step::Fail("an inpaint of no picture".into()))?;
-            graph::inpaint(
-                &self.catalog,
-                model,
-                &order,
-                picture,
-                &mask,
-                strength,
-                &listed,
-            )
+            self.strength_graph(job, model, &order, strength, &installed, memory)
+                .await?
         } else if model.family.edits() {
             let pictures = self.uploaded(&recipe.inputs, memory).await?;
             graph::edit(&self.catalog, model, &order, &pictures, &listed)
@@ -282,6 +266,61 @@ impl Worker {
         };
         memory.files = Some((model.id.clone(), since, installed));
         graph.map_err(Step::Fail)
+    }
+
+    async fn strength_graph(
+        &self,
+        job: &Job,
+        model: &image_desk_catalog::Model,
+        order: &Order<'_>,
+        strength: f64,
+        installed: &Installed,
+        memory: &mut Memory,
+    ) -> Result<Result<serde_json::Value, String>, Step> {
+        let pictures = self.uploaded(&job.recipe.inputs, memory).await?;
+        let picture = pictures
+            .first()
+            .ok_or_else(|| Step::Fail("an edit of no picture".into()))?;
+        let listed = |path: &str| installed.name(path).map(str::to_owned);
+        if let Some(mask) = self
+            .jobs
+            .mask_if_any(job.order)
+            .map_err(|error| Step::Fail(format!("the mask cannot be read: {error:?}")))?
+        {
+            let mask = self.upload(&mask, memory).await?;
+            Ok(graph::inpaint(
+                &self.catalog,
+                model,
+                order,
+                picture,
+                &mask,
+                strength,
+                &listed,
+            ))
+        } else {
+            let source_id = job
+                .recipe
+                .inputs
+                .first()
+                .copied()
+                .ok_or_else(|| Step::Fail("an img2img of no picture".into()))?;
+            let source_size = self
+                .jobs
+                .size(source_id)
+                .unwrap_or((order.settings.width, order.settings.height));
+            Ok(graph::img2img(
+                &self.catalog,
+                model,
+                order,
+                graph::Img2Img {
+                    picture,
+                    source_size,
+                    denoise: strength,
+                },
+                Pass::Final,
+                &listed,
+            ))
+        }
     }
 
     /// The graph that has the tool of `recipe` do `operation` to its picture, or what to do
@@ -481,9 +520,11 @@ impl Worker {
     /// Keeps `bytes`, the picture `ComfyUI` showed for `job`, as a small WebP, and a finished
     /// picture as the PNG it is beside it.
     fn keep(&self, job: &Job, bytes: &[u8]) {
-        let kept = match (job.recipe.strength, job.recipe.tool) {
+        let has_mask = job.recipe.strength.is_some()
+            && matches!(self.jobs.mask_if_any(job.order), Ok(Some(_)));
+        let kept = match (has_mask, job.recipe.tool) {
             // an inpaint keeps what its mask does not paint as it was, to the bit
-            (Some(_), _) => self.kept_outside(job, bytes),
+            (true, _) => self.kept_outside(job, bytes),
             // an upscale keeps what of its picture is transparent, which its nodes lose
             (_, Some(image_desk_catalog::Operation::Upscale)) => self.alpha_grown(job, bytes),
             _ => Ok(bytes.to_vec()),

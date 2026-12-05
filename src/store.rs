@@ -164,6 +164,7 @@ const RECIPE: &str = "o.model, o.family, o.positive, o.negative, \
                       coalesce(o.negative_sent, o.negative) AS negative_sent, o.loras, \
                       o.width, o.height, o.steps, o.cfg, o.sampler, o.scheduler, o.cut, \
                       o.kind AS order_kind, o.strength, o.tool, \
+                      EXISTS (SELECT 1 FROM order_masks WHERE order_id = o.id) AS masked, \
                       (SELECT json_group_array(picture) FROM (SELECT picture FROM order_inputs \
                        WHERE order_id = o.id ORDER BY position)) AS inputs";
 
@@ -213,6 +214,10 @@ fn recipe(row: &Row) -> rusqlite::Result<Recipe> {
         },
         inputs: json(row, "inputs")?,
         strength: row.get("strength")?,
+        masked: row
+            .get::<_, Option<f64>>("strength")?
+            .map(|_| row.get::<_, bool>("masked"))
+            .transpose()?,
         tool,
     })
 }
@@ -1027,6 +1032,7 @@ mod tests {
             gacha: Some(Gacha { cut: 0.4 }),
             inputs: Vec::new(),
             strength: None,
+            masked: None,
             tool: None,
         }
     }
@@ -1055,6 +1061,7 @@ mod tests {
             gacha: None,
             inputs,
             strength: None,
+            masked: None,
             tool: None,
         }
     }
@@ -1075,6 +1082,7 @@ mod tests {
         let (mut conn, _, picture) = with_final();
         let asked = Recipe {
             strength: Some(0.6),
+            masked: Some(true),
             inputs: vec![picture],
             gacha: None,
             ..recipe(Family::Sdxl)
@@ -1599,6 +1607,7 @@ mod tests {
             gacha: None,
             inputs: vec![picture],
             strength: None,
+            masked: None,
             tool: Some(operation),
         }
     }

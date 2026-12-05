@@ -9,6 +9,7 @@
   import {
     applyChoice,
     bundleChoice,
+    img2imgChoice,
     inpaintChoice,
     labelChoice,
     relayChoice,
@@ -34,6 +35,7 @@
     onclose,
     onrelay,
     oninpaint,
+    onimg2img,
     onbundle,
     list,
     total,
@@ -46,6 +48,8 @@
     onrelay?: (id: number) => void;
     /** Opens the picture to draw a part of it again. */
     oninpaint?: (final: Final) => void;
+    /** Opens the picture to generate a full-frame SDXL img2img variation. */
+    onimg2img?: (final: Final) => void;
     /** Adds the picture to a character. */
     onbundle?: (id: number) => void;
     /** The pictures it goes through, when not the shelf's, and how many there are of them. */
@@ -180,6 +184,16 @@
       ...(oninpaint === undefined
         ? []
         : [inpaintChoice(() => oninpaint?.(shown))]),
+      ...(onimg2img === undefined
+        ? []
+        : [
+            img2imgChoice(
+              () => onimg2img?.(shown),
+              models.list.some((one) => one.family === "sdxl" && one.available)
+                ? null
+                : "使えるSDXLモデルがありません",
+            ),
+          ]),
       ...toolChoices(
         models.tools,
         working.sending,

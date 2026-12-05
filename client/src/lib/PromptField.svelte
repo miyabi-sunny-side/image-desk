@@ -34,9 +34,12 @@
     aside,
     model,
     note,
+    quiet = false,
   }: {
     id: string;
     label: string;
+    /** Whether the label is read out but not shown: what the field lies under names it. */
+    quiet?: boolean;
     /** The model whose LoRAs the candidates offer too. */
     model?: string | null;
     /** What stands beside the label of a prompt of the form, given which it is. */
@@ -276,7 +279,7 @@
 
 <div class="field">
   <div class="label-row">
-    <label class="label" for={id}>{label}</label>
+    <label class="label" class:quiet for={id}>{label}</label>
     {#if aside !== undefined && prompt !== null}{@render aside(prompt)}{/if}
   </div>
   <textarea
@@ -384,13 +387,25 @@
     font-weight: 500
     line-height: 1.2
 
+  .quiet
+    position: absolute
+    width: 1px
+    height: 1px
+    overflow: hidden
+    clip-path: inset(50%)
+    white-space: nowrap
+
+  // what stands beside a label that is not shown keeps its place at the row's end
+  .label-row:has(.quiet)
+    justify-content: flex-end
+
   textarea
     width: 100%
     min-height: 44px
     padding: var(--sp-2) var(--sp-3)
-    border: 1px solid var(--c-border)
+    border: 1px solid var(--c-border-strong)
     border-radius: var(--radius-sm)
-    background: var(--c-surface)
+    background: var(--c-input)
     color: var(--c-on-surface)
     font: inherit
     line-height: 1.5
@@ -402,7 +417,7 @@
     &[aria-invalid="true"]
       border-color: var(--c-danger)
 
-  // the candidates by the caret, within the window (DESIGN.md, 語を探す欄)
+  // the candidates by the caret, within the window (DESIGN.md, 候補の一覧)
   .candidates
     position: fixed
     // over a dialog, for the prompt of a set
@@ -418,7 +433,7 @@
     background: var(--c-surface-raised)
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25)
 
-  // each candidate whole: names wrap rather than be cut (DESIGN.md, プロンプト欄の補完)
+  // each candidate whole: names wrap rather than be cut (DESIGN.md, 候補の一覧)
   li
     display: flex
     flex-direction: column
@@ -443,7 +458,7 @@
 
   .mark
     flex-shrink: 0
-    color: var(--c-accent)
+    color: var(--c-accent-text)
     font-size: var(--fs-xs)
     font-weight: 600
 

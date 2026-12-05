@@ -2,14 +2,13 @@
   // The edit: a model that edits pictures, the pictures of the shelf it is made from in the
   // order its instruction counts them, the instruction, how many and the seed. Its prompt field
   // is the prompt of the page, with the candidates, the words by their categories, the sets,
-  // the history and the text sent (DESIGN.md, 加工の画面).
+  // the history and the text sent.
   import { tick, untrack } from "svelte";
 
   import { finalSmall } from "./api";
   import CharacterChooser from "./CharacterChooser.svelte";
   import { converting } from "./convert.svelte";
   import { scrollCues } from "./cues";
-  import DeskTabs from "./DeskTabs.svelte";
   import { edit, EDIT_MOST } from "./edit.svelte";
   import { write } from "./editing";
   import { bundled, fitting, pictureTag } from "./edits";
@@ -135,13 +134,12 @@
   <PromptTools {id} />
 {/snippet}
 
-<form class="edit-form" {onsubmit} novalidate aria-label="加工">
-  <DeskTabs />
+<form class="desk-form edit-form" {onsubmit} novalidate aria-label="加工">
   <!-- what is filled in: in a wide window it ends above what sends it, and scrolls within -->
   <div class="fill" data-fill use:scrollCues>
     <div class="cue top" aria-hidden="true"></div>
-    <div class="field">
-      <label class="label hidden" for="edit-model">加工のモデル</label>
+    <section class="card field">
+      <label class="label" for="edit-model">加工のモデル</label>
       <select
         id="edit-model"
         value={model?.id ?? ""}
@@ -184,182 +182,191 @@
           加工の系統のモデルがまだ使えません。H3-ImageやP-Image-OSSなどの加工のモデルを入れると、ここで絵を加工できます。
         </p>
       {/if}
-    </div>
+    </section>
 
-    <fieldset class="inputs" disabled={model === null}>
-      <div class="head">
-        <legend class="label">
-          入力の絵<span class="count"
-            >{edit.draft.inputs.length}/{edit.limit}</span
-          >
-        </legend>
-        <span class="head-actions">
-          {#if oninpaint !== undefined}
+    <section class="card">
+      <fieldset class="inputs" disabled={model === null}>
+        <div class="head">
+          <legend class="label">
+            入力の絵<span class="count"
+              >{edit.draft.inputs.length}/{edit.limit}</span
+            >
+          </legend>
+          <span class="head-actions">
+            {#if oninpaint !== undefined}
+              <button
+                class="btn small"
+                type="button"
+                data-inpaint-first
+                disabled={edit.draft.inputs.length === 0}
+                title="1枚目の絵の一部を描き直す"
+                onclick={() => oninpaint?.(edit.draft.inputs[0])}
+              >
+                一部を描き直す
+              </button>
+            {/if}
             <button
               class="btn small"
               type="button"
-              data-inpaint-first
-              disabled={edit.draft.inputs.length === 0}
-              title="1枚目の絵の一部を描き直す"
-              onclick={() => oninpaint?.(edit.draft.inputs[0])}
+              data-pick
+              disabled={edit.draft.inputs.length >= edit.limit}
+              onclick={() => (picking = true)}
             >
-              一部を描き直す
+              棚から選ぶ
             </button>
-          {/if}
-          <button
-            class="btn small"
-            type="button"
-            data-pick
-            disabled={edit.draft.inputs.length >= edit.limit}
-            onclick={() => (picking = true)}
-          >
-            棚から選ぶ
-          </button>
-          <button
-            class="btn small"
-            type="button"
-            data-from-character
-            disabled={edit.draft.inputs.length >= edit.limit}
-            onclick={() => (choosing = true)}
-          >
-            キャラクターから入れる
-          </button>
-        </span>
-      </div>
-      {#if edit.draft.inputs.length === 0}
-        <p class="muted">
-          絵なしなら指示の文だけから描きます。棚の絵は、拡大表示の「加工へ渡す」か、升でaを押しても足せます。
-        </p>
-      {:else}
-        <ol class="chips">
-          {#each edit.draft.inputs as input, index (input)}
-            {@const n = index + 1}
-            <li data-input={input}>
-              <!-- one stop for each picture: its keys do what its buttons do -->
-              <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-              <span
-                class="picture"
-                tabindex="0"
-                role="img"
-                aria-label="{n}枚目の絵"
-                aria-keyshortcuts="Shift+ArrowLeft Shift+ArrowRight Delete Enter"
-                title="Shift+←→で並べ替え、Deleteで外す、Enterで指示に札を入れる"
-                data-picture
-                onkeydown={(event) => onpicturekey(event, index)}
-              >
-                <span class="number" aria-hidden="true">{n}</span>
-                <img
-                  class="checker"
-                  src={finalSmall(input)}
-                  alt=""
-                  loading="lazy"
-                />
-              </span>
-              <span class="actions">
-                <button
-                  class="icon-btn"
-                  type="button"
-                  tabindex="-1"
-                  aria-label="{n}枚目を前へ"
-                  title="前へ"
-                  disabled={index === 0}
-                  onclick={() => move(index, -1)}
+            <button
+              class="btn small"
+              type="button"
+              data-from-character
+              disabled={edit.draft.inputs.length >= edit.limit}
+              onclick={() => (choosing = true)}
+            >
+              キャラクターから入れる
+            </button>
+          </span>
+        </div>
+        {#if edit.draft.inputs.length === 0}
+          <p class="muted">
+            絵なしなら指示の文だけから描きます。棚の絵は、拡大表示の「加工へ渡す」か、升でaを押しても足せます。
+          </p>
+        {:else}
+          <ol class="chips">
+            {#each edit.draft.inputs as input, index (input)}
+              {@const n = index + 1}
+              <li data-input={input}>
+                <!-- one stop for each picture: its keys do what its buttons do -->
+                <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+                <span
+                  class="picture"
+                  tabindex="0"
+                  role="img"
+                  aria-label="{n}枚目の絵"
+                  aria-keyshortcuts="Shift+ArrowLeft Shift+ArrowRight Delete Enter"
+                  title="Shift+←→で並べ替え、Deleteで外す、Enterで指示に札を入れる"
+                  data-picture
+                  onkeydown={(event) => onpicturekey(event, index)}
                 >
-                  <Icon name="chevron-left" />
-                </button>
-                <button
-                  class="icon-btn"
-                  type="button"
-                  tabindex="-1"
-                  aria-label="{n}枚目を後へ"
-                  title="後へ"
-                  disabled={index === edit.draft.inputs.length - 1}
-                  onclick={() => move(index, 1)}
-                >
-                  <Icon name="chevron-right" />
-                </button>
-                <button
-                  class="tag"
-                  type="button"
-                  tabindex="-1"
-                  aria-label="指示に{n}枚目の札を入れる"
-                  title="指示に札を入れる"
-                  onclick={() => name(n)}>札</button
-                >
-                <button
-                  class="icon-btn"
-                  type="button"
-                  tabindex="-1"
-                  aria-label="{n}枚目を外す"
-                  title="外す"
-                  onclick={() => remove(index)}
-                >
-                  <Icon name="x" />
-                </button>
-              </span>
-            </li>
-          {/each}
-        </ol>
-      {/if}
-      {#if edit.note !== null}
-        <p class="note" role="status">{edit.note}</p>
-      {/if}
-      {#if edit.errors.inputs !== undefined}
-        <p class="error">{edit.errors.inputs}</p>
-      {/if}
-    </fieldset>
-
-    <PromptField
-      id="positive"
-      label="指示"
-      rows={4}
-      bind:value={edit.draft.prompt}
-      error={edit.errors.prompt}
-      note={converting.failure ?? undefined}
-      aside={tools}
-      model={model?.id ?? null}
-    />
-    <SentPreview
-      model={model?.id ?? null}
-      positive={edit.draft.prompt}
-      negative=""
-    />
-
-    <div class="more">
-      <div class="field">
-        <label class="label" for="edit-count">枚数</label>
-        <input
-          id="edit-count"
-          type="number"
-          inputmode="numeric"
-          min="1"
-          max={EDIT_MOST}
-          bind:value={edit.draft.count}
-          aria-invalid={edit.errors.count === undefined ? undefined : "true"}
-        />
-        {#if edit.errors.count !== undefined}
-          <p class="error">{edit.errors.count}</p>
+                  <span class="number" aria-hidden="true">{n}</span>
+                  <img
+                    class="checker"
+                    src={finalSmall(input)}
+                    alt=""
+                    loading="lazy"
+                  />
+                </span>
+                <span class="actions">
+                  <button
+                    class="icon-btn"
+                    type="button"
+                    tabindex="-1"
+                    aria-label="{n}枚目を前へ"
+                    title="前へ"
+                    disabled={index === 0}
+                    onclick={() => move(index, -1)}
+                  >
+                    <Icon name="chevron-left" />
+                  </button>
+                  <button
+                    class="icon-btn"
+                    type="button"
+                    tabindex="-1"
+                    aria-label="{n}枚目を後へ"
+                    title="後へ"
+                    disabled={index === edit.draft.inputs.length - 1}
+                    onclick={() => move(index, 1)}
+                  >
+                    <Icon name="chevron-right" />
+                  </button>
+                  <button
+                    class="tag"
+                    type="button"
+                    tabindex="-1"
+                    aria-label="指示に{n}枚目の札を入れる"
+                    title="指示に札を入れる"
+                    onclick={() => name(n)}>札</button
+                  >
+                  <button
+                    class="icon-btn"
+                    type="button"
+                    tabindex="-1"
+                    aria-label="{n}枚目を外す"
+                    title="外す"
+                    onclick={() => remove(index)}
+                  >
+                    <Icon name="x" />
+                  </button>
+                </span>
+              </li>
+            {/each}
+          </ol>
         {/if}
+        {#if edit.note !== null}
+          <p class="note" role="status">{edit.note}</p>
+        {/if}
+        {#if edit.errors.inputs !== undefined}
+          <p class="error">{edit.errors.inputs}</p>
+        {/if}
+      </fieldset>
+    </section>
+
+    <section class="card">
+      <PromptField
+        id="positive"
+        label="指示"
+        rows={4}
+        bind:value={edit.draft.prompt}
+        error={edit.errors.prompt}
+        note={converting.failure ?? undefined}
+        aside={tools}
+        model={model?.id ?? null}
+      />
+      <SentPreview
+        model={model?.id ?? null}
+        positive={edit.draft.prompt}
+        negative=""
+      />
+    </section>
+
+    <section class="card" aria-labelledby="edit-output-title">
+      <h2 id="edit-output-title">出力条件</h2>
+      <div class="more">
+        <div class="field">
+          <label class="label" for="edit-count">枚数</label>
+          <input
+            id="edit-count"
+            class="tabular-nums"
+            type="number"
+            inputmode="numeric"
+            min="1"
+            max={EDIT_MOST}
+            bind:value={edit.draft.count}
+            aria-invalid={edit.errors.count === undefined ? undefined : "true"}
+          />
+          {#if edit.errors.count !== undefined}
+            <p class="error">{edit.errors.count}</p>
+          {/if}
+        </div>
+        <div class="field">
+          <label class="label" for="edit-seed">seed</label>
+          <input
+            id="edit-seed"
+            class="tabular-nums"
+            type="number"
+            inputmode="numeric"
+            placeholder="自動"
+            bind:value={edit.draft.seed}
+          />
+        </div>
+        <!-- the edit as it is, kept under a name, to be applied to other pictures -->
+        <button
+          class="btn small keep"
+          type="button"
+          data-keep-template
+          disabled={model === null}
+          onclick={() => (keeping = true)}>型として保存</button
+        >
       </div>
-      <div class="field">
-        <label class="label" for="edit-seed">seed</label>
-        <input
-          id="edit-seed"
-          type="number"
-          inputmode="numeric"
-          placeholder="自動"
-          bind:value={edit.draft.seed}
-        />
-      </div>
-      <!-- the edit as it is, kept under a name, to be applied to other pictures -->
-      <button
-        class="btn small keep"
-        type="button"
-        data-keep-template
-        disabled={model === null}
-        onclick={() => (keeping = true)}>型として保存</button
-      >
-    </div>
+    </section>
     <div class="cue bottom" aria-hidden="true"></div>
   </div>
 
@@ -437,11 +444,6 @@
 {/if}
 
 <style lang="sass">
-  .edit-form
-    display: flex
-    flex-direction: column
-    gap: var(--sp-3)
-
   .field
     display: flex
     flex-direction: column
@@ -455,9 +457,9 @@
   select, input
     min-height: 44px
     padding: var(--sp-2) var(--sp-3)
-    border: 1px solid var(--c-border)
+    border: 1px solid var(--c-border-strong)
     border-radius: var(--radius-sm)
-    background: var(--c-surface)
+    background: var(--c-input)
     color: var(--c-on-surface)
     font: inherit
 
@@ -466,15 +468,6 @@
 
   input[aria-invalid="true"]
     border-color: var(--c-danger)
-
-  // the tabs of the desks stand where the label stood: the name stays for what reads it
-  .hidden
-    position: absolute
-    width: 1px
-    height: 1px
-    overflow: hidden
-    clip-path: inset(50%)
-    white-space: nowrap
 
   .muted
     margin: 0
@@ -603,39 +596,6 @@
     font-size: var(--fs-sm)
 
   // the other models the edit is asked of: folded, a line of the model's field
-  .fill, .send
-    display: flex
-    flex-direction: column
-    gap: var(--sp-3)
-
-  // the cues at the ends of what is filled in take no place among the fields
-  .fill > :global(.cue.top)
-    margin-bottom: calc(var(--sp-3) * -1)
-
-  .fill > :global(.cue.bottom)
-    margin-top: calc(var(--sp-3) * -1)
-
-  // a wide window holds the form within it, below the header, however much is filled in (more
-  // models asked of, more pictures in): what is filled in scrolls within itself and ends
-  // above what sends it, which takes its own place below it, so that nothing lies under it
-  @media (min-width: 1024px)
-    // as the button that sent it once stood: 8px above the window's foot, 8px apart from what
-    // is filled in and from the tabs, so that one picture in and nothing open is seen whole
-    .edit-form
-      gap: var(--sp-2)
-      max-height: calc(100dvh - var(--header-h) - var(--sp-5) - var(--sp-2))
-
-    .fill
-      flex: 0 1 auto
-      min-height: 0
-      overflow-y: auto
-      // the ring of the keys is not cut at its sides
-      margin: calc(var(--sp-1) * -1)
-      padding: var(--sp-1)
-
-    .send
-      flex: none
-
   .also
     font-size: var(--fs-sm)
 

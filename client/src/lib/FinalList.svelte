@@ -13,9 +13,6 @@
 
   let { onopen }: { onopen: (id: number) => void } = $props();
 
-  /** How high the strip is: the pictures in it are as wide as their shape makes them. */
-  const HIGH = 128;
-
   // the cell the keys act on: the one last in focus while it is shown, else the first
   const current = $derived(
     feed.finals.some((final) => final.id === feed.currentFinal)
@@ -23,16 +20,10 @@
       : (feed.finals[0]?.id ?? null),
   );
 
-  /** The keys are on finished picture `id`: it is brought whole into the strip, with its ring
-   * (a cell partly shown is not brought in by the focus itself). */
-  function focused(id: number, cell: HTMLElement) {
-    feed.currentFinal = id;
-    cell.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }
-
-  function wide(final: Final): number {
+  /** The shape of a picture, its width to its height: its cell is as wide as that makes it. */
+  function shape(final: Final): string {
     const { width, height } = sizeOf(final);
-    return Math.round((HIGH * width) / height);
+    return `${width} / ${height}`;
   }
 
   let failed = $state<string | null>(null);
@@ -50,11 +41,10 @@
 <section
   class="finals"
   data-region="finals"
-  aria-labelledby="finals-title"
+  aria-label="最近の棚"
   data-state={feed.state}
 >
   <div class="head">
-    <h2 id="finals-title">棚</h2>
     <select
       class="kind"
       aria-label="棚の絵の種類"
@@ -91,17 +81,15 @@
         : `${KIND_NAMES[feed.finalKind]}の絵はまだありません`}
     </p>
   {:else if feed.finals.length > 0}
-    <!-- the cells scroll it as the keys move among them: it is no stop of Tab itself -->
-    <ul class="cells strip" tabindex="-1">
+    <ul class="cells rows">
       {#each feed.finals as final (final.id)}
-        <li>
+        <li style:--ratio={shape(final)}>
           <button
             class="cell"
             type="button"
             data-cell
             data-id={final.id}
             data-state={final.state}
-            style:width="{wide(final)}px"
             tabindex={final.id === current ? 0 : -1}
             data-kind={kindOf(final)}
             aria-label="{markOf(final, models.list)} {kindOf(final) === 'import'
@@ -112,15 +100,15 @@
               : ''}"
             data-album={final.album === true ? "" : undefined}
             onclick={() => onopen(final.id)}
-            onfocus={(event) => focused(final.id, event.currentTarget)}
+            onfocus={() => (feed.currentFinal = final.id)}
           >
             {#if final.state === "done"}
               <img
                 class="checker"
                 src={finalSmall(final.id)}
                 alt=""
-                width={wide(final)}
-                height={HIGH}
+                width={sizeOf(final).width}
+                height={sizeOf(final).height}
                 loading="lazy"
                 decoding="async"
               />
@@ -176,18 +164,12 @@
     align-items: center
     gap: var(--sp-2)
 
-  h2
-    margin: 0
-    font-size: var(--fs-md)
-    font-weight: 600
-    line-height: 1.3
-
   .kind
     min-height: 32px
     padding: 0 var(--sp-2)
-    border: 1px solid var(--c-border)
+    border: 1px solid var(--c-border-strong)
     border-radius: var(--radius-sm)
-    background: var(--c-surface-raised)
+    background: var(--c-input)
     color: var(--c-on-surface)
     font: inherit
     font-size: var(--fs-sm)
@@ -219,6 +201,7 @@
   .more
     display: flex
     align-items: center
+    width: auto
 
     .btn
       white-space: nowrap

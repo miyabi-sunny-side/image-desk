@@ -6,18 +6,24 @@
 
 =kinari-tokens
   color-scheme: light
-  --c-surface: #faf6ef
-  --c-surface-raised: #fffdf8
-  --c-on-surface: #3a2f28
-  --c-muted: #6f6257
-  --c-border: #e3d9c9
-  --c-scrim: rgba(58, 47, 40, 0.4)
-  --c-accent: #9a6a00
-  --c-accent-subtle: rgba(154, 106, 0, 0.1)
+  --c-surface: #f7f6f2
+  --c-surface-raised: #ffffff
+  --c-wash-base: #efeee8
+  --c-input: #f7f6f2
+  --c-on-surface: #262b2d
+  --c-muted: #5e676c
+  --c-border: #dcdad2
+  --c-border-subtle: #e8e6df
+  --c-border-strong: #7f868a
+  --c-scrim: rgba(38, 43, 45, 0.4)
+  --c-accent: #167966
+  --c-on-accent: #ffffff
+  --c-accent-subtle: rgba(22, 121, 102, 0.1)
+  --c-accent-text: #0f5f50
   --c-link: #14506e
-  --c-danger: #9c2b1d
-  --c-wash-base: #f6efe0
-  --c-hover-1: rgba(154, 106, 0, 0.1)
+  --c-danger: #b83227
+  --c-danger-subtle: #faeaea
+  --c-hover-1: rgba(38, 43, 45, 0.07)
 
 :root
   color-scheme: dark
@@ -35,24 +41,39 @@
   --radius-md: 8px
   --radius-lg: 12px
   --radius-full: 9999px
-  --header-h: 48px
-  // the panel of the words by their categories: beside the form in a wide window, leaving the
-  // pictures a column of 128px at least; at the bottom of a narrow one
-  --panel-w: clamp(360px, calc(100vw - 600px), 480px)
+  // the frame of the page: the rail of the screens down the left of a wide window, the bar
+  // over the desk, and the panel of the form beside the pictures
+  --rail-w: 68px
+  --bar-h: 44px
+  --side-w: 368px
+  // the band that stays at the top of the window: the bar of a narrow one
+  --band-h: 48px
+  // the words by their categories at the bottom of a narrow window
   --sheet-h: min(60dvh, 560px)
-  --subheader-h: 40px
-  --c-surface: #191919
-  --c-surface-raised: #232323
-  --c-on-surface: #e6e6e6
-  --c-muted: #9a9a9a
-  --c-border: #333333
+  --c-surface: #111416
+  --c-surface-raised: #1d2227
+  --c-wash-base: #161a1e
+  --c-input: #12161a
+  --c-on-surface: #e8eef2
+  --c-muted: #8d99a6
+  --c-border: #2c333b
+  --c-border-subtle: #22282f
+  // the edge of a field that is told from what is around it by its edge alone, at 3:1
+  --c-border-strong: #66717d
   --c-scrim: rgba(0, 0, 0, 0.6)
-  --c-accent: #e0a800
-  --c-accent-subtle: rgba(224, 168, 0, 0.15)
+  --c-accent: #2fb59b
+  --c-on-accent: #091d19
+  --c-accent-subtle: rgba(47, 181, 155, 0.14)
+  // the accent as text on the surfaces
+  --c-accent-text: #67d9c2
   --c-link: #7fdbff
-  --c-danger: #ff6b6b
-  --c-wash-base: #232323
-  --c-hover-1: #333333
+  --c-danger: #f06a6a
+  --c-danger-subtle: #331b1d
+  --c-hover-1: #272e35
+
+@media (min-width: 1024px)
+  :root
+    --band-h: var(--bar-h)
 
 :root[data-theme="light"]
   +kinari-tokens
@@ -64,8 +85,10 @@
 *, *::before, *::after
   box-sizing: border-box
 
-// behind a picture: where it is transparent, a check of two quiet tones tells so (DESIGN.md,
-// 棚). An opaque picture covers it whole.
+// what is put away is not shown, whatever lays it out when it is
+[hidden]
+  display: none !important
+
 // a picture of the shelf in the album: a small star in the accent at its cell's corner
 .cell .kept
   position: absolute
@@ -78,12 +101,14 @@
   height: 20px
   border-radius: var(--radius-sm)
   background: var(--c-surface-raised)
-  color: var(--c-accent)
+  color: var(--c-accent-text)
 
   .icon
     width: 14px
     height: 14px
 
+// behind a picture: where it is transparent, a check of two quiet tones tells so (DESIGN.md,
+// 絵の並び). An opaque picture covers it whole.
 .checker
   background: repeating-conic-gradient(var(--c-wash-base) 0 25%, var(--c-border) 0 50%) 0 0 / 16px 16px
 
@@ -123,10 +148,10 @@
 [data-more-above] > .cue.top::after, [data-more-below] > .cue.bottom::after
   opacity: 1
 
-// what the keys or the page bring into view is not left under the sticky header; a text field
-// is brought in by its caret, its padding above it
+// what the keys or the page bring into view is not left under the band at the top; a text
+// field is brought in by its caret, its padding above it
 html
-  scroll-padding-top: calc(var(--header-h) + var(--sp-4))
+  scroll-padding-top: calc(var(--band-h) + var(--sp-4))
   scroll-padding-bottom: var(--sp-2)
 
 body
@@ -158,6 +183,10 @@ a
 :focus:not(:focus-visible)
   outline: none
 
+// sizes, counts, seeds, times and shares keep their columns as they change
+.tabular-nums
+  font-variant-numeric: tabular-nums
+
 // Shared component recipes (DESIGN.md, Components).
 .content
   max-width: 720px
@@ -167,6 +196,111 @@ a
 @media (min-width: 768px)
   .content
     padding: var(--sp-5) var(--sp-3)
+
+// a group of what belongs together, a step above the page
+.card
+  display: flex
+  flex-direction: column
+  gap: var(--sp-2)
+  padding: var(--sp-3)
+  border: 1px solid var(--c-border)
+  border-radius: var(--radius-md)
+  background: var(--c-surface-raised)
+
+// what a card is of, as the label of a field that has a card to itself
+.card > h2
+  margin: 0
+  font-size: var(--fs-md)
+  font-weight: 500
+  line-height: 1.2
+
+// The form of a desk in its panel (DESIGN.md, 机の画面): what is filled in, in cards, and
+// below it what sends it. In a wide window the panel is as high as the window: what is filled
+// in scrolls within itself, and what sends it stays at the panel's foot.
+.desk-form
+  display: flex
+  flex-direction: column
+  gap: var(--sp-3)
+  min-width: 0
+
+  .fill, .send
+    display: flex
+    flex-direction: column
+    gap: var(--sp-3)
+
+  .send
+    gap: var(--sp-2)
+
+  // the cues at the ends of what is filled in take no place among the cards
+  .fill > .cue.top
+    margin-bottom: calc(var(--sp-3) * -1)
+
+  .fill > .cue.bottom
+    margin-top: calc(var(--sp-3) * -1)
+
+  // what is folded away until it is asked for: a quiet line, its mark turning as it opens
+  details.fold > summary
+    display: flex
+    align-items: center
+    gap: var(--sp-2)
+    min-height: 24px
+    border-radius: var(--radius-sm)
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+    font-weight: 500
+    cursor: pointer
+
+    &::before
+      content: ""
+      flex-shrink: 0
+      width: 6px
+      height: 6px
+      margin: 0 3px 0 2px
+      border-right: 1.5px solid currentColor
+      border-bottom: 1.5px solid currentColor
+      transform: rotate(-45deg)
+      transition: transform 150ms
+
+    &::-webkit-details-marker
+      display: none
+
+    &:hover
+      color: var(--c-on-surface)
+
+  details.fold[open] > summary
+    margin-bottom: var(--sp-2)
+    color: var(--c-on-surface)
+
+    &::before
+      transform: rotate(45deg)
+
+  // the fields of a card that holds several: named smaller than the card
+  .card > h2 ~ * .label
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+
+@media (min-width: 1024px)
+  .desk-form
+    gap: 0
+    height: 100%
+
+    .fill
+      flex: 1 1 auto
+      min-height: 0
+      padding: var(--sp-3)
+      overflow-y: auto
+
+    // at the edges of what scrolls, over its padding
+    .fill > .cue.top
+      top: calc(var(--sp-3) * -1)
+
+    .fill > .cue.bottom
+      bottom: calc(var(--sp-3) * -1)
+
+    .send
+      flex: none
+      padding: var(--sp-3)
+      border-top: 1px solid var(--c-border)
 
 .btn
   padding: var(--sp-2) 14px
@@ -191,7 +325,7 @@ a
   min-height: 44px
   border-color: var(--c-accent)
   background: var(--c-accent)
-  color: var(--c-surface-raised)
+  color: var(--c-on-accent)
   font-weight: 600
 
   &:hover:not(:disabled)
@@ -199,8 +333,30 @@ a
     filter: brightness(1.08)
 
   .spinner
-    border-color: var(--c-surface-raised)
+    border-color: var(--c-on-accent)
     border-right-color: transparent
+
+// a button with its icon before its word, beside a heading
+.btn.compact
+  display: inline-flex
+  align-items: center
+  gap: var(--sp-1)
+  min-height: 32px
+  padding: 0 var(--sp-3)
+  font-size: var(--fs-sm)
+  white-space: nowrap
+
+  .icon
+    width: 16px
+    height: 16px
+
+// what stops or takes away: told by its colour and its word, never filled
+.btn.danger
+  border-color: var(--c-danger)
+  color: var(--c-danger)
+
+  &:hover:not(:disabled)
+    background: var(--c-danger-subtle)
 
 .icon-btn
   display: inline-flex
@@ -218,29 +374,45 @@ a
 .icon-btn:hover
   background: var(--c-hover-1)
 
-// The grids of pictures (DESIGN.md, 絵の並び). The candidates of a gacha lie in columns of
-// 128px, 8px apart, laid out by the gacha (GachaBlock.svelte), each of the shape of its pictures
-// (`--ratio`); three to a row where three of them do not fit. The finished pictures run on in
-// one row, 128px high, each as wide as its shape makes it.
+// The grids of pictures (DESIGN.md, 絵の並び). How large they are shown is chosen for all of
+// them (thumbs.svelte.ts): a least width of a cell, and how many of them a row holds at least
+// where the column is narrow. The candidates of a gacha lie in columns that share the row, each
+// of the shape of its pictures (`--ratio`); the finished pictures in rows of one height, each as
+// wide as its shape makes it.
+[data-thumbs="s"]
+  --thumb: 128px
+  --thumb-least: 3
+  --thumb-gap: var(--sp-2)
+
+[data-thumbs="m"]
+  --thumb: 192px
+  --thumb-least: 2
+  --thumb-gap: var(--sp-3)
+
+[data-thumbs="l"]
+  --thumb: 272px
+  --thumb-least: 1
+  --thumb-gap: var(--sp-3)
+
 .cells
   margin: 0
   padding: 0
   list-style: none
 
-.cells.strip
-  display: flex
-  gap: var(--sp-2)
-  // room for the ring of the focus within what scrolls sideways, also when a cell is brought in
-  margin: calc(-1 * var(--sp-1))
-  padding: var(--sp-1)
-  scroll-padding-inline: var(--sp-1)
-  overflow-x: auto
+.cells.fit
+  display: grid
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--thumb), calc((100% - (var(--thumb-least) - 1) * var(--thumb-gap)) / var(--thumb-least))), 1fr))
+  gap: var(--thumb-gap)
 
+.cells.rows
+  display: flex
+  flex-wrap: wrap
+  gap: var(--thumb-gap)
+
+  // each as wide as its shape makes it at the height chosen, and no wider than its row
   > li
     flex: none
-
-  .cell
-    height: 128px
+    width: min(100%, calc(var(--thumb) * var(--ratio)))
 
 .cell
   position: relative
@@ -252,7 +424,7 @@ a
   padding: 0
   overflow: hidden
   border: 1px solid var(--c-border)
-  border-radius: var(--radius-sm)
+  border-radius: var(--radius-md)
   background: var(--c-surface-raised)
   color: var(--c-muted)
   font-size: var(--fs-xs)
@@ -287,32 +459,6 @@ a
     line-clamp: 3
     overflow: hidden
     overflow-wrap: anywhere
-
-  .badge
-    position: absolute
-    top: var(--sp-1)
-    right: var(--sp-1)
-    display: inline-flex
-    align-items: center
-    justify-content: center
-    width: 24px
-    height: 24px
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-sm)
-    background: var(--c-surface-raised)
-    color: var(--c-muted)
-
-    .spinner
-      width: 14px
-      height: 14px
-      margin: 0
-
-    &[data-final="done"]
-      border-color: var(--c-accent)
-      color: var(--c-accent)
-
-    &[data-final="failed"]
-      color: var(--c-danger)
 
 .state-wrap
   text-align: center

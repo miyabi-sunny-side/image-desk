@@ -297,15 +297,14 @@ describe("the completion of a prompt", () => {
     const desk = new FakeDesk();
     desk.installed(true);
     await opened(desk);
-    // the box stands before anything is written, so that nothing below it moves
-    const sent = screen.getByRole("region", { name: "送る文" });
+    // folded away until it is asked for, a line that keeps its height whatever is written
+    const sent = screen.getByRole("group", {
+      name: "送る文",
+    }) as HTMLDetailsElement;
+    expect(sent.open).toBe(false);
     expect(sent.textContent).toContain(
       "プロンプトを書くと、選んだモデルへ送る文がここに出ます",
     );
-    const whole = within(sent).getByRole("button", {
-      name: "送る文の全体を見る",
-    });
-    expect(whole.getAttribute("aria-expanded")).toBe("false");
     await type("red hair, (smile:1.2), a quiet street");
     await waitFor(() =>
       expect(
@@ -335,13 +334,11 @@ describe("the completion of a prompt", () => {
         sent.querySelector("[data-prompt=positive]")?.textContent?.trim(),
       ).toBe("red hair, smile, a quiet street"),
     );
-    // said once, in the heading
+    // said once, in the line it is folded to
     expect(sent.textContent?.match(/重み/g)).toEqual(["重み"]);
-    expect(sent.textContent).toContain("Krea 2・重みは外して送る");
-
-    await fireEvent.click(whole);
-    expect(whole.getAttribute("aria-expanded")).toBe("true");
-    expect(whole.getAttribute("aria-label")).toBe("送る文をたたむ");
+    expect(sent.querySelector("summary")?.textContent).toContain(
+      "Krea 2・重みは外して送る",
+    );
   });
 
   it("keeps Ctrl+K from the browser's search bar in a field mounted alone, its list closed", async () => {

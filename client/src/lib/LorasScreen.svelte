@@ -1,7 +1,7 @@
 <script lang="ts">
   // The LoRAs: one installed from an address or a number of Civitai, fetched in the background
   // while the page goes on; each listed with where its fetch is, changed, stopped, taken up again
-  // or removed with its file (DESIGN.md, LoRAの画面).
+  // or removed with its file.
   import { tick } from "svelte";
 
   import { Refused, type Lora } from "./api";
@@ -412,9 +412,9 @@
   input, select
     min-height: 44px
     padding: var(--sp-2) var(--sp-3)
-    border: 1px solid var(--c-border)
+    border: 1px solid var(--c-border-strong)
     border-radius: var(--radius-sm)
-    background: var(--c-surface)
+    background: var(--c-input)
     color: var(--c-on-surface)
     font: inherit
 
@@ -533,9 +533,9 @@
     :global(.icon)
       width: 16px
       height: 16px
-      color: var(--c-accent)
+      color: var(--c-accent-text)
 
-  // how much of it came (DESIGN.md, 進み具合)
+  // how much of it came (DESIGN.md, 一覧と状態)
   .bar
     height: 8px
     margin-top: var(--sp-1)

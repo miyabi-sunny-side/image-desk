@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1b2126"/>
+      <stop offset="100%" stop-color="#111518"/>
+    </linearGradient>
+    <linearGradient id="hit" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3bc9ae"/>
+      <stop offset="100%" stop-color="#229982"/>
+    </linearGradient>
+  </defs>
+  <!-- App tile -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#bg)" stroke="#2e3840" stroke-width="2"/>
+  <!-- Top-left calm frame -->
+  <rect x="11" y="11" width="19" height="19" rx="4.5" fill="#273038" stroke="#3c4954" stroke-width="1.5"/>
+  <!-- Bottom-left calm frame -->
+  <rect x="11" y="34" width="19" height="19" rx="4.5" fill="#273038" stroke="#3c4954" stroke-width="1.5"/>
+  <!-- Bottom-right calm frame -->
+  <rect x="34" y="34" width="19" height="19" rx="4.5" fill="#273038" stroke="#3c4954" stroke-width="1.5"/>
+  <!-- Top-right highlighted "hit" frame with crisp 4-point spark -->
+  <rect x="34" y="11" width="19" height="19" rx="4.5" fill="url(#hit)"/>
+  <path d="M43.5 14.5 L45.2 18.8 L49.5 20.5 L45.2 22.2 L43.5 26.5 L41.8 22.2 L37.5 20.5 L41.8 18.8 Z" fill="#0d1d1a"/>
+</svg>

@@ -333,16 +333,65 @@ describe("the words by their categories", () => {
     ).toBe("true");
   });
 
+  it("takes the place of the pictures while it is open, the form shown beside it, and gives the place and the keys back", async () => {
+    const desk = new FakeDesk();
+    desk.installed(true);
+    desk.gacha(2);
+    await opened(desk);
+    const pictures = document.getElementById("pictures")!;
+    const side = document.getElementById("side")!;
+    const toggle = screen.getByRole("button", { name: "入力パネル" });
+    await waitFor(() =>
+      expect(pictures.querySelector("[data-cell]")).toBeTruthy(),
+    );
+    const cell = pictures.querySelector<HTMLElement>("[data-cell]")!;
+    // from a cell, the form put away
+    await fireEvent.click(toggle);
+    expect(side.hidden).toBe(true);
+    cell.focus();
+    await fireEvent.keyDown(cell, { key: "t" });
+    await waitFor(() => expect(words().length).toBeGreaterThan(0));
+
+    expect(pictures.hidden, "the pictures give their place").toBe(true);
+    expect(pictures.contains(cell), "kept as they were").toBe(true);
+    expect(side.hidden, "the form the words go into is shown").toBe(false);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      screen
+        .getAllByRole("tab")
+        .map((tab) => (tab as HTMLButtonElement).disabled),
+      "nothing to choose among while they are not shown",
+    ).toEqual([true, true]);
+    expect(browser().parentElement, "in the row of the desk, not over it").toBe(
+      pictures.parentElement,
+    );
+
+    await fireEvent.click(
+      within(browser()).getByRole("button", { name: "閉じる" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(pictures.hidden).toBe(false);
+    expect(side.hidden, "put away again, as it was").toBe(true);
+    await waitFor(() =>
+      expect(document.activeElement, "back to the cell that opened it").toBe(
+        cell,
+      ),
+    );
+  });
+
   it("gives the keys back to what opened it, and Ctrl+/ from outside puts them in it", async () => {
     const desk = new FakeDesk();
     desk.installed(true);
     await opened(desk);
-    const menu = screen.getByRole("button", { name: "メニュー" });
+    const menu = screen.getByRole("link", { name: "image-desk" });
     menu.focus();
     await fireEvent.keyDown(menu, { key: "t" });
     await waitFor(() => expect(words().length).toBeGreaterThan(0));
     await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    expect(document.activeElement, "back to what opened it").toBe(menu);
+    await waitFor(() =>
+      expect(document.activeElement, "back to what opened it").toBe(menu),
+    );
 
     await fireEvent.keyDown(menu, { key: "t" });
     await waitFor(() => expect(words().length).toBeGreaterThan(0));

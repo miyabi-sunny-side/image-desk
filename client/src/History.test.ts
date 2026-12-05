@@ -17,6 +17,7 @@ import { emptyDraft } from "./lib/form";
 import { models } from "./lib/models.svelte";
 import { panels } from "./lib/panels.svelte";
 import { go, router } from "./lib/router.svelte";
+import { toScreen } from "./shell";
 
 async function opened(desk: FakeDesk) {
   vi.stubGlobal("fetch", desk.fetch);
@@ -204,10 +205,10 @@ describe("the history of the prompts", () => {
     await waitFor(() => expect(document.activeElement).toBe(search()));
   });
 
-  it("tells an empty history as a state of its own, and opens from the menu", async () => {
+  it("tells an empty history as a state of its own, and opens from the settings", async () => {
     const desk = new FakeDesk();
     await opened(desk);
-    await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
+    await toScreen("設定");
     await fireEvent.click(
       await screen.findByRole("button", { name: "プロンプト履歴" }),
     );

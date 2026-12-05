@@ -1,5 +1,5 @@
-// Moving among the cells of grids that follow one another down the page (the strip of the
-// finished pictures, then the candidates of each gacha), as the keys move: a row up or down
+// Moving among the cells of grids that follow one another down the page (the candidates of
+// each gacha, or the rows of the finished pictures), as the keys move: a row up or down
 // keeps the column, and the ends of one grid lead into the next.
 
 /** A cell: the grid it lies in, and its place in it. */

@@ -20,6 +20,7 @@ import { imports } from "./lib/imports.svelte";
 import { loras } from "./lib/loras.svelte";
 import { panels } from "./lib/panels.svelte";
 import { go, router } from "./lib/router.svelte";
+import { rail, showTab, toScreen } from "./shell";
 
 async function opened(desk: FakeDesk) {
   vi.stubGlobal("fetch", desk.fetch);
@@ -28,6 +29,8 @@ async function opened(desk: FakeDesk) {
     expect(screen.getByRole("main").dataset.state).toBe("ready"),
   );
   await waitFor(() => expect(feed.state).toBe("ready"));
+  // the finished pictures, which these are about
+  await showTab("最近の棚");
 }
 
 function cell(id: number): HTMLElement {
@@ -87,14 +90,12 @@ describe("the desks and their words", () => {
     await fireEvent.keyDown(document.body, { key: "e" });
     expect(router.screen).toBe("edit");
 
-    await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
-    const menu = document.querySelector<HTMLElement>("nav.menu")!;
     expect(
-      within(menu)
-        .getByRole("button", { name: "加工" })
+      within(rail())
+        .getByRole("link", { name: "加工" })
         .getAttribute("aria-current"),
     ).toBe("page");
-    await fireEvent.click(within(menu).getByRole("button", { name: "ガチャ" }));
+    await toScreen("ガチャ");
     expect(router.screen).toBe("gacha");
   });
 

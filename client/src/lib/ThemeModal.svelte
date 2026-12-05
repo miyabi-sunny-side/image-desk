@@ -14,7 +14,7 @@
   ];
 
   // Choosing keeps the modal open, so the new theme is seen in place
-  // (DESIGN.md, メニューとテーマ設定).
+  // (DESIGN.md, ナビゲーションとテーマ設定).
   function choose(value: ThemeChoice) {
     choice = value;
     saveTheme(value);

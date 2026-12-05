@@ -18,6 +18,7 @@ import { feed } from "./lib/feed.svelte";
 import { emptyDraft } from "./lib/form";
 import { loras } from "./lib/loras.svelte";
 import { go } from "./lib/router.svelte";
+import { showTab, toScreen } from "./shell";
 
 /** The pictures the canvases were given, as the mask is made of one. */
 let drawn: ImageData[] = [];
@@ -66,6 +67,8 @@ async function opened(desk: FakeDesk) {
   );
   await waitFor(() => expect(feed.state).toBe("ready"));
   await screen.findByRole("combobox", { name: "モデル" });
+  // the finished pictures, which these are about
+  await showTab("最近の棚");
 }
 
 function cell(id: number): HTMLElement {
@@ -262,12 +265,7 @@ describe("a part drawn again", () => {
     desk.inpaint = false;
     const picture = desk.shelved("gacha");
     await opened(desk);
-    await fireEvent.click(
-      within(screen.getByRole("navigation", { name: "主要画面" })).getByRole(
-        "link",
-        { name: "加工" },
-      ),
-    );
+    await toScreen("加工");
     await screen.findByRole("form", { name: "加工" });
     edit.draft.inputs = [picture.id];
     const opener = await screen.findByRole("button", {

@@ -19,6 +19,7 @@ import { imports } from "./lib/imports.svelte";
 import { loras } from "./lib/loras.svelte";
 import { panels } from "./lib/panels.svelte";
 import { go, router } from "./lib/router.svelte";
+import { showTab, toScreen } from "./shell";
 
 async function opened(desk: FakeDesk) {
   vi.stubGlobal("fetch", desk.fetch);
@@ -27,9 +28,11 @@ async function opened(desk: FakeDesk) {
     expect(screen.getByRole("main").dataset.state).toBe("ready"),
   );
   await waitFor(() => expect(feed.state).toBe("ready"));
+  // the finished pictures, which these are about
+  await showTab("最近の棚");
 }
 
-/** The cells of the shelf strip, by what they tell of themselves. */
+/** The cells of the pictures finished lately, by what they tell of themselves. */
 function shelf(): string[] {
   return [
     ...document.querySelectorAll<HTMLElement>(
@@ -45,12 +48,7 @@ function cell(id: number): HTMLElement {
 }
 
 async function toEdits() {
-  await fireEvent.click(
-    within(screen.getByRole("navigation", { name: "ガチャと加工" })).getByRole(
-      "link",
-      { name: "加工" },
-    ),
-  );
+  await toScreen("加工");
   await waitFor(() => expect(router.screen).toBe("edit"));
   await screen.findByRole("form", { name: "加工" });
 }
@@ -130,12 +128,19 @@ describe("the shelf and the edits", () => {
       ),
     ).toBeTruthy();
 
+    // dropped while the candidates are shown, the finished pictures are, where it comes
+    await showTab("候補フィード");
     await fireEvent.drop(window, {
       dataTransfer: {
         types: ["Files"],
         files: [picture("cliff.webp", "image/webp")],
       },
     });
+    expect(
+      screen
+        .getByRole("tab", { name: "最近の棚" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
     await waitFor(() => expect(shelf()).toHaveLength(2));
     expect(shelf()[0]).toContain("cliff.webp");
 
@@ -345,6 +350,8 @@ describe("the shelf and the edits", () => {
     await opened(desk);
     await toEdits();
     edit.add(source.id);
+    // asked for while the candidates are shown, the shelf is, where its pictures come
+    await showTab("候補フィード");
     const instruction = screen.getByLabelText("指示") as HTMLTextAreaElement;
     await fireEvent.input(instruction, {
       target: { value: "make <Picture 1> a night scene" },
@@ -499,8 +506,7 @@ describe("the shelf and the edits", () => {
     const older = desk.shelved("gacha");
     const newer = desk.shelved("import");
     await opened(desk);
-    await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
-    await fireEvent.click(await screen.findByRole("button", { name: "棚" }));
+    await toScreen("棚");
     await waitFor(() => expect(router.screen).toBe("shelf"));
     expect(window.location.pathname).toBe("/shelf");
     await waitFor(() => expect(shelf()).toHaveLength(2));

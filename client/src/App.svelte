@@ -20,14 +20,18 @@
     follow,
     go,
     onDesk,
-    PATHS,
     router,
     TITLES,
+    type Screen,
   } from "./lib/router.svelte";
   import Settings from "./lib/Settings.svelte";
   import { stageName } from "./lib/tagwords";
   import { moved, type Way } from "./lib/grid";
-  import Header from "./lib/Header.svelte";
+  import ContextBar from "./lib/ContextBar.svelte";
+  import Nav from "./lib/Nav.svelte";
+  import Status from "./lib/Status.svelte";
+  import { thumbs } from "./lib/thumbs.svelte";
+  import { viewport } from "./lib/viewport.svelte";
   import { action, editable, suppresses } from "./lib/keys";
   import KeysModal from "./lib/KeysModal.svelte";
   import { models } from "./lib/models.svelte";
@@ -90,8 +94,7 @@
     };
   });
 
-  /** A fetch of the tag dictionary or a LoRA running, told in the header wherever the page
-   * is. */
+  /** A fetch of the tag dictionary or a LoRA running, told wherever the page is. */
   const activity = $derived.by(() => {
     const progress = dictionary.status?.fetch;
     if (progress === undefined || progress.state !== "running") {
@@ -112,6 +115,49 @@
       : `辞典 ${stage} ${Math.round(share * 100)}%`;
   });
 
+  /** What stays until it is changed, each leading to where it is: the queue held; and where
+   * no rail tells it, what waits in the inbox. */
+  const standing = $derived([
+    ...(feed.holds.length > 0
+      ? [
+          {
+            label: "待機列を停止中",
+            icon: "circle-pause",
+            onopen: () => go("settings"),
+          },
+        ]
+      : []),
+    ...(!viewport.wide && feed.inbox > 0
+      ? [
+          {
+            label: `受信箱 ${feed.inbox}`,
+            icon: "inbox",
+            onopen: () => go("inbox"),
+          },
+        ]
+      : []),
+  ]);
+
+  /** The desk shown, if the screen is one. */
+  const shownDesk = $derived(
+    router.screen === "gacha" || router.screen === "edit"
+      ? router.screen
+      : null,
+  );
+  /** The desk the bar is of, once the page is read. */
+  const barDesk = $derived(desk.state === "ready" ? shownDesk : null);
+  /** The pictures the desk shows beside its form. */
+  const view = $derived(shownDesk === null ? null : panels.views[shownDesk]);
+
+  /** Shows the screen `to` from the rail or the menu. */
+  function open(to: Screen) {
+    if (to === "gacha" || to === "edit") {
+      toDesk(to);
+    } else {
+      go(to);
+    }
+  }
+
   /** Back to the gachas: the keys go on from the cell they act on there. */
   function home() {
     go("gacha");
@@ -126,7 +172,7 @@
     const fromDesk = onDesk(router.screen);
     go(to);
     if (fromDesk) {
-      // the strip and the gachas stay as they were beside the form
+      // the keys stay where they were, beside the form
       return;
     }
     void focusCell("candidates", feed.current);
@@ -181,6 +227,8 @@
     if (router.screen !== "edit") {
       go("edit");
     }
+    // what it is handed to is shown
+    panels.showSide(true);
     edit.add(id);
   }
 
@@ -224,7 +272,7 @@
         if (to.isConnected && !(to as HTMLButtonElement).disabled) {
           to.focus();
         } else {
-          fields.element("positive")?.focus();
+          void toPrompt();
         }
       });
     } else if (to !== null) {
@@ -262,11 +310,20 @@
     }
   }
 
+  /** Brings `files` onto the shelf: on a desk, the finished pictures are shown, where they
+   * come and where one refused is told. */
+  function bring(files: Iterable<File>) {
+    if (shownDesk !== null) {
+      panels.views[shownDesk] = "shelf";
+    }
+    void imports.bring(files);
+  }
+
   function ondrop(event: DragEvent) {
     dragged = 0;
     if (dropping(event)) {
       event.preventDefault();
-      void imports.bring(event.dataTransfer?.files ?? []);
+      bring(event.dataTransfer?.files ?? []);
     }
   }
 
@@ -281,7 +338,7 @@
     );
     if (pictures.length > 0) {
       event.preventDefault();
-      void imports.bring(pictures);
+      bring(pictures);
     }
   }
 
@@ -294,7 +351,16 @@
     }
   }
 
-  function reuse(gacha: Gacha) {
+  /** Shows the form, and puts the keys in the prompt `id` of it. */
+  async function toPrompt(id: "positive" | "negative" = "positive") {
+    panels.showSide(true);
+    await tick();
+    (fields.element(id) ?? form.prompt)?.focus();
+  }
+
+  async function reuse(gacha: Gacha) {
+    panels.showSide(true);
+    await tick();
     form.fill(gacha.recipe, gacha.candidates.length);
   }
 
@@ -323,8 +389,8 @@
     ).length;
   }
 
-  /** Puts the keys on the cell `way` of `cell`, among the grids down the page: the strip of
-   * the finished pictures, then the candidates of each gacha. */
+  /** Puts the keys on the cell `way` of `cell`, among the grids down the page: the candidates
+   * of each gacha, or the finished pictures. */
   function move(cell: HTMLElement, way: Way) {
     const grids = [...document.querySelectorAll("main .cells")];
     const cellsOf = (grid: Element) => [
@@ -405,9 +471,13 @@
       'main [data-cell][tabindex="0"]',
       "main #positive",
       "main h1",
+      "[data-band] button",
     ]) {
-      const found = document.querySelector<HTMLElement>(place);
-      if (found !== null) {
+      // what is put away takes no keys
+      const found = [...document.querySelectorAll<HTMLElement>(place)].find(
+        (one) => one.closest("[hidden]") === null,
+      );
+      if (found !== undefined) {
         found.focus();
         return;
       }
@@ -571,7 +641,7 @@
       case "prompt":
         // the prompt of the desk shown: the gachas' or the instruction of the edits
         event.preventDefault();
-        (fields.element("positive") ?? form.prompt)?.focus();
+        void toPrompt();
         return;
       case "relay":
         if (cell !== null && region !== "candidates") {
@@ -650,6 +720,8 @@
     if (!onDesk(router.screen)) {
       go("gacha");
     }
+    // what is brought back is written into the form
+    panels.showSide(true);
     beforeHistory =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
@@ -684,7 +756,7 @@
   function saved() {
     const from = panels.saving?.from ?? "positive";
     panels.saving = null;
-    void tick().then(() => fields.element(from)?.focus());
+    void toPrompt(from);
   }
 
   // the panel at the bottom of a narrow window keeps what the keys bring into view above it
@@ -695,7 +767,7 @@
     );
   });
 
-  // the panel is of the gachas
+  // the panel is of the desks
   $effect(() => {
     if (!onDesk(router.screen)) {
       panels.tags = false;
@@ -735,145 +807,92 @@
   <title>{TITLES[router.screen]} - image-desk</title>
 </svelte:head>
 
-<Header
-  onkeys={(back) => openKeys(back)}
+{#snippet status()}
+  <Status {activity} {standing} />
+{/snippet}
+
+<Nav
+  current={router.screen}
+  onopen={open}
   onhome={home}
-  {activity}
-  standing={[
-    ...(feed.holds.length > 0
-      ? [{ label: "待機列を停止中", onopen: () => go("settings") }]
-      : []),
-    ...(feed.inbox > 0
-      ? [{ label: `受信箱 ${feed.inbox}`, onopen: () => go("inbox") }]
-      : []),
-  ]}
-  screens={[
-    {
-      label: "ガチャ",
-      current: router.screen === "gacha",
-      onopen: () => toDesk("gacha"),
-      primary: true,
-      href: PATHS.gacha,
-    },
-    {
-      label: "加工",
-      current: router.screen === "edit",
-      onopen: () => toDesk("edit"),
-      primary: true,
-      href: PATHS.edit,
-    },
-    {
-      label: "棚",
-      current: router.screen === "shelf",
-      onopen: () => go("shelf"),
-      primary: true,
-      href: PATHS.shelf,
-    },
-    {
-      label: "アルバム",
-      current: router.screen === "album",
-      onopen: () => go("album"),
-      primary: true,
-      href: PATHS.album,
-    },
-    {
-      label: "キャラクター",
-      current: router.screen === "characters",
-      onopen: () => go("characters"),
-      primary: true,
-      href: PATHS.characters,
-    },
-    {
-      label: "LoRA",
-      current: router.screen === "loras",
-      onopen: () => go("loras"),
-      primary: true,
-      href: PATHS.loras,
-    },
-    {
-      label: "型と流れ",
-      current: router.screen === "templates",
-      onopen: () => go("templates"),
-      group: "prompts",
-    },
-    {
-      label: "プロンプトセット",
-      current: router.screen === "sets",
-      onopen: () => go("sets"),
-      group: "prompts",
-    },
-    {
-      label: "プロンプト履歴",
-      current: false,
-      onopen: openHistory,
-      group: "prompts",
-    },
-    {
-      label: feed.inbox > 0 ? `受信箱（${feed.inbox}）` : "受信箱",
-      current: router.screen === "inbox",
-      onopen: () => go("inbox"),
-      group: "pictures",
-    },
-    {
-      label: "設定",
-      current: router.screen === "settings",
-      onopen: () => go("settings"),
-      group: "settings",
-    },
-  ]}
+  inbox={feed.inbox}
+  wide={viewport.wide}
+  {status}
 />
 
-<main
-  class="content desk"
-  class:gacha={onDesk(router.screen)}
-  class:beside={onDesk(router.screen) && panels.tags}
-  data-state={desk.state}
-  data-screen={router.screen}
->
-  {#if desk.state === "loading"}
-    <p class="state">
-      <span class="spinner" aria-hidden="true"></span>読み込み中…
-    </p>
-  {:else if desk.state === "error"}
-    <div class="state-wrap">
-      <p class="state error">読み込みに失敗しました</p>
-      <button class="btn" type="button" onclick={() => void loadDesk()}>
-        再試行
-      </button>
-    </div>
-  {:else if router.screen === "settings"}
-    <Settings />
-  {:else if router.screen === "sets"}
-    <SetsScreen />
-  {:else if router.screen === "loras"}
-    <LorasScreen />
-  {:else if router.screen === "characters"}
-    <CharactersScreen />
-  {:else if router.screen === "templates"}
-    <TemplatesScreen onopen={(id) => openFinal(id, "runs")} />
-  {:else if router.screen === "album"}
-    <AlbumScreen onopen={(id) => openFinal(id, "album")} />
-  {:else if router.screen === "inbox"}
-    <InboxScreen />
-  {:else if router.screen === "shelf"}
-    <ShelfScreen onopen={(id) => openFinal(id)} />
-  {:else}
-    <aside class="side">
-      {#if router.screen === "edit"}
-        <EditForm oninpaint={(id) => void inpaint(id)} />
-      {:else}
-        <GachaForm />
-      {/if}
-    </aside>
-    <div class="pictures">
-      <FinalList onopen={(id) => openFinal(id)} />
-      <GachaFeed {now} onopen={openCandidate} onreuse={reuse} />
-    </div>
-    {#if panels.tags}
-      <TagBrowser />
-    {/if}
+<div class="frame" data-thumbs={thumbs.size}>
+  {#if barDesk !== null || (viewport.wide && (shownDesk !== null || activity !== null || standing.length > 0))}
+    <ContextBar desk={barDesk} wide={viewport.wide} {status} />
   {/if}
-</main>
+  <main
+    class="content desk"
+    class:gacha={onDesk(router.screen)}
+    class:beside={onDesk(router.screen) && panels.tags}
+    data-state={desk.state}
+    data-screen={router.screen}
+  >
+    {#if desk.state === "loading"}
+      <p class="state">
+        <span class="spinner" aria-hidden="true"></span>読み込み中…
+      </p>
+    {:else if desk.state === "error"}
+      <div class="state-wrap">
+        <p class="state error">読み込みに失敗しました</p>
+        <button class="btn" type="button" onclick={() => void loadDesk()}>
+          再試行
+        </button>
+      </div>
+    {:else if router.screen === "settings"}
+      <Settings onhistory={openHistory} onkeys={() => openKeys()} />
+    {:else if router.screen === "sets"}
+      <SetsScreen />
+    {:else if router.screen === "loras"}
+      <LorasScreen />
+    {:else if router.screen === "characters"}
+      <CharactersScreen />
+    {:else if router.screen === "templates"}
+      <TemplatesScreen onopen={(id) => openFinal(id, "runs")} />
+    {:else if router.screen === "album"}
+      <AlbumScreen onopen={(id) => openFinal(id, "album")} />
+    {:else if router.screen === "inbox"}
+      <InboxScreen />
+    {:else if router.screen === "shelf"}
+      <ShelfScreen onopen={(id) => openFinal(id)} />
+    {:else}
+      <!-- put away, the form keeps what is being filled in -->
+      <aside class="side" id="side" hidden={!panels.sideShown}>
+        {#if router.screen === "edit"}
+          <EditForm oninpaint={(id) => void inpaint(id)} />
+        {:else}
+          <GachaForm />
+        {/if}
+      </aside>
+      <!-- in a wide window the words by their categories take the place of the pictures, which
+      stay as they were for when the words close -->
+      <div
+        class="pictures"
+        id="pictures"
+        role="tabpanel"
+        aria-labelledby="tab-{view}"
+        hidden={viewport.wide && panels.tags}
+      >
+        {#if view === "shelf"}
+          <FinalList onopen={(id) => openFinal(id)} />
+        {:else}
+          <GachaFeed
+            {now}
+            onopen={openCandidate}
+            onreuse={(gacha) => void reuse(gacha)}
+            onfinal={finalOf}
+          />
+        {/if}
+      </div>
+      {#if panels.tags}
+        <TagBrowser />
+      {/if}
+    {/if}
+  </main>
+</div>
 
 {#if viewing?.kind === "candidate"}
   <CandidateViewer
@@ -978,6 +997,11 @@
 {/if}
 
 <style lang="sass">
+  // beside the rail of a wide window
+  @media (min-width: 1024px)
+    .frame
+      margin-left: var(--rail-w)
+
   .desk
     display: flex
     flex-direction: column
@@ -989,18 +1013,34 @@
     gap: var(--sp-5)
     min-width: 0
 
-  // wide windows hold the form beside the pictures (DESIGN.md, ガチャの画面)
+  @media (max-width: 1023px)
+    .desk.gacha
+      gap: var(--sp-4)
+      padding-top: var(--sp-3)
+
+  // wide windows hold the form in a panel beside the pictures: as high as the window under
+  // the bar, what is filled in scrolling within it; put away, the pictures take its place
   @media (min-width: 1024px)
     .desk.gacha[data-state="ready"]
-      display: grid
-      grid-template-columns: 400px minmax(0, 1fr)
-      align-items: start
-      max-width: 1600px
+      flex-direction: row
+      align-items: flex-start
+      gap: 0
+      max-width: none
+      margin: 0
+      padding: 0
 
-    // the panel of the words takes the right of the window: the pictures go left of it, in
-    // fewer columns, and nothing lies under it
-    .desk.gacha.beside
-      margin-right: var(--panel-w)
+    .side
+      position: sticky
+      top: var(--bar-h)
+      flex: none
+      width: var(--side-w)
+      height: calc(100dvh - var(--bar-h))
+      border-right: 1px solid var(--c-border)
+      background: var(--c-wash-base)
+
+    .pictures
+      flex: 1
+      padding: var(--sp-4)
 
   // files dragged over the page: where they go, over all of it, taking nothing from it
   .drop

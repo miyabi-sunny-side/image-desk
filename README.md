@@ -66,12 +66,15 @@ usage: image-desk [--config FILE] [--state DIR]
 
 ## The page
 
-The header leads to the screens used day to day (ガチャ, 加工, 棚, アルバム, キャラクター and LoRA)
-and its menu to the others; in a window narrower than 1024px the menu lists them all.
+A rail down the left of the window leads to every screen, with the theme and the settings at
+its foot; in a window narrower than 1024px the menu button of the bar at the top lists them.
 
-On the left is the form; on the right, a strip of the finished pictures and below it the
-gachas, newest first (on a narrow screen they follow one another). Choose a model, which sets
-the size it recommends, write the prompt and press 回す. The candidates appear 128px wide, in
+On the left is the form, which the button at the head of the bar above it puts away and brings
+back; on the right, by the tabs of that bar, the gachas, newest first (候補フィード), or the
+pictures finished lately (最近の棚). On a narrow screen the form comes first. S, M and L in the
+bar set how large the pictures are shown. Choose a model, which sets the size it recommends
+(the shapes above the width and the height set both at once), write the prompt and press
+ガチャを回す. The candidates fill the width in columns, in
 the shape of the size drawn, and fill in as each is drawn. Open one to see its draft at full
 size with the settings and seed it was drawn with, and ask for its finished picture (本番出力).
 A candidate whose finished picture was asked for shows where it stands. A finished picture
@@ -86,7 +89,7 @@ done; its viewer tells the work, the tool and the picture it was made from, whic
 press. Where a picture is transparent, a check shows through.
 
 An edit kept under a name is a [template](#templates-and-flows) (型として保存, beside the count of
-the edit, or on the screen 型と流れ, from the menu, at `/templates`), of a model with its
+the edit, or on the screen 型と流れ, from the rail, at `/templates`), of a model with its
 instruction, its references and its count, or of a tool; templates in their order make a flow.
 Both are kept, changed and removed on that screen, a template a flow takes refused with the flow
 named. 型・流れを当てる… under 使う applies a template to a picture, or runs a flow from it, each
@@ -107,19 +110,19 @@ a name is typed, the one of that very name (else the first) chosen for Enter, an
 only from 新しく作る. A picture's viewer shows the labels it bears, each taken off there, and
 the button to put one on, also when it bears none. Each picture tells by itself whether it is in the album and its labels, so
 the page reads nothing more of the album to mark them. The album has a screen of its own (アルバム,
-from the header, at `/album`), narrowed by every label chosen and by kind, where pictures are
+from the rail, at `/album`), narrowed by every label chosen and by kind, where pictures are
 chosen to put labels on or to take out, and the labels are renamed and let go of; a viewer opened
 there goes through the album's pictures as narrowed. Choosing the
 pictures of a character or an edit from the shelf, the album may be chosen from instead, by its
 labels.
 
-While pictures wait in the [inbox](#inbox), the header tells how many wherever the page is (and
-leads there), and so does the menu. Its screen (受信箱, at `/inbox`) shows each with who sent it, what they ask,
+While pictures wait in the [inbox](#inbox), its link in the rail tells how many wherever the
+page is, and in a narrow window the bar at the top and the menu do. Its screen (受信箱, at `/inbox`) shows each with who sent it, what they ask,
 where it came from, its size and when it came; a picture is taken onto the shelf (into the album,
 as it is unless told otherwise, with labels offered as the labels of the album are, and as the
 next picture of the edit when asked) or thrown away.
 
-While the queue is [held](#holding-the-queue), the header says so wherever the page is (and leads
+While the queue is [held](#holding-the-queue), the bar at the top says so wherever the page is (and leads
 to the settings), and the desks, the shelf and the templates tell who holds it, why and until when, each hold lifted there; the settings
 hold it from the page, with why and for how long.
 
@@ -132,13 +135,15 @@ candidates open under the caret's line, none of them chosen. Tab puts in the one
 first; Enter puts in the one chosen, and is a line break while none is. A candidate put in takes
 the place of what you typed, with a comma to go on from; a set puts in its whole prompt, and the
 browser's undo takes either back. Moving the caret, pasting and undoing open no candidates.
-Below the prompts, a box of a fixed height shows the text the chosen model is sent, the items
-read as tags underlined, and tells when the model reads no weights; its button shows the whole.
+Below the prompt, the negative prompt and the text the chosen model is sent are folded away
+until opened (ネガティブ, 送る文); the text sent shows the items read as tags underlined, and its
+line tells when the model reads no weights.
 
 For the words you do not remember, the book button beside a prompt's label (or
 <kbd>Ctrl</kbd>+<kbd>/</kbd>, or <kbd>t</kbd> from the gachas) opens the tags by their categories
-and slots, beside the form: at the right of a wide window, the pictures in fewer columns left of
-them, and at the bottom of a narrow one. They open where they were last.
+and slots, beside the form: in the place of the pictures in a wide window, which come back as
+they were once the words are closed, and at the bottom of a narrow one. They open where they
+were last.
 A word chosen goes into the prompt used last at its caret, a word already there is checked, and
 choosing it again takes it out. The words can be narrowed within the slot or looked for in the
 whole dictionary, each opens its override, and a word of your own can be made there.
@@ -146,12 +151,12 @@ whole dictionary, each opens its override, and a word of your own can be made th
 The bookmark button beside a prompt's label (or <kbd>Ctrl</kbd>+<kbd>S</kbd> in it) keeps what is
 chosen in the prompt, or the whole of it, as a prompt set with a label and a reading; the
 candidates offer it at once. The sets are listed, changed and removed on their own screen
-(プロンプトセット, from the menu, at `/sets`), where a label another set has is refused.
+(プロンプトセット, from the rail, at `/sets`), where a label another set has is refused.
 
-The LoRA screen (LoRA, from the header, at `/loras`) installs a LoRA from the address or the
+The LoRA screen (LoRA, from the rail, at `/loras`) installs a LoRA from the address or the
 number of a model of Civitai or Civitai.red and lists each with its preview, family, strength,
-trained words and where its fetch is, which goes on in the background and is told in the header
-wherever the page is; a fetch can be stopped and taken up again, and a LoRA changed (its name,
+trained words and where its fetch is, which goes on in the background and is told in the bar
+at the top wherever the page is; a fetch can be stopped and taken up again, and a LoRA changed (its name,
 strength, trained words and family) or removed with its file. The key of Civitai, for the LoRAs
 only a signed-in user can download, is kept and let go in the settings, which tell only whether
 one is kept. In the prompt, the candidates and the tags by their categories (LoRA, at the head
@@ -161,12 +166,12 @@ came. The keys of the weight step the strength of the LoRA at the caret, the box
 sent tells each LoRA with its strength or why it cannot be drawn with, and a refusal of the
 server for a LoRA is told under the prompt.
 
-The shelf beside the form holds every finished picture: those of the gachas, those of the edits
-and those brought, each marked by its kind, narrowed to one kind when asked, and listed whole on
-its own screen (棚, from the header, at `/shelf`). Pictures are brought onto it by a file chosen
-(取り込む), dropped on the page or pasted, and what is refused is told with why. The header leads
-to the gachas and to the edits (`/edit`), and in a window narrower than 1024px tabs at the head
-of the form switch between them: an edit takes a model that
+The shelf holds every finished picture: those of the gachas, those of the edits
+and those brought, each marked by its kind, narrowed to one kind when asked; those finished
+lately stand beside the form (最近の棚), and all of them on
+its own screen (棚, from the rail, at `/shelf`). Pictures are brought onto it by a file chosen
+(取り込む), dropped on the page or pasted, and what is refused is told with why. The rail leads
+to the gachas and to the edits (`/edit`): an edit takes a model that
 edits pictures, the pictures of the shelf in the order its instruction counts them
 (`<Picture 1>`, ...), the instruction, written as a prompt is, how many and the seed. A picture
 is handed on to an edit from its viewer (渡す, then 加工へ渡す, or <kbd>a</kbd> there), by <kbd>a</kbd> on its cell, or chosen from
@@ -178,7 +183,7 @@ With an LLM in the settings, the prompt can be converted into words or tags (文
 the browser's undo takes it back.
 
 A character keeps the pictures that show one person with the prompts that draw them (キャラクター,
-from the header, at `/characters`). On the shelf's own screen, 選ぶ (or <kbd>x</kbd> on a cell) starts
+from the rail, at `/characters`). On the shelf's own screen, 選ぶ (or <kbd>x</kbd> on a cell) starts
 choosing: a press chooses a drawn picture or lets it go, the order chosen is numbered, and the
 pictures chosen make a new character (キャラクターにする) or are added after those of one there is
 (キャラクターへ足す), as one picture is from its viewer. In a character, the pictures are put in the
@@ -203,14 +208,14 @@ the viewer of a picture drawn again shows the original in its place on asking. W
 nodes an inpaint needs, the dialog tells what to bring.
 
 <kbd>Ctrl</kbd>+<kbd>R</kbd> (<kbd>Control</kbd>+<kbd>R</kbd> on macOS), wherever the keys are,
-or プロンプト履歴 in the menu, opens the history of the prompts in place of reloading the page.
+or プロンプト履歴 in the settings, opens the history of the prompts in place of reloading the page.
 Every word typed narrows it, the last used first, each with its picture, model, size, when it
 was used last and how many times. <kbd>Enter</kbd> brings the prompts of the one chosen back
 into the form, <kbd>Shift</kbd>+<kbd>Enter</kbd> its model, size and count too, and the
 browser's undo takes each field back to what it held. An entry can be removed from it.
 
-The settings (設定, from the menu, at `/settings`) fetch, update or remove the
-[tag dictionary](#tag-dictionary) and show its progress, which the header also tells while a
+The settings (設定, at the foot of the rail, at `/settings`) fetch, update or remove the
+[tag dictionary](#tag-dictionary) and show its progress, which the bar at the top also tells while a
 fetch runs, wherever the page is. Below, you find a tag as you type and keep your own Japanese
 name, reading and slot for it, shown beside the dictionary's; leaving a field empty gives it back
 to the dictionary. The page works the same without a dictionary.

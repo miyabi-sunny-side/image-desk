@@ -4,10 +4,13 @@ import type { Model, Recipe } from "./api";
 import {
   COUNT_DEFAULT,
   SEED_MAX,
+  SHAPES,
   check,
   emptyDraft,
   filled,
   restored,
+  shapeOf,
+  shaped,
   sized,
   swapped,
 } from "./form";
@@ -152,5 +155,52 @@ describe("the gacha form", () => {
       width: 832,
       count: 10,
     });
+  });
+});
+
+describe("shaped", () => {
+  const square = { width: 1024, height: 1024 };
+
+  it("takes each shape at about the pixels the model recommends, on sides of 64", () => {
+    expect(SHAPES.map((shape) => shaped(shape.ratio, square))).toEqual([
+      { width: 832, height: 1216 },
+      { width: 1024, height: 1024 },
+      { width: 1216, height: 832 },
+      { width: 1344, height: 768 },
+    ]);
+  });
+
+  it("holds no more pixels than a model that recommends a smaller or an oblong size", () => {
+    expect(shaped([2, 3], { width: 768, height: 768 })).toEqual({
+      width: 576,
+      height: 896,
+    });
+    expect(shaped([1, 1], { width: 832, height: 1216 })).toEqual({
+      width: 960,
+      height: 960,
+    });
+  });
+
+  it("stays within the sides the desk draws", () => {
+    expect(shaped([16, 9], { width: 256, height: 256 })).toEqual({
+      width: 320,
+      height: 256,
+    });
+    expect(shaped([16, 9], { width: 2048, height: 2048 })).toEqual({
+      width: 2048,
+      height: 1536,
+    });
+  });
+});
+
+describe("shapeOf", () => {
+  const square = { width: 1024, height: 1024 };
+
+  it("names the shape a size is of, and none for a size of one's own", () => {
+    expect(shapeOf(832, 1216, square)).toBe("portrait");
+    expect(shapeOf(1024, 1024, square)).toBe("square");
+    expect(shapeOf(1344, 768, square)).toBe("wide");
+    expect(shapeOf(1000, 1000, square)).toBeNull();
+    expect(shapeOf(null, 1024, square)).toBeNull();
   });
 });

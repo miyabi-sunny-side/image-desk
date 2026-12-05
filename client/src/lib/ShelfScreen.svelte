@@ -450,7 +450,7 @@
     padding: 0 4px
     border-radius: var(--radius-sm)
     background: var(--c-accent)
-    color: var(--c-surface-raised)
+    color: var(--c-on-accent)
     font-size: var(--fs-xs)
     font-weight: 600
     text-align: center

@@ -16,7 +16,9 @@ export function write(field: HTMLTextAreaElement, edit: Edit): void {
   try {
     field.focus({ preventScroll: true });
     field.setSelectionRange(edit.from, edit.to);
+    // a field that is folded away takes no keys: what is typed would go elsewhere
     const typed =
+      document.activeElement === field &&
       typeof document.execCommand === "function" &&
       document.execCommand("insertText", false, edit.insert);
     if (!typed) {

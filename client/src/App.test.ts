@@ -13,7 +13,10 @@ import { FakeDesk } from "./fakeDesk";
 import { form } from "./lib/draft.svelte";
 import { feed } from "./lib/feed.svelte";
 import { emptyDraft } from "./lib/form";
+import { SIDE_STORAGE_KEY } from "./lib/panels.svelte";
 import { go, router } from "./lib/router.svelte";
+import { THUMBS_STORAGE_KEY } from "./lib/thumbs.svelte";
+import { rail, showTab, toScreen } from "./shell";
 
 function main(): HTMLElement {
   return screen.getByRole("main");
@@ -69,27 +72,40 @@ describe("App", () => {
     vi.unstubAllGlobals();
   });
 
-  it("keeps the header to the name, the screens used day to day and the menu, and opens on the form and the lists", async () => {
+  it("leads to every screen by the rail, and opens on the form and the candidates", async () => {
     const desk = new FakeDesk();
     vi.stubGlobal("fetch", desk.fetch);
     render(App);
 
-    const header = screen.getByRole("banner");
-    expect(header.querySelector('a[href="/"]')?.textContent).toBe("image-desk");
+    // each by a short word under its icon, read out by its whole name
     expect(
-      within(within(header).getByRole("navigation", { name: "主要画面" }))
+      within(rail())
         .getAllByRole("link")
-        .map((link) => [link.textContent?.trim(), link.getAttribute("href")]),
+        .map((link) => [
+          link.textContent?.trim(),
+          link.getAttribute("aria-label"),
+          link.getAttribute("href"),
+        ]),
     ).toEqual([
-      ["ガチャ", "/"],
-      ["加工", "/edit"],
-      ["棚", "/shelf"],
-      ["アルバム", "/album"],
-      ["キャラクター", "/characters"],
-      ["LoRA", "/loras"],
+      ["", "image-desk", "/"],
+      ["ガチャ", "ガチャ", "/"],
+      ["加工", "加工", "/edit"],
+      ["流れ", "型と流れ", "/templates"],
+      ["棚", "棚", "/shelf"],
+      ["アルバム", "アルバム", "/album"],
+      ["受信箱", "受信箱", "/inbox"],
+      ["キャラ", "キャラクター", "/characters"],
+      ["LoRA", "LoRA", "/loras"],
+      ["セット", "プロンプトセット", "/sets"],
+      ["設定", "設定", "/settings"],
     ]);
-    // the name, those six and the menu
-    expect(header.querySelectorAll("a, button")).toHaveLength(8);
+    expect(
+      rail().querySelector('a[href="/"] img')?.getAttribute("src"),
+      "the mark of the page, at its head",
+    ).toBe("/favicon.svg");
+    // the history of the prompts and the list of the keys are opened from the settings
+    expect(screen.queryByRole("button", { name: "プロンプト履歴" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "キー操作" })).toBeNull();
     expect(main().dataset.state).toBe("loading");
 
     await waitFor(() => expect(main().dataset.state).toBe("ready"));
@@ -105,43 +121,184 @@ describe("App", () => {
       "25",
     );
     expect((screen.getByLabelText("seed") as HTMLInputElement).value).toBe("");
-    expect(screen.getByRole("heading", { name: "棚" })).toBeTruthy();
-    // each empty list tells what it is the list of
+    // one button of the page is filled: what draws
+    expect(
+      [...document.querySelectorAll(".btn.primary")].map((one) =>
+        one.textContent?.trim(),
+      ),
+    ).toEqual(["ガチャを回す"]);
+    // the candidates beside the form, the finished pictures by their tab; each empty list
+    // tells what it is the list of
+    expect(
+      screen
+        .getAllByRole("tab")
+        .map((tab) => [tab.textContent, tab.getAttribute("aria-selected")]),
+    ).toEqual([
+      ["候補フィード", "true"],
+      ["最近の棚", "false"],
+    ]);
+    expect(
+      await screen.findByText(
+        "ガチャはまだありません。プロンプトを書いて回すと、ここに候補が並びます",
+      ),
+    ).toBeTruthy();
+    await showTab("最近の棚");
     expect(
       await screen.findByText(
         "棚はまだ空です。本番を描くか、絵を取り込むとここに並びます",
       ),
     ).toBeTruthy();
-    expect(
-      screen.getByText(
-        "ガチャはまだありません。プロンプトを書いて回すと、ここに候補が並びます",
-      ),
-    ).toBeTruthy();
+    expect(screen.queryByText(/ガチャはまだありません/)).toBeNull();
   });
 
-  it("goes to a screen by its link beside the name, marked while that screen is shown", async () => {
+  it("goes to a screen by its link in the rail, marked while that screen is shown", async () => {
     await opened(new FakeDesk());
-    const nav = screen.getByRole("navigation", { name: "主要画面" });
     const marked = () =>
-      within(nav)
+      within(rail())
         .getAllByRole("link")
         .filter((link) => link.getAttribute("aria-current") === "page")
-        .map((link) => link.textContent?.trim());
+        .map((link) => link.getAttribute("aria-label"));
     expect(marked()).toEqual(["ガチャ"]);
 
-    await fireEvent.click(within(nav).getByRole("link", { name: "棚" }));
+    await toScreen("棚");
     expect(router.screen).toBe("shelf");
     expect(window.location.pathname).toBe("/shelf");
     expect(marked()).toEqual(["棚"]);
 
-    await fireEvent.click(within(nav).getByRole("link", { name: "加工" }));
+    await toScreen("加工");
     expect(router.screen).toBe("edit");
     expect(marked()).toEqual(["加工"]);
 
-    // a screen the menu alone leads to marks none of them
-    go("settings");
+    await toScreen("設定");
     await screen.findByRole("heading", { name: "設定" });
-    expect(marked()).toEqual([]);
+    expect(marked()).toEqual(["設定"]);
+
+    // the mark of the page leads home
+    await fireEvent.click(
+      within(rail()).getByRole("link", { name: "image-desk" }),
+    );
+    expect(router.screen).toBe("gacha");
+  });
+
+  it("puts the form away and shows it again by the button of the bar, kept for the next visit, and shows it for what is written into it", async () => {
+    const desk = new FakeDesk();
+    desk.gacha(2, 2, "a windmill in a field");
+    await opened(desk);
+    const toggle = screen.getByRole("button", { name: "入力パネル" });
+    const side = document.getElementById("side")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.getAttribute("aria-controls")).toBe("side");
+    expect(side.hidden).toBe(false);
+
+    await fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(side.hidden, "put away, with what is filled in").toBe(true);
+    expect(screen.queryByRole("button", { name: "ガチャを回す" })).toBeNull();
+    expect(window.localStorage.getItem(SIDE_STORAGE_KEY)).toBe("closed");
+    // the candidates stay, and their keys
+    expect(cells()).toHaveLength(2);
+
+    // i puts the keys in the prompt, the form shown for it
+    cells()[0].focus();
+    await key("i");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText("プロンプト")),
+    );
+    expect(side.hidden).toBe(false);
+    expect(window.localStorage.getItem(SIDE_STORAGE_KEY)).toBeNull();
+
+    // the conditions of a gacha go back into a form that is shown
+    await fireEvent.click(toggle);
+    await fireEvent.click(screen.getByRole("button", { name: "条件を戻す" }));
+    await waitFor(() => expect(side.hidden).toBe(false));
+    expect(
+      (screen.getByLabelText("プロンプト") as HTMLTextAreaElement).value,
+    ).toBe("a windmill in a field");
+  });
+
+  it("shows the pictures of the tab chosen, by a press and by the arrows, and the candidates once a gacha is drawn", async () => {
+    const desk = new FakeDesk();
+    desk.gacha(2);
+    await opened(desk);
+    const tab = (name: string) => screen.getByRole("tab", { name });
+    const panel = screen.getByRole("tabpanel");
+    expect(panel.getAttribute("aria-labelledby")).toBe(tab("候補フィード").id);
+    expect(cells()).toHaveLength(2);
+
+    // the arrows of the tabs choose among them, and are not the cells' to move by
+    tab("候補フィード").focus();
+    expect(await key("ArrowRight"), "kept from the page").toBe(false);
+    expect(document.activeElement).toBe(tab("最近の棚"));
+    expect(tab("最近の棚").getAttribute("aria-selected")).toBe("true");
+    expect(tab("候補フィード").tabIndex, "one stop of Tab for the two").toBe(
+      -1,
+    );
+    expect(panel.getAttribute("aria-labelledby")).toBe(tab("最近の棚").id);
+    expect(cells(), "one list at a time").toHaveLength(0);
+    expect(
+      document.querySelector('[data-region="finals"]'),
+      "the finished pictures in its place",
+    ).toBeTruthy();
+
+    // a gacha drawn from here is shown: its candidates take the place of the shelf
+    form.draft.positive = "a quiet street";
+    await fireEvent.click(screen.getByRole("button", { name: "ガチャを回す" }));
+    await waitFor(() => expect(cells()).toHaveLength(27));
+    expect(tab("候補フィード").getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("shows the pictures as large as is chosen, kept for the next visit", async () => {
+    await opened(new FakeDesk());
+    const frame = document.querySelector<HTMLElement>("[data-thumbs]")!;
+    const sizes = screen.getByRole("radiogroup", { name: "絵の大きさ" });
+    const size = (name: string) => within(sizes).getByRole("radio", { name });
+    expect(frame.dataset.thumbs).toBe("m");
+    expect(size("M").getAttribute("aria-checked")).toBe("true");
+
+    await fireEvent.click(size("L"));
+    expect(frame.dataset.thumbs).toBe("l");
+    expect(size("L").getAttribute("aria-checked")).toBe("true");
+    expect(size("M").getAttribute("aria-checked")).toBe("false");
+    expect(window.localStorage.getItem(THUMBS_STORAGE_KEY)).toBe("l");
+
+    size("L").focus();
+    await key("Home");
+    expect(frame.dataset.thumbs).toBe("s");
+    expect(document.activeElement).toBe(size("S"));
+  });
+
+  it("takes a size of each shape at the pixels the model recommends, marking the shape the size is of", async () => {
+    await opened(new FakeDesk());
+    const shape = (name: string) => screen.getByRole("button", { name });
+    const size = () =>
+      ["幅", "高さ"].map(
+        (label) => (screen.getByLabelText(label) as HTMLInputElement).value,
+      );
+    await waitFor(() => expect(size()).toEqual(["1024", "1024"]));
+    expect(shape("正方形 1:1").getAttribute("aria-pressed")).toBe("true");
+
+    await fireEvent.click(shape("縦長 2:3"));
+    expect(size()).toEqual(["832", "1216"]);
+    expect(shape("縦長 2:3").getAttribute("aria-pressed")).toBe("true");
+    expect(shape("正方形 1:1").getAttribute("aria-pressed")).toBe("false");
+
+    // turned on its side, it is the shape that lies
+    await fireEvent.click(
+      screen.getByRole("button", { name: "縦横を入れ替える" }),
+    );
+    expect(shape("横長 3:2").getAttribute("aria-pressed")).toBe("true");
+    await fireEvent.click(shape("16:9"));
+    expect(size()).toEqual(["1344", "768"]);
+
+    // a size of one's own is of none of them
+    await fireEvent.input(screen.getByLabelText("幅"), {
+      target: { value: "1000" },
+    });
+    expect(
+      ["縦長 2:3", "正方形 1:1", "横長 3:2", "16:9"].map((name) =>
+        shape(name).getAttribute("aria-pressed"),
+      ),
+    ).toEqual(["false", "false", "false", "false"]);
   });
 
   it("tells a desk that does not answer and asks it again on retry", async () => {
@@ -179,7 +336,7 @@ describe("App", () => {
     await fireEvent.click(
       screen.getByRole("button", { name: "縦横を入れ替える" }),
     );
-    await fireEvent.click(screen.getByRole("button", { name: "回す" }));
+    await fireEvent.click(screen.getByRole("button", { name: "ガチャを回す" }));
 
     await waitFor(() => expect(cells()).toHaveLength(25));
     expect(sent("/api/gachas", desk)[0].body).toEqual({
@@ -214,7 +371,7 @@ describe("App", () => {
     await fireEvent.input(screen.getByLabelText("枚数"), {
       target: { value: "0" },
     });
-    await fireEvent.click(screen.getByRole("button", { name: "回す" }));
+    await fireEvent.click(screen.getByRole("button", { name: "ガチャを回す" }));
     expect(screen.getByText("プロンプトを入力してください")).toBeTruthy();
     expect(screen.getByText("枚数は 1〜100 にしてください")).toBeTruthy();
     expect(
@@ -229,7 +386,7 @@ describe("App", () => {
     await fireEvent.input(screen.getByLabelText("枚数"), {
       target: { value: "3" },
     });
-    await fireEvent.click(screen.getByRole("button", { name: "回す" }));
+    await fireEvent.click(screen.getByRole("button", { name: "ガチャを回す" }));
     expect(
       await screen.findByText(
         "投入できませんでした: model: ComfyUI does not have vae/x.safetensors",
@@ -320,9 +477,9 @@ describe("App", () => {
       candidate: newer.candidates[1].id,
     });
     await waitFor(() =>
-      expect(finalCells().map((cell) => cell.dataset.state)).toEqual([
-        "waiting",
-      ]),
+      expect(cells()[1].getAttribute("aria-label")).toBe(
+        "2/3 seed 1001 完成、本番 待機中",
+      ),
     );
 
     // Enter opens it; i puts the keys in the prompt and Escape takes them back
@@ -367,9 +524,11 @@ describe("App", () => {
     const block = document.querySelector<HTMLElement>(
       `[data-gacha="${gacha.id}"]`,
     )!;
-    await fireEvent.click(
-      within(block).getByRole("button", { name: "取り消す" }),
-    );
+    // while it is drawn, its one place holds what stops it
+    const more = () =>
+      within(block).queryByRole("button", { name: "その他の操作" });
+    expect(more()).toBeNull();
+    await fireEvent.click(within(block).getByRole("button", { name: "中止" }));
     await waitFor(() =>
       expect(cells().map((cell) => cell.dataset.state)).toEqual([
         "done",
@@ -378,16 +537,18 @@ describe("App", () => {
         "cancelled",
       ]),
     );
-    expect(
-      (
-        within(block).getByRole("button", {
-          name: "取り消す",
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(true);
+    // once nothing is left to stop, what is done with it: no button that cannot be pressed
+    expect(within(block).queryByRole("button", { name: "中止" })).toBeNull();
+    expect(block.querySelectorAll("button:disabled")).toHaveLength(0);
     expect(within(block).getByText("取り消し 2")).toBeTruthy();
 
-    await fireEvent.click(within(block).getByRole("button", { name: "削除" }));
+    const remove = async () => {
+      await fireEvent.click(more()!);
+      await fireEvent.click(
+        within(block).getByRole("button", { name: "削除" }),
+      );
+    };
+    await remove();
     const confirm = screen.getByRole("dialog");
     expect(confirm.getAttribute("aria-label")).toBe("ガチャを削除");
     expect(document.activeElement?.textContent?.trim()).toBe("キャンセル");
@@ -395,8 +556,11 @@ describe("App", () => {
       within(confirm).getByRole("button", { name: "キャンセル" }),
     );
     expect(sent(`/api/gachas/${gacha.id}`, desk)).toHaveLength(0);
+    await waitFor(() =>
+      expect(document.activeElement, "back to what asked").toBe(more()),
+    );
 
-    await fireEvent.click(within(block).getByRole("button", { name: "削除" }));
+    await remove();
     await fireEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", {
         name: "削除する",
@@ -404,6 +568,7 @@ describe("App", () => {
     );
     await waitFor(() => expect(cells()).toHaveLength(0));
     expect(sent(`/api/gachas/${gacha.id}`, desk)[0].method).toBe("DELETE");
+    await showTab("最近の棚");
     expect(finalCells()).toHaveLength(1);
   });
 
@@ -416,6 +581,7 @@ describe("App", () => {
     await waitFor(() => expect(desk.finals).toHaveLength(1));
     desk.set(desk.finals[0].id, "done");
     await key("Escape");
+    await showTab("最近の棚");
     await waitFor(() => expect(finalCells()[0]?.dataset.state).toBe("done"));
     expect(finalCells()[0].querySelector("img")?.getAttribute("src")).toBe(
       `/api/finals/${desk.finals[0].id}/small`,
@@ -431,6 +597,7 @@ describe("App", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(desk.finals).toHaveLength(0);
     await waitFor(() => expect(finalCells()).toHaveLength(0));
+    await showTab("候補フィード");
     await waitFor(() =>
       expect(cells()[0].getAttribute("aria-label")).toBe("1/1 seed 1000 完成"),
     );
@@ -445,15 +612,16 @@ describe("App", () => {
     await opened(desk);
     form.draft.seed = 5;
 
-    await fireEvent.click(
-      screen.getByRole("button", { name: "条件を入力欄へ戻す" }),
-    );
+    await fireEvent.click(screen.getByRole("button", { name: "条件を戻す" }));
     const prompt = screen.getByLabelText("プロンプト") as HTMLTextAreaElement;
     expect(prompt.value).toBe("a windmill in a field");
     expect(document.activeElement).toBe(prompt);
-    expect(
-      (screen.getByLabelText("ネガティブ") as HTMLTextAreaElement).value,
-    ).toBe("blurry");
+    // the negative is folded away until it is asked for, and tells that it holds something
+    const negative = document.getElementById("negative") as HTMLTextAreaElement;
+    expect(negative.value).toBe("blurry");
+    const fold = negative.closest("details")!;
+    expect(fold.open).toBe(false);
+    expect(fold.querySelector("summary")?.textContent).toContain("入力あり");
     const number = (label: string) =>
       (screen.getByLabelText(label) as HTMLInputElement).value;
     expect([
@@ -560,6 +728,7 @@ describe("App", () => {
     await key("f");
     await waitFor(() => expect(desk.finals).toHaveLength(1));
     await key("Escape");
+    await showTab("最近の棚");
     await waitFor(() => expect(finalCells()).toHaveLength(1));
     await fireEvent.click(finalCells()[0]);
     const dialog = screen.getByRole("dialog");
@@ -591,6 +760,7 @@ describe("App", () => {
       await key("f");
       await waitFor(() => expect(desk.finals).toHaveLength(at + 1));
     }
+    await showTab("最近の棚");
     await waitFor(() => expect(finalCells()).toHaveLength(3));
     await fireEvent.click(finalCells()[0]);
     const title = () => screen.getByRole("dialog").getAttribute("aria-label");
@@ -625,20 +795,18 @@ describe("App", () => {
     await waitFor(() => expect(document.activeElement).toBe(before));
   });
 
-  it("goes back to the menu button from the list of the keys opened from the menu", async () => {
+  it("opens the list of the keys from the settings, and goes back to its button there", async () => {
     const desk = new FakeDesk();
     await opened(desk);
-    await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
-    await fireEvent.click(screen.getByRole("button", { name: "キー操作" }));
+    await toScreen("設定");
+    const button = await screen.findByRole("button", { name: "キー操作" });
+    button.focus();
+    await fireEvent.click(button);
     expect(screen.getByRole("dialog").getAttribute("aria-label")).toBe(
       "キー操作",
     );
     await key("Escape");
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        screen.getByRole("button", { name: "メニュー" }),
-      ),
-    );
+    await waitFor(() => expect(document.activeElement).toBe(button));
   });
 
   it("does not press a button again, nor send the form again, by a held Enter", async () => {
@@ -682,10 +850,8 @@ describe("App", () => {
     const block = document.querySelector<HTMLElement>(
       `[data-gacha="${gacha.id}"]`,
     )!;
-    within(block).getByRole("button", { name: "取り消す" }).focus();
-    await fireEvent.click(
-      within(block).getByRole("button", { name: "取り消す" }),
-    );
+    within(block).getByRole("button", { name: "中止" }).focus();
+    await fireEvent.click(within(block).getByRole("button", { name: "中止" }));
     await waitFor(() => expect(document.activeElement).toBe(cells()[0]));
   });
 
@@ -695,7 +861,7 @@ describe("App", () => {
     await fireEvent.input(screen.getByLabelText("枚数"), {
       target: { value: "0" },
     });
-    await fireEvent.click(screen.getByRole("button", { name: "回す" }));
+    await fireEvent.click(screen.getByRole("button", { name: "ガチャを回す" }));
     const count = screen.getByLabelText("枚数");
     const told = document.getElementById(
       count.getAttribute("aria-describedby") ?? "",

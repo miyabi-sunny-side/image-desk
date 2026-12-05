@@ -231,9 +231,9 @@
       min-width: 0
       min-height: 40px
       padding: var(--sp-1) var(--sp-2)
-      border: 1px solid var(--c-border)
+      border: 1px solid var(--c-border-strong)
       border-radius: var(--radius-sm)
-      background: var(--c-surface)
+      background: var(--c-input)
       color: var(--c-on-surface)
       font: inherit
 

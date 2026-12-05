@@ -21,6 +21,7 @@ import { loras } from "./lib/loras.svelte";
 import { panels } from "./lib/panels.svelte";
 import { go, router } from "./lib/router.svelte";
 import { selection } from "./lib/selection.svelte";
+import { toScreen } from "./shell";
 
 async function opened(desk: FakeDesk) {
   vi.stubGlobal("fetch", desk.fetch);
@@ -29,17 +30,6 @@ async function opened(desk: FakeDesk) {
     expect(screen.getByRole("main").dataset.state).toBe("ready"),
   );
   await waitFor(() => expect(feed.state).toBe("ready"));
-}
-
-/** Opens the screen `label` from the menu. */
-async function toScreen(label: string) {
-  await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
-  await fireEvent.click(
-    within(document.querySelector<HTMLElement>("nav.menu")!).getByRole(
-      "button",
-      { name: label },
-    ),
-  );
 }
 
 /** The characters listed on their screen: name, then what is told of it. */
@@ -622,29 +612,5 @@ describe("the characters", () => {
     await waitFor(() =>
       expect(document.activeElement?.textContent?.trim()).toBe("削除"),
     );
-  });
-
-  it("are among the screens of the menu, by the shelf", async () => {
-    const desk = new FakeDesk();
-    await opened(desk);
-    await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
-    const items = [...document.querySelectorAll("nav.menu button")].map(
-      (item) => item.textContent?.trim(),
-    );
-    expect(items).toEqual([
-      "テーマ設定",
-      "キー操作",
-      "ガチャ",
-      "加工",
-      "棚",
-      "アルバム",
-      "キャラクター",
-      "LoRA",
-      "型と流れ",
-      "プロンプトセット",
-      "プロンプト履歴",
-      "受信箱",
-      "設定",
-    ]);
   });
 });

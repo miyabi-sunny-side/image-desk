@@ -427,6 +427,6 @@
   .primary-small
     border-color: var(--c-accent)
     background: var(--c-accent)
-    color: var(--c-surface-raised)
+    color: var(--c-on-accent)
     font-weight: 600
 </style>

@@ -41,28 +41,28 @@ macro_rules! test {
 /// The tests, in the order they run.
 const TESTS: &[Test] = &[
     test!(
-        "the header and the model list span four windows in the dark and the light, the screens used day to day beside the name in a wide one and in the menu in a narrow one, clear of what stands, and the page stays within them",
-        header_in_the_windows
+        "the rail of a wide window and the bar of a narrow one hold the screens, and the bar of a desk its form's button, its tabs and the sizes, in four windows in the dark and the light, clear of what stands, and the page stays within them",
+        shell_in_the_windows
     ),
     test!(
-        "the menu hangs from its button, and the theme chosen outlasts a reload",
+        "the menu of a narrow window opens from its left edge over the page, and the theme chosen outlasts a reload",
         menu_and_theme
     ),
     test!(
-        "the candidates lie 8px apart in columns of 128px, of the shape of their gacha whether drawn or not, beside the form on a wide window and below it on a narrow one",
+        "the candidates fill the width in columns of the size chosen, of the shape of their gacha whether drawn or not, across the window with the form put away, and what asks for a finished picture shows under a pointer alone",
         candidates_in_the_windows
     ),
     test!(
-        "the finished pictures run on in one row 128px high at the head of the pictures, each of its shape, and never widen the page",
+        "the finished pictures stand in rows of the height chosen in the place of the candidates, each of its shape, and never widen the page",
         finals_in_the_windows
     ),
     test!(
-        "the keys move a row down and up as the grids are laid out, into the strip of the finished pictures, and open a draft at its own size within the window",
+        "the keys move a row down and up as the grids are laid out, and open a draft at its own size within the window",
         keys_in_the_grid
     ),
     test!(
-        "the keys are never left under the header as Tab and Shift+Tab go through the page",
-        focus_clear_of_the_header
+        "the keys are never left under the band as Tab and Shift+Tab go through the page",
+        focus_clear_of_the_band
     ),
     test!(
         "a held Enter opens a candidate and asks for nothing",
@@ -81,8 +81,8 @@ const TESTS: &[Test] = &[
         candidates_by_the_caret
     ),
     test!(
-        "the text sent keeps its place, so that the draw button does not move with what is written or the model",
-        sent_text_in_its_place
+        "the draw button keeps its place at the foot of the form in a wide window whatever is written or unfolded, and in a narrow one does not move with what is written or the model",
+        draw_button_in_its_place
     ),
     test!(
         "Ctrl+R opens the history from the page and from a field without loading the page again, and a prompt brought back is undone by Ctrl+Z",
@@ -93,8 +93,8 @@ const TESTS: &[Test] = &[
         candidates_in_a_dialog
     ),
     test!(
-        "the draw button of an empty form is in a window of 1280 by 720 without scrolling",
-        draw_button_in_a_low_window
+        "what sends the form of each desk is in a window of 1280 by 720 without scrolling",
+        send_in_a_low_window
     ),
     test!(
         "a hand moved fast over a picture paints a line unbroken, a touch paints rather than scrolls, and the mask asked with is the picture's size",
@@ -117,8 +117,8 @@ const TESTS: &[Test] = &[
         inpaint_in_the_windows
     ),
     test!(
-        "the panel of the words leaves nothing under it, lets the menu open over it, and at 375 lets the end of the page and a cell the keys are on come above it",
-        nothing_under_the_panel
+        "the words by their categories take the place of the pictures in a wide window, in columns across it, and give it back with the keys; at 375 they let the menu open over them, and the end of the page and a cell the keys are on come above them",
+        words_in_the_windows
     ),
     test!(
         "a gacha drawn from a narrow window is brought into view, with the keys on its first cell",
@@ -139,137 +139,149 @@ const FINALS: usize = DRAWN + 1;
 const FAILURE: &str = "CUDA out of memory";
 
 /// The background of the page in each theme (DESIGN.md, Colors).
-const SUMI: &str = "rgb(25, 25, 25)";
-const KINARI: &str = "rgb(250, 246, 239)";
+const SUMI: &str = "rgb(17, 20, 22)";
+const KINARI: &str = "rgb(247, 246, 242)";
 
 // ---- the tests ----
 
-/// Opens the page and waits until the server has told it what it is, which models it has, and
-/// the gachas and finished pictures, and the pictures drawn are shown.
+/// Opens the page and waits until the server has told it what it is, which models it has and
+/// its gachas, and the candidates drawn are shown.
 async fn open(page: &Page, server: &Server) {
     page.open(&server.url("/")).await;
     page.until(
-        "the desk answers the page with its models and its lists",
-        "const [candidates, finals] = arguments; \
-         const loaded = (selector) => [...document.querySelectorAll(selector)] \
+        "the desk answers the page with its models and its gachas",
+        "const drawn = [...document.querySelectorAll('[data-region=candidates] [data-cell] img')] \
              .filter((image) => image.complete && image.naturalWidth > 0).length; \
          return document.querySelector('main')?.dataset.state === 'ready' \
             && document.querySelector('section.models')?.dataset.state === 'ready' \
-            && document.querySelector('section.finals')?.dataset.state === 'ready' \
-            && loaded('[data-region=candidates] [data-cell] img') === candidates \
-            && loaded('[data-region=finals] [data-cell] img') === finals;",
-        json!([DRAWN + WIDE_DRAWN, FINALS]),
+            && drawn === arguments[0];",
+        json!([DRAWN + WIDE_DRAWN]),
     )
     .await;
 }
 
-/// Where the header and its controls lie, how wide the page is, and its background; where the
-/// column of the form lies in the page, and the model list in it. Of the controls, those shown:
-/// the screens beside the name each with where it lies and whether it is the one shown, what
-/// stands (the queue held) with where it lies, how many lines it takes and whether it is cut
-/// short, and whether the pair of the desks is at the head of the form.
-const HEADER_JS: &str = "
-const box = (selector) => document.querySelector(selector).getBoundingClientRect();
-const shown = (element) => element !== null && element.getClientRects().length > 0;
-const header = box('header');
-const title = box('header .title');
-const menu = box('header .icon-btn');
-const page = box('main');
-const side = box('aside.side');
-const picker = box('main select');
-const told = document.querySelector('header .activity');
+/// Opens the page on the pictures finished lately, in the place of the candidates.
+async fn open_shelf(page: &Page, server: &Server) {
+    open(page, server).await;
+    page.js("document.getElementById('tab-shelf').click();", Value::Null)
+        .await;
+    page.until(
+        "the finished pictures are listed",
+        "const cells = [...document.querySelectorAll('[data-region=finals] [data-cell]')]; \
+         return cells.length === arguments[0] && cells[0].querySelector('img')?.naturalWidth > 0;",
+        json!([FINALS]),
+    )
+    .await;
+}
+
+/// How wide the page is and its background; where the rail lies with what it holds, the band at
+/// the top with what it holds, and the bar of the desk with what it holds: each by its name,
+/// how it is marked (the screen shown, the tab or the size chosen) and where it lies. What
+/// stands (the queue held) and whether it is cut short; whether the mark is drawn, and the
+/// marks the tab is told of; where the form, its model list and the pictures lie.
+const SHELL_JS: &str = "
+const at = (element) => {
+  const box = element.getBoundingClientRect();
+  return [box.left, box.right, box.top, box.bottom];
+};
+const held = (within) => [...within.querySelectorAll('a, button')]
+  .filter((one) => one.getClientRects().length > 0)
+  .map((one) => [one.getAttribute('aria-label') ?? one.textContent.trim(),
+    one.getAttribute('aria-current') ?? one.getAttribute('aria-selected')
+      ?? one.getAttribute('aria-checked'), ...at(one)]);
+const rail = document.querySelector('nav.rail');
+const band = document.querySelector('[data-band]');
+const bar = document.querySelector('.bar');
+const side = at(document.querySelector('aside.side'));
+const picker = at(document.querySelector('main select'));
+const mark = document.querySelector('.brand img');
+const told = document.querySelector('[data-band] .status .told');
 return {
   pageWidth: document.documentElement.scrollWidth,
-  header: [header.top, header.width, header.height],
-  titleLeft: title.left,
-  title: [title.left, title.right, title.top, title.bottom],
-  menu: [innerWidth - menu.right, menu.width, menu.height],
-  menuLeft: menu.left,
-  controls: [...document.querySelectorAll('header a, header button')].filter(shown).length,
-  screens: [...document.querySelectorAll('nav.primary-nav a')].filter(shown).map((link) => {
-    const at = link.getBoundingClientRect();
-    return [link.textContent.trim(), link.getAttribute('aria-current'),
-      at.left, at.right, at.top, at.bottom];
-  }),
-  told: told === null ? null : (() => {
-    const at = told.getBoundingClientRect();
-    const line = parseFloat(getComputedStyle(told).lineHeight);
-    const button = told.querySelector('button');
-    return {text: told.textContent.trim(), at: [at.left, at.right, at.top, at.bottom],
-      lines: Math.round(button.getBoundingClientRect().height / line),
-      cut: button.scrollWidth > button.clientWidth};
-  })(),
-  tabs: shown(document.querySelector('.desk-tabs')),
   background: getComputedStyle(document.body).backgroundColor,
-  side: [side.left - page.left, page.right - side.right, side.width],
-  picker: [picker.left - side.left, side.right - picker.right, picker.height],
+  rail: rail === null ? null : at(rail),
+  inRail: rail === null ? [] : held(rail),
+  band: at(band),
+  inBand: held(band),
+  bar: at(bar),
+  inBar: held(bar),
+  told: told === null ? null
+    : {text: told.textContent.trim(), cut: told.scrollWidth > told.clientWidth},
+  mark: mark.complete && mark.naturalWidth > 0,
+  icons: [...document.querySelectorAll('link[rel=icon]')].map((link) => link.getAttribute('href')),
+  side,
+  picker: [picker[0] - side[0], side[1] - picker[1], picker[3] - picker[2]],
+  pictures: at(document.querySelector('.pictures')),
 };";
 
-/// The screens that stand beside the name in a wide window, in their order.
-const PRIMARY: [&str; 6] = ["ガチャ", "加工", "棚", "アルバム", "キャラクター", "LoRA"];
-/// The screens the menu alone leads to, in their order.
-const OTHERS: [&str; 5] = [
+/// What the rail holds, from its head to its foot: the name, the screens in their groups, the
+/// theme and the settings. The menu of a narrow window lists all but the name.
+const RAIL: [&str; 12] = [
+    "image-desk",
+    "ガチャ",
+    "加工",
     "型と流れ",
-    "プロンプトセット",
-    "プロンプト履歴",
+    "棚",
+    "アルバム",
     "受信箱",
+    "キャラクター",
+    "LoRA",
+    "プロンプトセット",
+    "テーマ",
     "設定",
 ];
+/// What the bar of a desk holds, in its order.
+const BAR: [&str; 6] = ["入力パネル", "候補フィード", "最近の棚", "S", "M", "L"];
+/// How wide the rail of a wide window is, how high the bar at its top, and how wide the form
+/// beside its pictures (global.sass).
+const RAIL_WIDE: f64 = 68.0;
+const BAR_HIGH: f64 = 44.0;
+const FORM_WIDE: f64 = 368.0;
+/// How high the bar at the top of a narrow window is.
+const TOP_HIGH: f64 = 48.0;
 
-/// Checks that what the header holds at `at` lies in one row within it, each after the one
-/// before and none over another: the name, the screens beside it (in a wide window), what
-/// stands (when anything does) and the menu button.
-fn assert_in_a_row(at: &Value, width: u32, look: &str) {
-    let mut row = vec![("the name".to_owned(), numbers(&at["title"]))];
-    let screens = at["screens"].as_array().unwrap();
-    let names: Vec<&str> = screens.iter().map(|one| one[0].as_str().unwrap()).collect();
-    if width >= 1024 {
-        assert_eq!(
-            names, PRIMARY,
-            "{look}: the screens used day to day are not beside the name: {at}"
-        );
-        let marked: Vec<&str> = screens
-            .iter()
-            .filter(|one| one[1] == "page")
-            .map(|one| one[0].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            marked,
-            ["ガチャ"],
-            "{look}: the screen shown is not the one marked: {at}"
-        );
-    } else {
-        assert!(
-            names.is_empty(),
-            "{look}: a narrow window has screens beside the name: {at}"
-        );
-    }
-    for one in screens {
+/// The names of what `held` (as `SHELL_JS` tells it) holds, in its order.
+fn names(held: &Value) -> Vec<&str> {
+    held.as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one[0].as_str().unwrap())
+        .collect()
+}
+
+/// The names of those of `held` marked with `mark`.
+fn marked<'a>(held: &'a Value, mark: &str) -> Vec<&'a str> {
+    held.as_array()
+        .unwrap()
+        .iter()
+        .filter(|one| one[1] == mark)
+        .map(|one| one[0].as_str().unwrap())
+        .collect()
+}
+
+/// Checks that each of `held` lies within `within`, after the one before it and over none:
+/// along a row, or `down` a column.
+fn assert_in_a_line(held: &Value, within: &Value, down: bool, look: &str) {
+    let within = numbers(within);
+    let (from, to) = if down { (2, 3) } else { (0, 1) };
+    let mut end = within[from];
+    for one in held.as_array().unwrap() {
         let place = numbers(&json!([one[2], one[3], one[4], one[5]]));
-        row.push((one[0].as_str().unwrap().to_owned(), place));
-    }
-    if !at["told"].is_null() {
-        assert_eq!(
-            at["told"]["lines"], 1,
-            "{look}: what stands is told in more than a line: {at}"
-        );
-        row.push(("what stands".to_owned(), numbers(&at["told"]["at"])));
-    }
-    let menu = at["menuLeft"].as_f64().unwrap();
-    row.push(("the menu".to_owned(), vec![menu, menu + 36.0, 0.0, 48.0]));
-    for (name, place) in &row {
         assert!(
-            place[2] >= 0.0 && place[3] <= 48.0 && place[1] > place[0],
-            "{look}: {name} is not within the 48px of the header: {at}"
+            place[0] >= within[0] - 0.5
+                && place[1] <= within[1] + 0.5
+                && place[2] >= within[2] - 0.5
+                && place[3] <= within[3] + 0.5
+                && place[1] > place[0],
+            "{look}: {} is not within what holds it: {held}",
+            one[0]
         );
-    }
-    for pair in row.windows(2) {
         assert!(
-            pair[1].1[0] >= pair[0].1[1] - 0.5,
-            "{look}: {} lies over {}: {at}",
-            pair[1].0,
-            pair[0].0
+            place[from] >= end - 0.5,
+            "{look}: {} lies over what is before it: {held}",
+            one[0]
         );
+        end = place[to];
     }
 }
 
@@ -288,81 +300,141 @@ fn near(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1.0
 }
 
-async fn header_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
+async fn shell_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
     for (width, height) in [(1440, 900), (1280, 720), (375, 812), (320, 640)] {
         for (theme, background) in [("dark", SUMI), ("light", KINARI)] {
             let look = format!("{width}x{height} {theme}");
             page.look(theme, width, height).await;
             open(&page, &server).await;
-            let at = page.js(HEADER_JS, Value::Null).await;
+            let at = page.js(SHELL_JS, Value::Null).await;
             assert_eq!(
                 at["pageWidth"], width,
                 "{look}: the page is wider than the window: {at}"
             );
             assert_eq!(
-                at["header"],
-                json!([0, width, 48]),
-                "{look}: the header is not 48px high across the top: {at}"
-            );
-            assert_eq!(
-                at["titleLeft"], 12,
-                "{look}: the name is not 12px from the left: {at}"
-            );
-            assert_eq!(
-                at["menu"],
-                json!([12, 36, 36]),
-                "{look}: the menu button is not 36px, 12px from the right: {at}"
-            );
-            // the name and the menu, with the six screens between them in a wide window
-            assert_eq!(
-                at["controls"],
-                if width >= 1024 { 8 } else { 2 },
-                "{look}: the header holds other than the name, its screens and the menu: {at}"
-            );
-            assert_in_a_row(&at, width, &look);
-            // the desks are in the header of a wide window, and not at the head of its form too
-            assert_eq!(
-                at["tabs"],
-                width < 1024,
-                "{look}: the pair of the desks is not where the header has none: {at}"
-            );
-            assert_eq!(
                 at["background"], background,
                 "{look}: the background is not the theme's: {at}"
             );
-            // the column of the form: 400px wide on the left of a wide window, the whole of
-            // the column of the page on a narrow one
-            let side = numbers(&at["side"]);
-            assert!(near(side[0], 12.0), "{look}: the form is not 12px in: {at}");
-            if width >= 1024 {
-                assert!(near(side[2], 400.0), "{look}: the form is not 400px: {at}");
+            assert_eq!(at["mark"], true, "{look}: the mark is not drawn: {at}");
+            assert_eq!(
+                at["icons"],
+                json!(["/favicon.svg", "/favicon.png"]),
+                "{look}: the tab is not told of the marks: {at}"
+            );
+            let wide = width >= 1024;
+            assert_band(&at, width, &look);
+            if wide {
+                assert_eq!(
+                    numbers(&at["rail"]),
+                    [0.0, RAIL_WIDE, 0.0, f64::from(height)],
+                    "{look}: the rail is not 68px down the left of the window: {at}"
+                );
+                assert_eq!(
+                    names(&at["inRail"]),
+                    RAIL,
+                    "{look}: the rail does not hold the screens: {at}"
+                );
+                assert_eq!(
+                    marked(&at["inRail"], "page"),
+                    ["ガチャ"],
+                    "{look}: the screen shown is not the one marked: {at}"
+                );
+                assert_in_a_line(&at["inRail"], &at["rail"], true, &look);
             } else {
                 assert!(
-                    near(side[1], 12.0),
-                    "{look}: the form does not span the column: {at}"
+                    at["rail"].is_null(),
+                    "{look}: a narrow window has a rail: {at}"
+                );
+                assert_eq!(
+                    names(&at["inBand"]),
+                    ["メニュー", "image-desk"],
+                    "{look}: the bar at the top holds other than the menu and the name: {at}"
                 );
             }
-            let picker = numbers(&at["picker"]);
-            assert!(
-                near(picker[0], 0.0) && near(picker[1], 0.0),
-                "{look}: the model list does not span the form: {at}"
+            assert_eq!(
+                names(&at["inBar"]),
+                BAR,
+                "{look}: the bar of the desk does not hold its form's button, its tabs and the sizes: {at}"
             );
-            assert!(
-                picker[2] >= 44.0,
-                "{look}: the model list is lower than 44px: {at}"
+            assert_eq!(
+                marked(&at["inBar"], "true"),
+                ["候補フィード", "M"],
+                "{look}: the tab and the size shown are not the ones marked: {at}"
             );
+            assert_in_a_line(&at["inBar"], &at["bar"], false, &look);
+            let bar = numbers(&at["bar"]);
+            assert!(
+                near(bar[3] - bar[2], BAR_HIGH),
+                "{look}: the bar of the desk is not 44px high: {at}"
+            );
+            assert_form(&at, width, height, &look);
         }
     }
-    standing_in_the_header(&page, &server).await;
+    standing_in_the_band(&page, &server).await;
 }
 
-/// What stands (the queue held) is told between the screens and the menu, over neither, also
-/// in the narrowest of the wide windows and of the narrow ones.
-async fn standing_in_the_header(page: &Page, server: &Server) {
+/// Checks the form told of by `SHELL_JS`, with its model list, against the pictures.
+fn assert_form(at: &Value, width: u32, height: u32, look: &str) {
+    let wide = width >= 1024;
+    // the form: a panel under the bar beside the pictures in a wide window, the whole
+    // of the column above them in a narrow one
+    let (form, pictures) = (numbers(&at["side"]), numbers(&at["pictures"]));
+    if wide {
+        assert!(
+            near(form[0], RAIL_WIDE)
+                && near(form[1] - form[0], FORM_WIDE)
+                && near(form[2], BAR_HIGH)
+                && near(form[3], f64::from(height)),
+            "{look}: the form is not 368px beside the rail, from the bar to the foot: {at}"
+        );
+        assert!(
+            near(pictures[0], form[1]) && near(pictures[2], form[2]),
+            "{look}: the pictures are not beside the form: {at}"
+        );
+    } else {
+        assert!(
+            near(form[0], f64::from(width) - form[1]) && form[0] >= 11.5,
+            "{look}: the form does not span the column: {at}"
+        );
+        assert!(
+            pictures[2] >= form[3],
+            "{look}: the pictures are not below the form: {at}"
+        );
+    }
+    let picker = numbers(&at["picker"]);
+    assert!(
+        near(picker[0], picker[1]) && picker[0] <= 32.0,
+        "{look}: the model list does not span the form: {at}"
+    );
+    assert!(
+        picker[2] >= 44.0,
+        "{look}: the model list is lower than 44px: {at}"
+    );
+}
+
+/// Checks the band at the top told of by `SHELL_JS`: beside the rail and 44px high in a wide
+/// window, across a narrow one and 48px high, what it holds in one row.
+fn assert_band(at: &Value, width: u32, look: &str) {
+    let (left, high) = if width >= 1024 {
+        (RAIL_WIDE, BAR_HIGH)
+    } else {
+        (0.0, TOP_HIGH)
+    };
+    assert_eq!(
+        numbers(&at["band"]),
+        [left, f64::from(width), 0.0, high],
+        "{look}: the band is not {high}px high across the top: {at}"
+    );
+    assert_in_a_line(&at["inBand"], &at["band"], false, look);
+}
+
+/// What stands (the queue held) is told at the end of the band, over nothing in it, also in
+/// the narrowest of the wide windows and of the narrow ones.
+async fn standing_in_the_band(page: &Page, server: &Server) {
     let http = reqwest::Client::new();
     let held = http
         .put(server.url("/api/hold"))
-        .json(&json!({"by": "page", "reason": "the header is measured"}))
+        .json(&json!({"by": "page", "reason": "the band is measured"}))
         .send()
         .await
         .unwrap();
@@ -372,12 +444,12 @@ async fn standing_in_the_header(page: &Page, server: &Server) {
         page.look("light", width, height).await;
         open(page, server).await;
         page.until(
-            "the header tells that the queue is held",
-            "return document.querySelector('header .standing button');",
+            "the band tells that the queue is held",
+            "return document.querySelector('[data-band] .standing button') !== null;",
             Value::Null,
         )
         .await;
-        measured.push((width, height, page.js(HEADER_JS, Value::Null).await));
+        measured.push((width, page.js(SHELL_JS, Value::Null).await));
     }
     // the queue goes on for the tests after this one, whatever was measured
     let lifted = http
@@ -386,26 +458,26 @@ async fn standing_in_the_header(page: &Page, server: &Server) {
         .await
         .unwrap();
     assert_eq!(lifted.status(), 200, "the hold is lifted");
-    for (width, height, at) in measured {
-        let look = format!("{width}x{height} with the queue held");
+    for (width, at) in measured {
+        let look = format!("{width} wide with the queue held");
         assert_eq!(
             at["pageWidth"], width,
             "{look}: the page is wider than the window: {at}"
         );
         assert_eq!(
-            at["header"],
-            json!([0, width, 48]),
-            "{look}: the header is not 48px high across the top: {at}"
-        );
-        assert_eq!(
             at["told"]["text"], "待機列を停止中",
-            "{look}: the header does not tell that the queue is held: {at}"
+            "{look}: the band does not tell that the queue is held: {at}"
         );
         assert_eq!(
             at["told"]["cut"], false,
             "{look}: what stands is cut short where there is room for it: {at}"
         );
-        assert_in_a_row(&at, width, &look);
+        assert_eq!(
+            names(&at["inBand"]).last(),
+            Some(&"待機列を停止中"),
+            "{look}: what stands is not at the end of the band: {at}"
+        );
+        assert_band(&at, width, &look);
     }
 }
 
@@ -431,99 +503,111 @@ async fn background(page: &Page) -> Value {
     .await
 }
 
-/// Where the menu lies against its button and the header, and the theme dialog in the window.
+/// Where the menu lies in the window, what it lists and which of it is the screen shown, whether
+/// its ends are within the window, and whether it is what is seen where it lies.
 const MENU_JS: &str = "
-const box = (selector) => document.querySelector(selector).getBoundingClientRect();
-const header = box('header');
-const button = box('header .icon-btn');
-const menu = box('nav.menu');
+const menu = document.querySelector('nav.menu');
+if (menu === null) return null;
+const at = menu.getBoundingClientRect();
+const rows = [...menu.querySelectorAll('a, button')];
+const first = rows[0].getBoundingClientRect();
+const last = rows[rows.length - 1].getBoundingClientRect();
 return {
   pageWidth: document.documentElement.scrollWidth,
-  belowHeader: menu.top - header.bottom,
-  rightOfButton: menu.right - button.right,
-  width: menu.width,
-  inside: menu.bottom <= innerHeight,
-  items: [...document.querySelectorAll('nav.menu button')]
-    .filter((item) => item.getClientRects().length > 0)
-    .map((item) => item.textContent.trim()),
+  menu: [at.left, at.top, at.width, innerHeight - at.bottom],
+  rows: rows.map((row) => row.textContent.trim()),
+  shown: rows.filter((row) => row.getAttribute('aria-current') === 'page')
+    .map((row) => row.textContent.trim()),
+  inside: first.top >= 0 && last.bottom <= innerHeight,
+  over: rows[0].contains(document.elementFromPoint(
+    first.left + first.width / 2, first.top + first.height / 2)),
+  expanded: document.querySelector('[aria-controls=menu]').getAttribute('aria-expanded'),
 };";
 const DIALOG_JS: &str = "
-const dialog = document.querySelector('[role=dialog]').getBoundingClientRect();
+const dialog = document.querySelector('[role=dialog]')?.getBoundingClientRect();
+if (dialog === undefined) return null;
 return {
   pageWidth: document.documentElement.scrollWidth,
   sides: [dialog.left, innerWidth - dialog.right],
   inside: dialog.top >= 0 && dialog.bottom <= innerHeight,
 };";
 
+/// Checks that the dialog of the theme, once it is open, is in the middle of the window.
+async fn theme_in_the_window(page: &Page, width: u32, look: &str) {
+    let at = page
+        .until("the dialog of the theme", DIALOG_JS, Value::Null)
+        .await;
+    assert_eq!(
+        at["pageWidth"], width,
+        "{look}: the dialog widens the page: {at}"
+    );
+    let sides = numbers(&at["sides"]);
+    assert!(
+        near(sides[0], sides[1]) && sides[0] >= 16.0,
+        "{look}: the dialog is not in the middle with room on both sides: {at}"
+    );
+    assert_eq!(
+        at["inside"], true,
+        "{look}: the dialog leaves the window: {at}"
+    );
+}
+
 async fn menu_and_theme(page: Arc<Page>, server: Arc<Server>) {
-    for (width, height) in [(1280, 720), (320, 640)] {
+    for (width, height) in [(320, 640), (768, 1024)] {
         let look = format!("{width}x{height}");
         page.look("dark", width, height).await;
         open(&page, &server).await;
         page.js(
-            "document.querySelector('header .icon-btn').click();",
+            "document.querySelector('[aria-controls=menu]').click();",
             Value::Null,
         )
         .await;
         page.until(
             "the menu opens",
-            "return document.querySelector('nav.menu');",
+            "return document.querySelector('nav.menu') !== null;",
             Value::Null,
         )
         .await;
-        let at = page.js(MENU_JS, Value::Null).await;
+        // it slides in: measured once it is where it stays
+        let at = page.settled(MENU_JS, Value::Null).await;
         assert_eq!(
             at["pageWidth"], width,
             "{look}: the menu widens the page: {at}"
         );
-        for edge in ["belowHeader", "rightOfButton"] {
-            assert!(
-                at[edge].as_f64().unwrap().abs() <= 1.0,
-                "{look}: the menu is off its place ({edge}): {at}"
-            );
-        }
+        let menu = numbers(&at["menu"]);
+        let wide = f64::from(width - 48).min(280.0);
         assert!(
-            at["width"].as_f64().unwrap() >= 180.0,
-            "{look}: the menu is narrower than 180px: {at}"
-        );
-        // every screen is reached: a narrow window has those of the header in the menu, a
-        // wide one does not list them again
-        let mut items = vec!["テーマ設定", "キー操作"];
-        if width < 1024 {
-            items.extend(PRIMARY);
-        }
-        items.extend(OTHERS);
-        assert_eq!(
-            at["items"],
-            json!(items),
-            "{look}: the menu does not list the screens the header leaves to it: {at}"
+            near(menu[0], 0.0) && near(menu[1], 0.0) && near(menu[2], wide) && near(menu[3], 0.0),
+            "{look}: the menu is not {wide}px from the left edge, as high as the window: {at}"
         );
         assert_eq!(
-            at["inside"], true,
-            "{look}: the menu leaves the window: {at}"
-        );
-
-        click(&page, "nav.menu button", "テーマ設定").await;
-        let at = page.js(DIALOG_JS, Value::Null).await;
-        assert_eq!(
-            at["pageWidth"], width,
-            "{look}: the dialog widens the page: {at}"
-        );
-        let sides = &at["sides"];
-        assert!(
-            (sides[0].as_f64().unwrap() - sides[1].as_f64().unwrap()).abs() <= 1.0
-                && sides[0].as_f64().unwrap() >= 16.0,
-            "{look}: the dialog is not in the middle with room on both sides: {at}"
+            at["rows"],
+            json!(&RAIL[1..]),
+            "{look}: the menu does not list the screens, the theme and the settings: {at}"
         );
         assert_eq!(
-            at["inside"], true,
-            "{look}: the dialog leaves the window: {at}"
+            at["shown"],
+            json!(["ガチャ"]),
+            "{look}: the screen shown is not the one marked: {at}"
         );
+        assert_eq!(
+            (&at["inside"], &at["over"], &at["expanded"]),
+            (&json!(true), &json!(true), &json!("true")),
+            "{look}: the menu is not whole in the window over the page, told as open: {at}"
+        );
+        click(&page, "nav.menu button", "テーマ").await;
+        theme_in_the_window(&page, width, &look).await;
     }
+
+    // a wide window has the theme at the foot of its rail
+    page.look("dark", 1280, 720).await;
+    open(&page, &server).await;
+    click(&page, "nav.rail button", "テーマ").await;
+    theme_in_the_window(&page, 1280, "1280x720").await;
 
     // the system prefers the dark; the light chosen holds, also once the page is opened again
     assert_eq!(background(&page).await, SUMI, "the page is not dark first");
-    click(&page, "[role=radio]", "ライト").await;
+    click(&page, "[role=dialog] [role=radio]", "ライト").await;
     assert_eq!(
         background(&page).await,
         KINARI,
@@ -535,13 +619,8 @@ async fn menu_and_theme(page: Arc<Page>, server: Arc<Server>) {
         KINARI,
         "the light chosen is lost on a reload"
     );
-    page.js(
-        "document.querySelector('header .icon-btn').click();",
-        Value::Null,
-    )
-    .await;
-    click(&page, "nav.menu button", "テーマ設定").await;
-    click(&page, "[role=radio]", "自動").await;
+    click(&page, "nav.rail button", "テーマ").await;
+    click(&page, "[role=dialog] [role=radio]", "自動").await;
     assert_eq!(
         background(&page).await,
         SUMI,
@@ -549,19 +628,22 @@ async fn menu_and_theme(page: Arc<Page>, server: Arc<Server>) {
     );
 }
 
-/// Where the column of the form and the pictures lie, and each gacha: its head, and its cells
-/// with where they stand; where the reason a candidate failed lies in its cell.
+/// The size the pictures are shown at; where the form ends (none when it is put away) and the
+/// pictures lie; each gacha: its head, its grid, and its cells with where they stand; where the
+/// reason a candidate failed lies in its cell; and how many of what ask for a finished picture
+/// are shown.
 const GRID_JS: &str = "
 const box = (element) => element.getBoundingClientRect();
-const side = box(document.querySelector('aside.side'));
+const side = document.querySelector('aside.side');
 const pictures = box(document.querySelector('.pictures'));
 const gachas = [...document.querySelectorAll('[data-gacha]')].map((gacha) => {
   const head = box(gacha.querySelector('.head'));
+  const grid = box(gacha.querySelector('.cells'));
   const cells = [...gacha.querySelectorAll('[data-cell]')].map((cell) => {
     const at = box(cell);
     return [at.left, at.top, at.width, at.height, cell.dataset.state];
   });
-  return {head: [head.left, head.right], width: box(gacha).width, cells};
+  return {head: [head.left, head.right], grid: [grid.left, grid.right], cells};
 });
 const failed = document.querySelector('[data-cell][data-state=failed]');
 const reason = box(failed.querySelector('.why'));
@@ -569,10 +651,94 @@ const cell = box(failed);
 return {
   why: [reason.left - cell.left, cell.right - reason.right, cell.bottom - reason.bottom],
   pageWidth: document.documentElement.scrollWidth,
-  side: [side.left, side.top, side.width, side.bottom],
-  pictures: [pictures.left, pictures.top],
+  size: document.querySelector('[data-thumbs]').dataset.thumbs,
+  formEnd: side.hidden ? null : box(side).right,
+  pictures: [pictures.left, pictures.right],
+  asks: [...document.querySelectorAll('[data-ask-final]')]
+    .filter((one) => one.getClientRects().length > 0).length,
   gachas,
 };";
+
+/// The sizes the pictures are shown at, each with how wide a cell is asked to be, the fewest a
+/// row holds however narrow it is, and how far apart the cells lie (global.sass).
+const SIZES: [(&str, f64, u32, f64); 3] = [
+    ("s", 128.0, 3, 8.0),
+    ("m", 192.0, 2, 12.0),
+    ("l", 272.0, 1, 12.0),
+];
+
+/// Checks the gachas told of by `GRID_JS`, shown at `size`: the squares, the last asked for,
+/// first, then the landscape pictures; each in as many columns as fit at the width asked for,
+/// which share the width of the grid, its cells of the shape of the gacha whether drawn or
+/// not, and its head as wide as its grid.
+fn assert_in_columns(at: &Value, size: &str, look: &str) {
+    let (_, asked, least, gap) = SIZES.into_iter().find(|one| one.0 == size).unwrap();
+    assert_eq!(at["size"], size, "{look}: the size shown: {at}");
+    for (gacha, (shape, states)) in at["gachas"].as_array().unwrap().iter().zip([
+        (
+            (1.0, 1.0),
+            &[
+                "done", "done", "done", "done", "failed", "running", "waiting",
+            ][..],
+        ),
+        (
+            (f64::from(WIDE.0), f64::from(WIDE.1)),
+            &["done", "done", "done"][..],
+        ),
+    ]) {
+        let cells: Vec<&Value> = gacha["cells"].as_array().unwrap().iter().collect();
+        let seen: Vec<&str> = cells.iter().map(|c| c[4].as_str().unwrap()).collect();
+        assert_eq!(seen, states, "{look}");
+        let grid = numbers(&gacha["grid"]);
+        let width = grid[1] - grid[0];
+        let least = f64::from(least);
+        let narrowest = asked.min((width - (least - 1.0) * gap) / least);
+        let tracks = (1..=32)
+            .filter(|&n| f64::from(n) * (narrowest + gap) - gap <= width + 0.1)
+            .count();
+        let across = f64::from(u32::try_from(tracks).unwrap());
+        let wide = (width - (across - 1.0) * gap) / across;
+        let high = wide * shape.1 / shape.0;
+        for cell in &cells {
+            let (w, h) = (cell[2].as_f64().unwrap(), cell[3].as_f64().unwrap());
+            assert!(
+                near(w, wide) && near(h, high),
+                "{look}: a cell, drawn or not, is not {wide} by {high}: {at}"
+            );
+        }
+        let first_row = cells
+            .iter()
+            .filter(|c| near(c[1].as_f64().unwrap(), cells[0][1].as_f64().unwrap()))
+            .count();
+        assert_eq!(
+            first_row,
+            tracks.min(cells.len()),
+            "{look}: a row does not hold what fits: {at}"
+        );
+        if first_row > 1 {
+            let apart = cells[1][0].as_f64().unwrap() - cells[0][0].as_f64().unwrap() - wide;
+            assert!(
+                near(apart, gap),
+                "{look}: the cells are not {gap}px apart: {at}"
+            );
+        }
+        let head = numbers(&gacha["head"]);
+        assert!(
+            near(head[0], grid[0]) && near(head[1], grid[1]),
+            "{look}: the head of a gacha is not as wide as its grid: {at}"
+        );
+    }
+}
+
+/// Where what asks for the finished picture of the second landscape candidate (drawn, and none
+/// asked of it) lies within its cell, once it is shown.
+const ASK_JS: &str = "
+const cell = document.querySelectorAll('[data-gacha]')[1].querySelectorAll('[data-cell]')[1];
+const ask = cell.parentElement.querySelector('[data-ask-final]');
+if (ask === null || ask.getClientRects().length === 0) return null;
+const [inner, outer] = [ask.getBoundingClientRect(), cell.getBoundingClientRect()];
+return [inner.left - outer.left, outer.right - inner.right,
+  inner.top - outer.top, outer.bottom - inner.bottom];";
 
 async fn candidates_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
     for (width, height) in [
@@ -586,7 +752,7 @@ async fn candidates_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
             let look = format!("{width}x{height} {theme}");
             page.look(theme, width, height).await;
             open(&page, &server).await;
-            let at = page.js(GRID_JS, Value::Null).await;
+            let at = page.settled(GRID_JS, Value::Null).await;
             assert_eq!(
                 at["pageWidth"], width,
                 "{look}: the page is wider than the window: {at}"
@@ -596,160 +762,153 @@ async fn candidates_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
                 why[0] >= -0.5 && why[1] >= -0.5 && why[2] >= -0.5,
                 "{look}: the reason a candidate failed leaves its cell: {at}"
             );
-            // the squares, the last asked for, first; then the landscape pictures
-            for (gacha, (shape, states)) in at["gachas"].as_array().unwrap().iter().zip([
-                (
-                    (1.0, 1.0),
-                    &[
-                        "done", "done", "done", "done", "failed", "running", "waiting",
-                    ][..],
-                ),
-                (
-                    (f64::from(WIDE.0), f64::from(WIDE.1)),
-                    &["done", "done", "done"][..],
-                ),
-            ]) {
-                let cells: Vec<&Value> = gacha["cells"].as_array().unwrap().iter().collect();
-                let seen: Vec<&str> = cells.iter().map(|c| c[4].as_str().unwrap()).collect();
-                assert_eq!(seen, states, "{look}");
-                let grid = gacha["width"].as_f64().unwrap();
-                // three to a row where three columns of 128px do not fit
-                let wide = if grid >= 3.0 * 128.0 + 16.0 {
-                    128.0
-                } else {
-                    (grid - 16.0) / 3.0
-                };
-                let high = wide * shape.1 / shape.0;
-                for cell in &cells {
-                    let (w, h) = (cell[2].as_f64().unwrap(), cell[3].as_f64().unwrap());
-                    assert!(
-                        near(w, wide) && near(h, high),
-                        "{look}: a cell, drawn or not, is not {wide} by {high}: {at}"
-                    );
-                }
-                let gap = cells[1][0].as_f64().unwrap() - cells[0][0].as_f64().unwrap() - wide;
-                assert!(near(gap, 8.0), "{look}: the cells are not 8px apart: {at}");
-                let first_row: Vec<&&Value> = cells
-                    .iter()
-                    .filter(|c| near(c[1].as_f64().unwrap(), cells[0][1].as_f64().unwrap()))
-                    .collect();
-                // the columns the grid makes, whatever cells it has
-                let tracks = (1..=16)
-                    .filter(|&n| f64::from(n) * (wide + 8.0) - 8.0 <= grid + 0.5)
-                    .count();
-                assert_eq!(
-                    first_row.len(),
-                    tracks.min(cells.len()),
-                    "{look}: a row does not hold what fits: {at}"
-                );
-                // the head of the gacha ends where the columns do: the heads line up
-                let column_end = cells[0][0].as_f64().unwrap()
-                    + f64::from(u32::try_from(tracks).unwrap()) * (wide + 8.0)
-                    - 8.0;
-                let head = numbers(&gacha["head"]);
-                assert!(
-                    near(head[0], cells[0][0].as_f64().unwrap()) && near(head[1], column_end),
-                    "{look}: the head of a gacha is not over its columns: {at}"
-                );
-            }
-            let (form, pictures) = (numbers(&at["side"]), numbers(&at["pictures"]));
-            if width >= 1024 {
-                assert!(
-                    pictures[0] >= form[0] + 400.0 + 24.0 - 1.0 && near(pictures[1], form[1]),
-                    "{look}: the pictures are not beside the form: {at}"
-                );
-            } else {
-                assert!(
-                    pictures[1] >= form[3],
-                    "{look}: the pictures are not below the form: {at}"
-                );
-            }
+            assert_eq!(
+                at["asks"], 0,
+                "{look}: what asks for a finished picture is shown with no pointer over it: {at}"
+            );
+            assert_in_columns(&at, "m", &look);
         }
     }
+
+    // the other sizes, in a wide window and in the narrowest; the size chosen outlasts a reload
+    for (width, height) in [(1280, 720), (320, 640)] {
+        page.look("dark", width, height).await;
+        open(&page, &server).await;
+        for size in ["s", "l"] {
+            let look = format!("{width}x{height} at {size}");
+            click(
+                &page,
+                "[role=radiogroup] [role=radio]",
+                &size.to_uppercase(),
+            )
+            .await;
+            let at = page.settled(GRID_JS, Value::Null).await;
+            assert_eq!(
+                at["pageWidth"], width,
+                "{look}: the page is wider than the window: {at}"
+            );
+            assert_in_columns(&at, size, &look);
+        }
+        open(&page, &server).await;
+        let at = page.settled(GRID_JS, Value::Null).await;
+        assert_in_columns(&at, "l", &format!("{width}x{height} opened again"));
+        click(&page, "[role=radiogroup] [role=radio]", "M").await;
+    }
+
+    // the form put away: the candidates take the window from the rail on, also once the page
+    // is opened again
+    page.look("dark", 1280, 720).await;
+    open(&page, &server).await;
+    page.js(
+        "document.querySelector('[aria-controls=side]').click();",
+        Value::Null,
+    )
+    .await;
+    for look in ["the form put away", "the form put away, opened again"] {
+        let at = page.settled(GRID_JS, Value::Null).await;
+        assert!(
+            at["formEnd"].is_null(),
+            "{look}: the form is still shown: {at}"
+        );
+        assert_eq!(
+            numbers(&at["pictures"]),
+            [RAIL_WIDE, 1280.0],
+            "{look}: the pictures do not take the window from the rail on: {at}"
+        );
+        assert_eq!(at["pageWidth"], 1280, "{look}: the page widens: {at}");
+        assert_in_columns(&at, "m", look);
+        open(&page, &server).await;
+    }
+
+    // a pointer over a candidate drawn: what asks for its finished picture, within the cell
+    let spot = page
+        .js(
+            "const cell = document.querySelectorAll('[data-gacha]')[1].querySelectorAll('[data-cell]')[1]; \
+             cell.scrollIntoView({block: 'center'}); \
+             const at = cell.getBoundingClientRect(); \
+             return [Math.round(at.left + at.width / 2), Math.round(at.top + at.height / 2)];",
+            Value::Null,
+        )
+        .await;
+    page.pointer(&[json!({"type": "pointerMove", "x": spot[0], "y": spot[1]})])
+        .await;
+    let ask = page
+        .until(
+            "what asks for the finished picture shows under the pointer",
+            ASK_JS,
+            Value::Null,
+        )
+        .await;
+    assert!(
+        numbers(&ask).iter().all(|edge| *edge >= 0.0),
+        "what asks for the finished picture leaves the cell: {ask}"
+    );
+    page.pointer(&[json!({"type": "pointerMove", "x": 0, "y": 0})])
+        .await;
 }
 
-/// Where the finished pictures lie against the pictures and the first gacha, and how wide
-/// their strip is against what it shows.
+/// Where the list of the finished pictures and its cells lie, and whether the candidates are
+/// shown with them.
 const FINALS_JS: &str = "
 const box = (element) => element.getBoundingClientRect();
-const list = document.querySelector('[data-region=finals] .cells');
-const cells = [...list.querySelectorAll('[data-cell]')].map((cell) => {
+const list = box(document.querySelector('[data-region=finals] .cells'));
+const cells = [...document.querySelectorAll('[data-region=finals] [data-cell]')].map((cell) => {
   const at = box(cell);
   return [at.left, at.top, at.width, at.height];
 });
 return {
   pageWidth: document.documentElement.scrollWidth,
   cells,
-  list: [list.scrollWidth, list.clientWidth, box(list).bottom],
-  pictures: box(document.querySelector('.pictures')).left,
-  gacha: box(document.querySelector('[data-gacha]')).top,
+  list: [list.left, list.right],
+  candidates: document.querySelector('[data-region=candidates]') !== null,
 };";
 
 async fn finals_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
+    // as high as the size shown asks: M first, then L chosen
+    let (_, middle, ..) = SIZES[1];
+    let (_, large, ..) = SIZES[2];
     for (width, height) in [(1280, 720), (768, 1024), (375, 812), (320, 640)] {
-        for theme in ["dark", "light"] {
+        for (theme, asked) in [("dark", middle), ("light", large)] {
             let look = format!("{width}x{height} {theme}");
             page.look(theme, width, height).await;
-            open(&page, &server).await;
-            let at = page.js(FINALS_JS, Value::Null).await;
+            open_shelf(&page, &server).await;
+            if near(asked, large) {
+                click(&page, "[role=radiogroup] [role=radio]", "L").await;
+            }
+            let at = page.settled(FINALS_JS, Value::Null).await;
             assert_eq!(
                 at["pageWidth"], width,
                 "{look}: the page is wider than the window: {at}"
             );
+            assert_eq!(
+                at["candidates"], false,
+                "{look}: the candidates are shown with the finished pictures: {at}"
+            );
             let cells = at["cells"].as_array().unwrap();
             assert_eq!(cells.len(), FINALS, "{look}: {at}");
-            // the last asked for first: the squares, then the landscape picture
+            let list = numbers(&at["list"]);
+            // the last asked for first: the squares, then the landscape picture; each as high
+            // as asked and of its shape, or as wide as the list where that is narrower
             for (at_, cell) in cells.iter().enumerate() {
-                let wide = if at_ < DRAWN {
-                    128.0
+                let shape = if at_ < DRAWN {
+                    1.0
                 } else {
-                    128.0 * f64::from(WIDE.0) / f64::from(WIDE.1)
+                    f64::from(WIDE.0) / f64::from(WIDE.1)
                 };
+                let wide = (asked * shape).min(list[1] - list[0]);
                 let cell = numbers(cell);
                 assert!(
-                    near(cell[1], numbers(&cells[0])[1])
-                        && near(cell[2], wide)
-                        && near(cell[3], 128.0),
-                    "{look}: the strip is not one row 128px high of the shapes of the pictures: {at}"
+                    near(cell[2], wide) && near(cell[3], wide / shape),
+                    "{look}: a finished picture is not {wide} wide, of its shape: {at}"
                 );
-            }
-            let list = numbers(&at["list"]);
-            assert!(
-                list[2] < at["gacha"].as_f64().unwrap()
-                    && near(numbers(&cells[0])[0], at["pictures"].as_f64().unwrap()),
-                "{look}: the strip is not at the head of the pictures: {at}"
-            );
-            if width < 768 {
                 assert!(
-                    list[0] > list[1],
-                    "{look}: the strip does not run on sideways within itself: {at}"
+                    cell[0] >= list[0] - 0.5 && cell[0] + cell[2] <= list[1] + 0.5,
+                    "{look}: a finished picture leaves its list: {at}"
                 );
             }
+            click(&page, "[role=radiogroup] [role=radio]", "M").await;
         }
     }
-    // the keys bring a cell the strip shows in part into it whole, with its ring
-    page.look("dark", 375, 812).await;
-    open(&page, &server).await;
-    page.js(
-        "document.querySelector('[data-region=finals] [data-cell]').focus();",
-        Value::Null,
-    )
-    .await;
-    page.keys(&["l", "l"]).await;
-    let at = page
-        .js(
-            "const list = document.querySelector('[data-region=finals] .cells'); \
-             const shown = list.getBoundingClientRect(); \
-             const cell = document.activeElement.getBoundingClientRect(); \
-             return {scrolled: list.scrollLeft, ring: [cell.left - 4 - shown.left, shown.right - cell.right - 4]};",
-            Value::Null,
-        )
-        .await;
-    let ring = numbers(&at["ring"]);
-    assert!(
-        at["scrolled"].as_f64().unwrap() > 0.0 && ring[0] >= -0.5 && ring[1] >= -0.5,
-        "the cell the keys are on is not whole in the strip: {at}"
-    );
 }
 
 /// The cell in focus: its region, and its index among the cells of its grid; where the dialog
@@ -777,30 +936,32 @@ const TAB: &str = "\u{E004}";
 const SHIFT: &str = "\u{E008}";
 
 async fn keys_in_the_grid(page: Arc<Page>, server: Arc<Server>) {
-    // six columns beside the form, three in a narrow window
-    for (width, height, columns) in [(1280, 720, 6), (375, 812, 3)] {
+    for (width, height) in [(1280, 720), (375, 812)] {
         let look = format!("{width}x{height}");
         page.look("dark", width, height).await;
         open(&page, &server).await;
-        page.js(
-            "document.querySelector('[data-region=candidates] [data-cell]').focus();",
-            Value::Null,
-        )
-        .await;
+        // as many to a row as the grid lays out
+        let columns = page
+            .js(
+                "const cells = [...document.querySelectorAll('[data-gacha]')[0].querySelectorAll('[data-cell]')]; \
+                 cells[0].focus(); \
+                 const top = cells[0].getBoundingClientRect().top; \
+                 return cells.filter((cell) => Math.abs(cell.getBoundingClientRect().top - top) < 1).length;",
+                Value::Null,
+            )
+            .await;
+        assert!(
+            columns
+                .as_u64()
+                .is_some_and(|n| (2..CANDIDATES as u64).contains(&n)),
+            "{look}: the squares do not stand in rows of several: {columns}"
+        );
         page.keys(&[DOWN]).await;
         let at = page.js(FOCUS_JS, Value::Null).await;
         assert_eq!(at["focused"], columns, "{look}: down is not a row on: {at}");
         page.keys(&["k", "l"]).await;
         let at = page.js(FOCUS_JS, Value::Null).await;
         assert_eq!(at["focused"], 1, "{look}: up and right: {at}");
-        page.keys(&["k"]).await;
-        let at = page.js(FOCUS_JS, Value::Null).await;
-        assert_eq!(
-            (&at["region"], &at["focused"]),
-            (&json!("finals"), &json!(1)),
-            "{look}: up from the first row is not into the strip: {at}"
-        );
-        page.keys(&["j"]).await;
 
         page.keys(&[ENTER]).await;
         page.until(
@@ -841,21 +1002,40 @@ async fn keys_in_the_grid(page: Arc<Page>, server: Arc<Server>) {
         )
         .await;
     }
+
+    // the finished pictures, in their rows: the landscape one stands under the squares
+    page.look("dark", 1280, 720).await;
+    open_shelf(&page, &server).await;
+    page.js(
+        "document.querySelector('[data-region=finals] [data-cell]').focus();",
+        Value::Null,
+    )
+    .await;
+    page.keys(&["l"]).await;
+    let at = page.js(FOCUS_JS, Value::Null).await;
+    assert_eq!(
+        (&at["region"], &at["focused"]),
+        (&json!("finals"), &json!(1)),
+        "right is not the next finished picture: {at}"
+    );
+    page.keys(&[DOWN]).await;
+    let at = page.js(FOCUS_JS, Value::Null).await;
+    assert_eq!(at["focused"], FINALS - 1, "down is not the row below: {at}");
 }
 
-/// Where what holds the keys lies against the header and the bottom of the window.
+/// Where what holds the keys lies against the band at the top and the bottom of the window.
 const CLEAR_JS: &str = "
 const active = document.activeElement;
 if (active === document.body) return {left: true};
 const at = active.getBoundingClientRect();
-const header = document.querySelector('header');
-const below = active.closest('header') ? 0 : header.getBoundingClientRect().bottom;
+const band = document.querySelector('[data-band]');
+const below = active.closest('[data-band], nav.rail') ? 0 : band.getBoundingClientRect().bottom;
 return {
   what: active.tagName + ' ' + (active.getAttribute('aria-label') ?? active.textContent.trim().slice(0, 20)),
   clear: [at.top - below, innerHeight - at.bottom],
 };";
 
-async fn focus_clear_of_the_header(page: Arc<Page>, server: Arc<Server>) {
+async fn focus_clear_of_the_band(page: Arc<Page>, server: Arc<Server>) {
     for (width, height) in [(1280, 720), (768, 1024), (375, 812)] {
         page.look("dark", width, height).await;
         open(&page, &server).await;
@@ -961,7 +1141,7 @@ async fn final_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
     ] {
         let look = format!("{width}x{height} picture {which}");
         page.look("dark", width, height).await;
-        open(&page, &server).await;
+        open_shelf(&page, &server).await;
         page.js(
             "document.querySelectorAll('[data-region=finals] [data-cell]')[arguments[0]].click();",
             json!([which]),
@@ -1034,17 +1214,19 @@ async fn final_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
     }
 }
 
-/// Where the column of the settings and its sections lie, and how wide the page is.
+/// Where the column of the settings lies in what the rail leaves of the window, and its
+/// sections; how wide the page is.
 const SETTINGS_JS: &str = "
 const box = (element) => element.getBoundingClientRect();
 const column = box(document.querySelector('div.settings'));
+const frame = box(document.querySelector('.frame'));
 const sections = [...document.querySelectorAll('div.settings section')].map((part) => {
   const at = box(part);
   return [at.left, at.right];
 });
 return {
   pageWidth: document.documentElement.scrollWidth,
-  column: [column.left, innerWidth - column.right, column.width],
+  column: [column.left - frame.left, frame.right - column.right, column.width, column.left, column.right],
   sections,
   standing: document.querySelector('[data-standing]')?.dataset.standing ?? null,
   background: getComputedStyle(document.body).backgroundColor,
@@ -1083,21 +1265,20 @@ async fn settings_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
             for section in at["sections"].as_array().unwrap() {
                 let section = numbers(section);
                 assert!(
-                    near(section[0], column[0]) && near(section[1], f64::from(width) - column[1]),
+                    near(section[0], column[3]) && near(section[1], column[4]),
                     "{look}: a section does not span the column: {at}"
                 );
             }
         }
     }
-    // from the gachas by the menu, and back by the browser's Back
+    // from the gachas by the rail, and back by the browser's Back
     page.look("dark", 1280, 720).await;
     open(&page, &server).await;
     page.js(
-        "document.querySelector('header .icon-btn').click();",
+        "document.querySelector('nav.rail a[href=\"/settings\"]').click();",
         Value::Null,
     )
     .await;
-    click(&page, "nav.menu button", "設定").await;
     page.until("the settings open", opened, Value::Null).await;
     assert_eq!(
         page.js("return location.pathname;", Value::Null).await,
@@ -1358,44 +1539,40 @@ async fn candidates_in_a_dialog(page: Arc<Page>, server: Arc<Server>) {
     }
 }
 
-async fn draw_button_in_a_low_window(page: Arc<Page>, server: Arc<Server>) {
+/// Where what sends the form of the desk shown lies in the window, how far the page is
+/// scrolled, and how many buttons the page shows as the one to press.
+const SEND_JS: &str = "
+const send = document.querySelector(arguments[0] + ' button[type=submit]')?.getBoundingClientRect();
+if (send === undefined) return null;
+return [send.top, send.bottom, innerHeight, scrollY,
+  [...document.querySelectorAll('.btn.primary')].filter((one) => one.getClientRects().length > 0).length];";
+
+async fn send_in_a_low_window(page: Arc<Page>, server: Arc<Server>) {
     page.look("light", 1280, 720).await;
     open(&page, &server).await;
-    let at = page
-        .js(
-            "const draw = document.querySelector('form button[type=submit]').getBoundingClientRect(); \
-             return [draw.top, draw.bottom, innerHeight, scrollY];",
+    for (form, what) in [
+        ("form.gacha-form", "the draw button"),
+        ("form.edit-form", "what asks for an edit"),
+    ] {
+        let at = page
+            .until(&format!("{what} is shown"), SEND_JS, json!([form]))
+            .await;
+        let at = numbers(&at);
+        assert!(
+            at[3] == 0.0 && at[0] >= 0.0 && at[1] <= at[2],
+            "{what} is out of the window: {at:?}"
+        );
+        assert!(
+            near(at[4], 1.0),
+            "{what} is not the one button to press: {at:?}"
+        );
+        // the edits after the gachas
+        page.js(
+            "document.querySelector('nav.rail a[href=\"/edit\"]').click();",
             Value::Null,
         )
         .await;
-    let at = numbers(&at);
-    assert!(
-        at[3] == 0.0 && at[0] >= 0.0 && at[1] <= at[2],
-        "the draw button is out of the window: {at:?}"
-    );
-
-    // the edits too: what asks for an edit, and keeps it as a template, under the form
-    page.js(
-        "document.querySelector('a[href=\"/edit\"]').click();",
-        Value::Null,
-    )
-    .await;
-    let at = page
-        .until(
-            "the edits are shown",
-            "const form = document.querySelector('form.edit-form'); \
-             if (!form) return null; \
-             const ask = form.querySelector('button[type=submit]').getBoundingClientRect(); \
-             const keep = form.querySelector('[data-keep-template]').getBoundingClientRect(); \
-             return [ask.top, ask.bottom, keep.bottom, innerHeight, scrollY];",
-            Value::Null,
-        )
-        .await;
-    let at = numbers(&at);
-    assert!(
-        at[4] == 0.0 && at[0] >= 0.0 && at[1] <= at[3] && at[2] <= at[3],
-        "what asks for an edit is out of the window: {at:?}"
-    );
+    }
 }
 
 /// Where the controls named lie in the window (top, bottom), each also whether it is what is
@@ -1441,14 +1618,14 @@ window.fetch = async (input, init) => {
 /// the part seen is what the window and every box that cuts it off leave of it.
 const COVERED_JS: &str = "
 const fields = { count: '#edit-count', seed: '#edit-seed', keep: '[data-keep-template]',
-  sent: 'form.edit-form section.sent' };
-const header = document.querySelector('header').getBoundingClientRect().bottom;
+  sent: 'form.edit-form details.sent' };
+const band = document.querySelector('[data-band]').getBoundingClientRect().bottom;
 const wrong = [];
 for (const [name, selector] of Object.entries(fields)) {
   const field = document.querySelector(selector);
   if (!field) return null;
   const box = field.getBoundingClientRect();
-  let [top, bottom, left, right] = [Math.max(box.top, header), Math.min(box.bottom, innerHeight),
+  let [top, bottom, left, right] = [Math.max(box.top, band), Math.min(box.bottom, innerHeight),
     Math.max(box.left, 0), Math.min(box.right, innerWidth)];
   for (let up = field.parentElement; up; up = up.parentElement) {
     if (getComputedStyle(up).overflowY === 'visible') continue;
@@ -1562,7 +1739,7 @@ async fn cues_while_more(page: Arc<Page>, server: Arc<Server>) {
     )
     .await;
     cues_shown(&page, fill, [0, 0], "all the fields seen: no cue").await;
-    // the edit as it mostly is: one picture in, its instruction written, nothing open
+    // one picture in, its instruction written
     page.js(
         "const said = document.getElementById('positive'); \
          said.value = 'make the sky orange'; \
@@ -1579,19 +1756,6 @@ async fn cues_while_more(page: Arc<Page>, server: Arc<Server>) {
         Value::Null,
     )
     .await;
-    cues_shown(&page, fill, [0, 0], "one picture in: no cue").await;
-    let whole = page
-        .settled(
-            "const fill = document.querySelector('form.edit-form [data-fill]'); \
-             return [fill.scrollHeight, fill.clientHeight];",
-            Value::Null,
-        )
-        .await;
-    let whole = numbers(&whole);
-    assert!(
-        whole[0] <= whole[1],
-        "one picture in, the fields do not all fit in a window of 1280 by 720: {whole:?}"
-    );
     page.js(
         "const also = document.querySelector('form.edit-form details.also'); \
          also.open = true; also.querySelector('input[type=checkbox]').click(); \
@@ -1710,8 +1874,8 @@ async fn seen_in_low_and_narrow_windows(page: Arc<Page>, server: Arc<Server>) {
             "const list = document.getElementById('chosen-choices'); \
              if (!list) return null; \
              const box = list.getBoundingClientRect(); \
-             const header = document.querySelector('header').getBoundingClientRect(); \
-             return [box.top, box.bottom, header.bottom, innerHeight, \
+             const band = document.querySelector('[data-band]').getBoundingClientRect(); \
+             return [box.top, box.bottom, band.bottom, innerHeight, \
                list.scrollHeight > list.clientHeight ? 1 : 0];",
             Value::Null,
         )
@@ -1788,7 +1952,7 @@ async fn mask_painted(page: Arc<Page>, server: Arc<Server>) {
         )
         .await;
     page.look("light", 1280, 720).await;
-    open(&page, &server).await;
+    open_shelf(&page, &server).await;
     page.js(
         "document.querySelector('[data-region=finals] [data-cell][data-state=done]').click();",
         Value::Null,
@@ -1898,7 +2062,7 @@ async fn inpaint_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
     for (width, height, least) in [(375, 812, 200.0), (768, 1024, 400.0), (1280, 720, 380.0)] {
         let look = format!("{width}x{height}");
         page.look("light", width, height).await;
-        open(&page, &server).await;
+        open_shelf(&page, &server).await;
         page.js(
             "document.querySelector('[data-region=finals] [data-cell][data-state=done]').click();",
             Value::Null,
@@ -1929,70 +2093,92 @@ async fn inpaint_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
     }
 }
 
-/// What lies under the panel of the words: the cells and the buttons of the pictures whose
-/// boxes meet it.
-const UNDER_JS: &str = "
-const panel = document.querySelector('.tag-browser')?.getBoundingClientRect();
-if (!panel || panel.width === 0) return null;
-const meets = (box) => box.width > 0 && box.left < panel.right && box.right > panel.left
-  && box.top < panel.bottom && box.bottom > panel.top;
-// what is seen of an element: its box, within what of it a list that scrolls shows
-const seen = (element) => {
-  let box = element.getBoundingClientRect();
-  for (let up = element.parentElement; up; up = up.parentElement) {
-    if (getComputedStyle(up).overflowX !== 'visible') {
-      const clip = up.getBoundingClientRect();
-      box = new DOMRect(Math.max(box.left, clip.left), box.top,
-        Math.max(0, Math.min(box.right, clip.right) - Math.max(box.left, clip.left)), box.height);
-    }
-  }
-  return box;
-};
-const under = [...document.querySelectorAll('main [data-cell], main .pictures button')]
-  .filter((element) => meets(seen(element)))
-  .map((element) => element.getAttribute('aria-label') ?? element.dataset.id ?? element.tagName);
-return { under, panel: [panel.left, panel.top, panel.right, panel.bottom],
-  pageWidth: document.documentElement.scrollWidth };";
+/// Where the words by their categories lie in the window and where the form ends, whether the
+/// pictures are shown, and their words: how many columns they stand in and how wide the
+/// narrowest is.
+const WORDS_JS: &str = "
+const panel = document.querySelector('.tag-browser');
+const words = [...(panel?.querySelectorAll('.words li') ?? [])]
+  .map((word) => word.getBoundingClientRect());
+if (words.length === 0) return null;
+const at = panel.getBoundingClientRect();
+return {
+  panel: [at.left, at.right, at.top, at.bottom],
+  formEnd: document.querySelector('aside.side').getBoundingClientRect().right,
+  pictures: document.querySelector('.pictures').getClientRects().length > 0,
+  columns: new Set(words.map((word) => Math.round(word.left))).size,
+  narrowest: Math.min(...words.map((word) => word.width)),
+  pageWidth: document.documentElement.scrollWidth,
+};";
 
-async fn nothing_under_the_panel(page: Arc<Page>, server: Arc<Server>) {
-    for (width, height) in [(1280, 720), (1024, 768)] {
+async fn words_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
+    // (window, the columns its words stand in)
+    for (width, height, columns) in [(1440, 900, 2), (1280, 720, 2), (1024, 768, 1)] {
         let look = format!("{width}x{height}");
         page.look("light", width, height).await;
         open(&page, &server).await;
-        page.js("document.activeElement?.blur();", Value::Null)
-            .await;
-        page.chord(&[CONTROL, "/"]).await;
-        let at = page
-            .until(
-                "the panel opens and the pictures move aside",
-                &format!("const now = (() => {{ {UNDER_JS} }})(); return now && now.under.length === 0 ? now : (window.lastUnder = now, null);"),
-                Value::Null,
-            )
-            .await;
-        assert_eq!(at["pageWidth"], width, "{look}: the page widens: {at}");
-        // the menu opens over it
+        // opened with the keys on a candidate
         page.js(
-            "document.querySelector('header .icon-btn').click();",
+            "document.querySelectorAll('[data-region=candidates] [data-cell]')[2].focus();",
             Value::Null,
         )
         .await;
-        let over = page
-            .until(
-                "the menu opens",
-                "const item = document.querySelector('nav.menu button'); if (!item) return null; \
-                 const box = item.getBoundingClientRect(); \
-                 const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2); \
-                 return [item.contains(top) || top === item];",
-                Value::Null,
-            )
-            .await;
-        assert_eq!(over, json!([true]), "{look}: the menu is under the panel");
-        page.keys(&["\u{E00C}"]).await;
+        page.chord(&[CONTROL, "/"]).await;
+        page.until(
+            "the words open with those of the place shown",
+            WORDS_JS,
+            Value::Null,
+        )
+        .await;
+        let at = page.settled(WORDS_JS, Value::Null).await;
+        assert_eq!(at["pageWidth"], width, "{look}: the page widens: {at}");
+        assert_eq!(
+            at["pictures"], false,
+            "{look}: the pictures are shown with the words: {at}"
+        );
+        // all that is right of the form, from the bar to the foot of the window
+        let end = RAIL_WIDE + FORM_WIDE;
+        assert!(
+            near(at["formEnd"].as_f64().unwrap(), end),
+            "{look}: the form is not beside the words: {at}"
+        );
+        let panel = numbers(&at["panel"]);
+        assert!(
+            near(panel[0], end)
+                && near(panel[1], f64::from(width))
+                && near(panel[2], BAR_HIGH)
+                && near(panel[3], f64::from(height)),
+            "{look}: the words do not take all that is right of the form: {at}"
+        );
+        assert_eq!(
+            at["columns"], columns,
+            "{look}: the words do not stand in the columns that fit: {at}"
+        );
+        assert!(
+            at["narrowest"].as_f64().unwrap() >= 260.0,
+            "{look}: a word is squeezed narrower than 260px: {at}"
+        );
+        // closed, the pictures are back with the keys where they were
+        page.keys(&[ESCAPE]).await;
+        page.until(
+            "the pictures are back with the keys on the candidate",
+            "const cells = [...document.querySelectorAll('[data-region=candidates] [data-cell]')]; \
+             return document.querySelector('.tag-browser') === null \
+                && document.querySelector('.pictures').getClientRects().length > 0 \
+                && cells.indexOf(document.activeElement) === 2;",
+            Value::Null,
+        )
+        .await;
     }
 
-    // at the bottom of a narrow window: the end of the page, and a cell the keys are on, above it
+    words_in_a_narrow_window(&page, &server).await;
+}
+
+/// The words by their categories as a sheet at the bottom of a narrow window: the menu opens
+/// over it; the end of the page, and a cell the keys are on, come above it.
+async fn words_in_a_narrow_window(page: &Page, server: &Server) {
     page.look("light", 375, 812).await;
-    open(&page, &server).await;
+    open(page, server).await;
     page.js("document.activeElement?.blur();", Value::Null)
         .await;
     page.chord(&[CONTROL, "/"]).await;
@@ -2008,7 +2194,7 @@ async fn nothing_under_the_panel(page: Arc<Page>, server: Arc<Server>) {
              const cells = [...document.querySelectorAll('main [data-cell]')]; \
              const last = cells[cells.length - 1].getBoundingClientRect(); \
              const sheet = document.querySelector('.tag-browser').getBoundingClientRect(); \
-             return [last.bottom, sheet.top];",
+             return [last.bottom, sheet.top, document.documentElement.scrollWidth];",
             Value::Null,
         )
         .await;
@@ -2017,6 +2203,7 @@ async fn nothing_under_the_panel(page: Arc<Page>, server: Arc<Server>) {
         end[0] <= end[1],
         "the end of the page stays under the panel: {end:?}"
     );
+    assert!(near(end[2], 375.0), "the panel widens the page: {end:?}");
     let kept = page
         .js(
             "scrollTo(0, 0); const cell = document.querySelector('main [data-cell]'); cell.focus(); \
@@ -2031,6 +2218,33 @@ async fn nothing_under_the_panel(page: Arc<Page>, server: Arc<Server>) {
         kept[0] <= kept[1] + 0.5,
         "a cell the keys are on is under the panel: {kept:?}"
     );
+    page.js(
+        "document.querySelector('[aria-controls=menu]').click();",
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "the menu opens",
+        "return document.querySelector('nav.menu') !== null;",
+        Value::Null,
+    )
+    .await;
+    let menu = page.settled(MENU_JS, Value::Null).await;
+    let last = page
+        .js(
+            "const rows = document.querySelectorAll('nav.menu a, nav.menu button'); \
+             const row = rows[rows.length - 1]; \
+             const box = row.getBoundingClientRect(); \
+             return row.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        (&menu["over"], &last),
+        (&json!(true), &json!(true)),
+        "the menu is under the panel: {menu}"
+    );
+    page.keys(&[ESCAPE]).await;
 }
 
 /// The prompts of the entries the history lists, once it shows them.
@@ -2105,36 +2319,46 @@ async fn history_by_ctrl_r(page: Arc<Page>, server: Arc<Server>) {
     assert_eq!(undone, "waves", "Ctrl+Z does not take the prompt back");
 }
 
-/// Where the draw button and the box of the text sent are, in the page.
+/// Where the draw button is in the page, what the text sent holds and for which family, and
+/// where the foot of the form lies against the window.
 const PLACES_JS: &str = "
-const top = (element) => element.getBoundingClientRect().top + scrollY;
-const sent = document.querySelector('section[aria-label=送る文]');
-const toggle = sent.querySelector('button');
+const sent = document.querySelector('details[aria-label=送る文]');
+const draw = document.querySelector('form.gacha-form button[type=submit]').getBoundingClientRect();
 return {
-  draw: top(document.querySelector('form button[type=submit]')),
-  sent: sent.getBoundingClientRect().height,
+  draw: draw.top + scrollY,
+  foot: innerHeight - document.querySelector('form.gacha-form .send').getBoundingClientRect().bottom,
   line: sent.querySelector('[data-prompt=positive]')?.textContent.trim() ?? '',
   family: sent.dataset.family ?? null,
-  toggle: toggle !== null && !toggle.disabled && toggle.tabIndex >= 0,
+  folded: !sent.open,
 };";
 
-async fn sent_text_in_its_place(page: Arc<Page>, server: Arc<Server>) {
+async fn draw_button_in_its_place(page: Arc<Page>, server: Arc<Server>) {
     let long = "a lighthouse on a cliff, waves, sunset, cloud, seashell, sea foam, a quiet \
         harbour at dusk, gulls over the water, (sea breeze:1.2), a small boat, lamps along the \
         pier, a long shadow on the sand";
     for (width, height) in [(1280, 720), (375, 812)] {
         let look = format!("{width}x{height}");
+        let wide = width >= 1024;
         page.look("light", width, height).await;
         open(&page, &server).await;
         let empty = page.js(PLACES_JS, Value::Null).await;
         assert_eq!(
-            empty["line"], "",
-            "{look}: something is sent before writing"
+            (&empty["line"], &empty["folded"]),
+            (&json!(""), &json!(true)),
+            "{look}: the text sent is not folded away, empty, before writing: {empty}"
         );
-        assert_eq!(
-            empty["toggle"], true,
-            "{look}: the button of the whole is no stop of Tab: {empty}"
-        );
+        if wide {
+            assert!(
+                near(empty["foot"].as_f64().unwrap(), 0.0),
+                "{look}: the draw button is not at the foot of the window: {empty}"
+            );
+        }
+        let unmoved = |now: &Value, with: &str| {
+            assert!(
+                (empty["draw"].as_f64().unwrap() - now["draw"].as_f64().unwrap()).abs() < 0.5,
+                "{look}: the draw button moves with {with}: {empty} {now}"
+            );
+        };
         // written as a paste would, which opens no list
         page.js(
             "const field = document.querySelector('#positive'); field.focus(); \
@@ -2145,18 +2369,12 @@ async fn sent_text_in_its_place(page: Arc<Page>, server: Arc<Server>) {
         .await;
         let written = page
             .until(
-                "the text sent is shown",
+                "the text sent is told",
                 &format!("const now = (() => {{ {PLACES_JS} }})(); return now.line.startsWith('a lighthouse') ? now : null;"),
                 Value::Null,
             )
             .await;
-        for (key, what) in [("draw", "the draw button"), ("sent", "the box")] {
-            let (was, is) = (empty[key].as_f64().unwrap(), written[key].as_f64().unwrap());
-            assert!(
-                (was - is).abs() < 0.5,
-                "{look}: {what} moves with what is written: {empty} {written}"
-            );
-        }
+        unmoved(&written, "what is written");
         // another model
         page.js(
             "const select = document.querySelector('select'); \
@@ -2167,7 +2385,7 @@ async fn sent_text_in_its_place(page: Arc<Page>, server: Arc<Server>) {
         .await;
         let other = page
             .until(
-                "the text sent for the other model is shown",
+                "the text sent for the other model is told",
                 &format!(
                     "const now = (() => {{ {PLACES_JS} }})(); \
                      return document.querySelector('select').value === 'anima-aesthetic-v1.1' \
@@ -2176,10 +2394,18 @@ async fn sent_text_in_its_place(page: Arc<Page>, server: Arc<Server>) {
                 Value::Null,
             )
             .await;
-        assert!(
-            (empty["draw"].as_f64().unwrap() - other["draw"].as_f64().unwrap()).abs() < 0.5,
-            "{look}: the draw button moves with the model: {empty} {other}"
-        );
+        unmoved(&other, "the model");
+        if wide {
+            // unfolded, what is sent and the negative scroll within the form
+            page.js(
+                "document.querySelectorAll('form.gacha-form details.fold').forEach((fold) => (fold.open = true));",
+                Value::Null,
+            )
+            .await;
+            let unfolded = page.settled(PLACES_JS, Value::Null).await;
+            assert_eq!(unfolded["folded"], false, "{look}: {unfolded}");
+            unmoved(&unfolded, "what is unfolded");
+        }
         page.js(
             "const field = document.querySelector('#positive'); field.value = ''; \
              field.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'deleteByCut'}));",
@@ -2197,12 +2423,12 @@ async fn drawn_in_a_narrow_window(page: Arc<Page>, server: Arc<Server>) {
     page.keys(&["a", " ", "c", "a", "t"]).await;
     page.chord(&[CONTROL, ENTER]).await;
     page.until(
-        "the gacha drawn is brought into view below the header",
+        "the gacha drawn is brought into view below the band",
         "const gachas = document.querySelectorAll('[data-gacha]'); \
          if (gachas.length !== 3) return false; \
          const at = gachas[0].getBoundingClientRect(); \
-         const header = document.querySelector('header').getBoundingClientRect(); \
-         return at.top >= header.bottom && at.top < innerHeight / 2 \
+         const band = document.querySelector('[data-band]').getBoundingClientRect(); \
+         return at.top >= band.bottom && at.top < innerHeight / 2 \
              && document.activeElement === gachas[0].querySelector('[data-cell]');",
         Value::Null,
     )

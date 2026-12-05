@@ -14,6 +14,7 @@ import { added, bundled, moved, taken } from "./edits";
 import { feed } from "./feed.svelte";
 import { fields } from "./fields.svelte";
 import { editsPictures, models } from "./models.svelte";
+import { panels } from "./panels.svelte";
 import { sharedLimit } from "./templating";
 
 export const EDIT_STORAGE_KEY = "image-desk:edit";
@@ -210,6 +211,8 @@ class EditDesk {
         await askEdits({ models: [model.id, ...others], ...asked });
       }
       await feed.refresh();
+      // the pictures it makes go onto the shelf: shown, where the gachas were
+      panels.views.edit = "shelf";
       return true;
     } catch (error) {
       this.refused =

@@ -18,6 +18,7 @@ import { feed } from "./lib/feed.svelte";
 import { emptyDraft } from "./lib/form";
 import { loras } from "./lib/loras.svelte";
 import { go, router } from "./lib/router.svelte";
+import { rail } from "./shell";
 
 async function opened(desk: FakeDesk) {
   vi.stubGlobal("fetch", desk.fetch);
@@ -58,27 +59,13 @@ describe("the inbox", () => {
     });
     desk.handIn("sketch-app");
     await opened(desk);
-    expect(screen.getByRole("banner").textContent).toContain("受信箱 2");
+    // told by its link in the rail, which leads to it from any screen
+    const link = () =>
+      within(rail()).getByRole("link", { name: "受信箱（2）" });
+    expect(link().textContent).toContain("2");
     go("settings");
     await screen.findByRole("heading", { name: "設定" });
-    expect(screen.getByRole("banner").textContent).toContain("受信箱 2");
-    // the header leads to it
-    await fireEvent.click(
-      within(screen.getByRole("banner")).getByRole("button", {
-        name: "受信箱 2",
-      }),
-    );
-    await screen.findByRole("heading", { name: "受信箱" });
-    expect(window.location.pathname).toBe("/inbox");
-    go("settings");
-    await screen.findByRole("heading", { name: "設定" });
-    await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
-    await fireEvent.click(
-      within(document.querySelector<HTMLElement>("nav.menu")!).getByRole(
-        "button",
-        { name: "受信箱（2）" },
-      ),
-    );
+    await fireEvent.click(link());
     await screen.findByRole("heading", { name: "受信箱" });
     expect(window.location.pathname).toBe("/inbox");
     await waitFor(() => expect(item(1)).toBeTruthy());
@@ -133,7 +120,9 @@ describe("the inbox", () => {
       labels: [sky.id, sunset.id],
     });
     await waitFor(() =>
-      expect(screen.getByRole("banner").textContent).toContain("受信箱 1"),
+      expect(
+        within(rail()).getByRole("link", { name: "受信箱（1）" }),
+      ).toBeTruthy(),
     );
   });
 

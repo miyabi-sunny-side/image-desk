@@ -137,9 +137,9 @@
   input
     min-height: 44px
     padding: var(--sp-2) var(--sp-3)
-    border: 1px solid var(--c-border)
+    border: 1px solid var(--c-border-strong)
     border-radius: var(--radius-sm)
-    background: var(--c-surface)
+    background: var(--c-input)
     color: var(--c-on-surface)
     font: inherit
 
@@ -165,7 +165,7 @@
         box-shadow: inset 2px 0 0 var(--c-accent)
 
   .fresh
-    color: var(--c-accent)
+    color: var(--c-accent-text)
     font-size: var(--fs-xs)
     font-weight: 600
 </style>

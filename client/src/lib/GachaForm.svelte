@@ -1,9 +1,10 @@
 <script lang="ts">
   import { untrack } from "svelte";
 
+  import { scrollCues } from "./cues";
   import { form } from "./draft.svelte";
+  import { SHAPES, shapeOf } from "./form";
   import Icon from "./Icon.svelte";
-  import DeskTabs from "./DeskTabs.svelte";
   import ModelPicker from "./ModelPicker.svelte";
   import { models } from "./models.svelte";
   import type { FieldId } from "./fields.svelte";
@@ -19,6 +20,15 @@
       untrack(() => form.fit(model));
     }
   });
+
+  /** The size the model chosen recommends: the shapes are taken at about its pixels. */
+  const base = $derived(
+    models.list.find((one) => one.id === models.chosen)?.recommended ?? null,
+  );
+  /** The shape the size filled in is of, if it is one of them. */
+  const shape = $derived(
+    base === null ? null : shapeOf(form.draft.width, form.draft.height, base),
+  );
 
   /** A refusal of the desk for a LoRA the prompt names: told by the prompt. */
   const loraRefusal = $derived(
@@ -39,141 +49,177 @@
   }
 </script>
 
-<form class="gacha-form" novalidate {onsubmit}>
-  <DeskTabs />
-  <ModelPicker />
-  {#if form.errors.model !== undefined}
-    <p class="error">{form.errors.model}</p>
-  {/if}
-  {#snippet browse(id: FieldId)}
-    <PromptTools {id} />
-  {/snippet}
-  <PromptField
-    id="positive"
-    label="プロンプト"
-    rows={4}
-    bind:value={form.draft.positive}
-    bind:element={form.prompt}
-    error={form.errors.positive ?? loraRefusal}
-    note={converting.failure ?? undefined}
-    aside={browse}
-    model={models.chosen}
-  />
-  <PromptField
-    id="negative"
-    label="ネガティブ"
-    rows={2}
-    bind:value={form.draft.negative}
-    aside={browse}
-  />
-  <SentPreview
-    model={models.chosen}
-    positive={form.draft.positive}
-    negative={form.draft.negative}
-  />
-  <div class="size">
-    <div class="field">
-      <label class="label" for="width">幅</label>
-      <input
-        id="width"
-        type="number"
-        inputmode="numeric"
-        min="256"
-        max="2048"
-        step="16"
-        bind:value={form.draft.width}
-        aria-invalid={form.errors.width === undefined ? undefined : "true"}
-        aria-describedby={form.errors.width === undefined
-          ? undefined
-          : "width-error"}
+{#snippet browse(id: FieldId)}
+  <PromptTools {id} />
+{/snippet}
+
+<form class="desk-form gacha-form" novalidate aria-label="ガチャ" {onsubmit}>
+  <!-- what is filled in: in a wide window it ends above what sends it, and scrolls within -->
+  <div class="fill" data-fill use:scrollCues>
+    <div class="cue top" aria-hidden="true"></div>
+    <section class="card">
+      <ModelPicker />
+      {#if form.errors.model !== undefined}
+        <p class="error">{form.errors.model}</p>
+      {/if}
+    </section>
+    <section class="card">
+      <PromptField
+        id="positive"
+        label="プロンプト"
+        rows={4}
+        bind:value={form.draft.positive}
+        bind:element={form.prompt}
+        error={form.errors.positive ?? loraRefusal}
+        note={converting.failure ?? undefined}
+        aside={browse}
+        model={models.chosen}
       />
-    </div>
-    <button
-      class="icon-btn swap"
-      type="button"
-      aria-label="縦横を入れ替える"
-      title="縦横を入れ替える"
-      onclick={() => form.swap()}
-    >
-      <Icon name="arrow-left-right" />
+      <details class="fold" data-fold="negative">
+        <summary
+          >ネガティブ{#if form.draft.negative.trim() !== ""}<span class="filled"
+              >入力あり</span
+            >{/if}</summary
+        >
+        <PromptField
+          id="negative"
+          label="ネガティブ"
+          quiet
+          rows={2}
+          bind:value={form.draft.negative}
+          aside={browse}
+        />
+      </details>
+      <SentPreview
+        model={models.chosen}
+        positive={form.draft.positive}
+        negative={form.draft.negative}
+      />
+    </section>
+    <section class="card" aria-labelledby="output-title">
+      <h2 id="output-title">出力条件</h2>
+      <div class="shapes" role="group" aria-label="縦横比">
+        {#each SHAPES as one (one.id)}
+          <button
+            type="button"
+            data-shape={one.id}
+            aria-pressed={shape === one.id}
+            disabled={base === null}
+            onclick={() => base !== null && form.shape(one.ratio, base)}
+            >{one.label}</button
+          >
+        {/each}
+      </div>
+      <div class="size">
+        <div class="field">
+          <label class="label" for="width">幅</label>
+          <input
+            id="width"
+            class="tabular-nums"
+            type="number"
+            inputmode="numeric"
+            min="256"
+            max="2048"
+            step="16"
+            bind:value={form.draft.width}
+            aria-invalid={form.errors.width === undefined ? undefined : "true"}
+            aria-describedby={form.errors.width === undefined
+              ? undefined
+              : "width-error"}
+          />
+        </div>
+        <button
+          class="icon-btn swap"
+          type="button"
+          aria-label="縦横を入れ替える"
+          title="縦横を入れ替える"
+          onclick={() => form.swap()}
+        >
+          <Icon name="arrow-left-right" />
+        </button>
+        <div class="field">
+          <label class="label" for="height">高さ</label>
+          <input
+            id="height"
+            class="tabular-nums"
+            type="number"
+            inputmode="numeric"
+            min="256"
+            max="2048"
+            step="16"
+            bind:value={form.draft.height}
+            aria-invalid={form.errors.height === undefined ? undefined : "true"}
+            aria-describedby={form.errors.height === undefined
+              ? undefined
+              : "height-error"}
+          />
+        </div>
+      </div>
+      {#if form.errors.width !== undefined}
+        <p class="error" id="width-error">{form.errors.width}</p>
+      {/if}
+      {#if form.errors.height !== undefined}
+        <p class="error" id="height-error">{form.errors.height}</p>
+      {/if}
+      <div class="more">
+        <div class="field">
+          <label class="label" for="count">枚数</label>
+          <input
+            id="count"
+            class="tabular-nums"
+            type="number"
+            inputmode="numeric"
+            min="1"
+            max="100"
+            step="1"
+            bind:value={form.draft.count}
+            aria-invalid={form.errors.count === undefined ? undefined : "true"}
+            aria-describedby={form.errors.count === undefined
+              ? undefined
+              : "count-error"}
+          />
+        </div>
+        <div class="field">
+          <label class="label" for="seed">seed</label>
+          <input
+            id="seed"
+            class="tabular-nums"
+            type="number"
+            inputmode="numeric"
+            min="0"
+            step="1"
+            placeholder="自動"
+            bind:value={form.draft.seed}
+            aria-invalid={form.errors.seed === undefined ? undefined : "true"}
+            aria-describedby={form.errors.seed === undefined
+              ? undefined
+              : "seed-error"}
+          />
+        </div>
+      </div>
+      {#if form.errors.count !== undefined}
+        <p class="error" id="count-error">{form.errors.count}</p>
+      {/if}
+      {#if form.errors.seed !== undefined}
+        <p class="error" id="seed-error">{form.errors.seed}</p>
+      {/if}
+    </section>
+    <div class="cue bottom" aria-hidden="true"></div>
+  </div>
+
+  <!-- what sends it, below what is filled in and never over it -->
+  <div class="send">
+    <button class="btn primary" type="submit" aria-busy={form.sending}>
+      {#if form.sending}<span class="spinner" aria-hidden="true"
+        ></span>{/if}ガチャを回す
     </button>
-    <div class="field">
-      <label class="label" for="height">高さ</label>
-      <input
-        id="height"
-        type="number"
-        inputmode="numeric"
-        min="256"
-        max="2048"
-        step="16"
-        bind:value={form.draft.height}
-        aria-invalid={form.errors.height === undefined ? undefined : "true"}
-        aria-describedby={form.errors.height === undefined
-          ? undefined
-          : "height-error"}
-      />
-    </div>
+    {#if form.refused !== null && loraRefusal === undefined}
+      <p class="error" role="alert">投入できませんでした: {form.refused}</p>
+    {/if}
   </div>
-  {#if form.errors.width !== undefined}
-    <p class="error" id="width-error">{form.errors.width}</p>
-  {/if}
-  {#if form.errors.height !== undefined}
-    <p class="error" id="height-error">{form.errors.height}</p>
-  {/if}
-  <div class="more">
-    <div class="field">
-      <label class="label" for="count">枚数</label>
-      <input
-        id="count"
-        type="number"
-        inputmode="numeric"
-        min="1"
-        max="100"
-        step="1"
-        bind:value={form.draft.count}
-        aria-invalid={form.errors.count === undefined ? undefined : "true"}
-        aria-describedby={form.errors.count === undefined
-          ? undefined
-          : "count-error"}
-      />
-    </div>
-    <div class="field">
-      <label class="label" for="seed">seed</label>
-      <input
-        id="seed"
-        type="number"
-        inputmode="numeric"
-        min="0"
-        step="1"
-        placeholder="自動"
-        bind:value={form.draft.seed}
-        aria-invalid={form.errors.seed === undefined ? undefined : "true"}
-        aria-describedby={form.errors.seed === undefined
-          ? undefined
-          : "seed-error"}
-      />
-    </div>
-  </div>
-  {#if form.errors.count !== undefined}
-    <p class="error" id="count-error">{form.errors.count}</p>
-  {/if}
-  {#if form.errors.seed !== undefined}
-    <p class="error" id="seed-error">{form.errors.seed}</p>
-  {/if}
-  <button class="btn primary" type="submit" aria-busy={form.sending}>
-    {#if form.sending}<span class="spinner" aria-hidden="true"></span>{/if}回す
-  </button>
-  {#if form.refused !== null && loraRefusal === undefined}
-    <p class="error" role="alert">投入できませんでした: {form.refused}</p>
-  {/if}
 </form>
 
 <style lang="sass">
-  .gacha-form
-    display: flex
-    flex-direction: column
-    gap: var(--sp-3)
-
   .field
     display: flex
     flex-direction: column
@@ -189,9 +235,9 @@
     width: 100%
     min-height: 44px
     padding: var(--sp-2) var(--sp-3)
-    border: 1px solid var(--c-border)
+    border: 1px solid var(--c-border-strong)
     border-radius: var(--radius-sm)
-    background: var(--c-surface)
+    background: var(--c-input)
     color: var(--c-on-surface)
     font: inherit
 
@@ -201,8 +247,46 @@
     &[aria-invalid="true"]
       border-color: var(--c-danger)
 
-    &::placeholder
-      color: var(--c-muted)
+  // what is written in a field that is folded away is told beside its name
+  .filled
+    padding: 0 var(--sp-2)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-full)
+    font-size: var(--fs-xs)
+    font-weight: 400
+
+  // the shapes a size is taken in, side by side; the one the size is of is pressed
+  .shapes
+    display: flex
+    flex-wrap: wrap
+    gap: var(--sp-1)
+
+    button
+      flex: 1 1 auto
+      min-height: 32px
+      padding: 0 var(--sp-2)
+      border: 1px solid var(--c-border)
+      border-radius: var(--radius-full)
+      background: transparent
+      color: var(--c-on-surface)
+      font: inherit
+      font-size: var(--fs-xs)
+      font-variant-numeric: tabular-nums
+      white-space: nowrap
+      cursor: pointer
+
+      &:hover:not(:disabled)
+        background: var(--c-hover-1)
+
+      &:disabled
+        opacity: 0.5
+        cursor: default
+
+      &[aria-pressed="true"]
+        border-color: var(--c-accent)
+        background: var(--c-accent-subtle)
+        color: var(--c-accent-text)
+        font-weight: 600
 
   .size
     display: grid
@@ -222,5 +306,4 @@
     margin: 0
     color: var(--c-danger)
     font-size: var(--fs-sm)
-
 </style>

@@ -16,6 +16,7 @@ import { feed } from "./lib/feed.svelte";
 import { emptyDraft } from "./lib/form";
 import { panels } from "./lib/panels.svelte";
 import { go, router } from "./lib/router.svelte";
+import { toScreen } from "./shell";
 
 async function opened(desk: FakeDesk) {
   vi.stubGlobal("fetch", desk.fetch);
@@ -142,10 +143,7 @@ describe("the prompt sets", () => {
       { id: 2, label: "Evening", reading: null, body: "evening, city" },
     ];
     await opened(desk);
-    await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
-    await fireEvent.click(
-      await screen.findByRole("button", { name: "プロンプトセット" }),
-    );
+    await toScreen("プロンプトセット");
     await waitFor(() => expect(router.screen).toBe("sets"));
     expect(window.location.pathname).toBe("/sets");
     await waitFor(() => expect(listed()).toEqual(["Seaside", "Evening"]));

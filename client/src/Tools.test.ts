@@ -262,7 +262,7 @@ describe("the tools and the holds of the queue", () => {
     ];
     await opened(desk);
     const notice = await screen.findByText(/待機列を止めています/);
-    // told in the header too, wherever the page is and however narrow
+    // told in the band at the top too, wherever the page is and however narrow
     expect(screen.getByRole("banner").textContent).toContain("待機列を停止中");
     const held = notice.closest<HTMLElement>("[data-held]")!;
     expect(held.textContent).toContain("renderer");
@@ -272,7 +272,7 @@ describe("the tools and the holds of the queue", () => {
     go("templates");
     await screen.findByRole("heading", { name: "型と流れ" });
     expect(screen.getByText(/待機列を止めています/)).toBeTruthy();
-    // the header leads to where it is lifted
+    // the band leads to where it is lifted
     await fireEvent.click(
       within(screen.getByRole("banner")).getByRole("button", {
         name: "待機列を停止中",

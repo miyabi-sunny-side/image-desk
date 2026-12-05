@@ -7,10 +7,12 @@ import { write } from "./editing";
 import { feed } from "./feed.svelte";
 import { fields } from "./fields.svelte";
 import { chooseModel, models } from "./models.svelte";
+import { panels } from "./panels.svelte";
 import {
   check,
   filled,
   restored,
+  shaped,
   sized,
   swapped,
   type Draft,
@@ -58,6 +60,15 @@ class Form {
 
   swap(): void {
     this.draft = swapped(this.draft);
+  }
+
+  /** Takes the size of the shape `ratio` (its width to its height), at about the pixels of
+   * `base`. */
+  shape(
+    ratio: readonly [number, number],
+    base: { width: number; height: number },
+  ): void {
+    this.draft = { ...this.draft, ...shaped(ratio, base) };
   }
 
   /** Fills the form in from a gacha of `count` drawn before, with its model, and puts the
@@ -131,6 +142,8 @@ class Form {
     this.sending = true;
     try {
       const gacha = await feed.ask(checked.asked);
+      // what was asked for is shown, where the finished pictures were
+      panels.views.gacha = "feed";
       void reveal(gacha.id);
       return true;
     } catch (error) {

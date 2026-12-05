@@ -11,10 +11,13 @@
     now,
     onopen,
     onreuse,
+    onfinal,
   }: {
     now: number;
     onopen: (id: number) => void;
     onreuse: (gacha: Gacha) => void;
+    /** Asks for the finished picture of a candidate. */
+    onfinal?: (id: number) => void;
   } = $props();
 
   /** The gacha asked to be deleted, until it is or that is called off. */
@@ -30,12 +33,13 @@
           '[data-region="candidates"] [data-cell][tabindex="0"]',
         )
       : null;
-    (to ?? deleteButton(gacha.id))?.focus();
+    (to ?? menuButton(gacha.id))?.focus();
   }
 
-  function deleteButton(id: number): HTMLElement | null {
+  /** The button of what is done with gacha `id`, where its deletion is asked for. */
+  function menuButton(id: number): HTMLElement | null {
     return document.querySelector<HTMLElement>(
-      `[data-gacha="${id}"] button[aria-label="削除"]`,
+      `[data-gacha="${id}"] [data-menu]`,
     );
   }
 
@@ -59,7 +63,7 @@
 
   function keep(gacha: Gacha) {
     deleting = null;
-    void tick().then(() => deleteButton(gacha.id)?.focus());
+    void tick().then(() => menuButton(gacha.id)?.focus());
   }
 
   // the cell the keys act on: the one last in focus while it is shown, else the first
@@ -70,7 +74,7 @@
   );
 </script>
 
-<section class="feed" data-region="candidates" aria-label="ガチャ">
+<section class="feed" data-region="candidates" aria-label="候補フィード">
   {#if feed.offline}
     <p class="notice error" role="status">
       <span class="spinner" aria-hidden="true"></span>サーバーに接続できません
@@ -112,6 +116,7 @@
         {onopen}
         onfocus={(id) => (feed.current = id)}
         {onreuse}
+        {onfinal}
         oncancel={(gacha) => void cancel(gacha)}
         ondelete={(gacha) => (deleting = gacha)}
       />
@@ -144,8 +149,13 @@
   .feed
     display: flex
     flex-direction: column
-    gap: var(--sp-5)
+    gap: var(--sp-4)
     min-width: 0
+
+    // a line between a gacha and the one before it
+    > :global(.gacha + .gacha)
+      padding-top: var(--sp-4)
+      border-top: 1px solid var(--c-border)
 
   .notice
     margin: 0

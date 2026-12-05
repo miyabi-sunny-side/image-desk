@@ -216,7 +216,7 @@
     .spinner
       margin-right: 0
 
-  // how much of the stage is done (DESIGN.md, 進み具合)
+  // how much of the stage is done (DESIGN.md, 一覧と状態)
   .bar
     height: 8px
     border-radius: var(--radius-sm)

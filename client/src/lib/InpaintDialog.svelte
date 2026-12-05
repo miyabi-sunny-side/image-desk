@@ -2,8 +2,7 @@
   // A picture of the shelf drawn again where a mask paints: the mask painted over the picture
   // with a brush and an eraser, in the picture's own pixels however small it is shown, each
   // hand undone whole; sent with its edges blurred inward, with what is drawn there, by a model
-  // of SDXL. The mask stays while the dialog does, to ask again on other terms
-  // (DESIGN.md, 一部を描き直す).
+  // of SDXL. The mask stays while the dialog does, to ask again on other terms.
   import { askInpaint, finalPicture, type Final } from "./api";
   import { feed } from "./feed.svelte";
   import Icon from "./Icon.svelte";
@@ -567,9 +566,9 @@
   select, .field input
     min-height: 44px
     padding: var(--sp-2) var(--sp-3)
-    border: 1px solid var(--c-border)
+    border: 1px solid var(--c-border-strong)
     border-radius: var(--radius-sm)
-    background: var(--c-surface)
+    background: var(--c-input)
     color: var(--c-on-surface)
     font: inherit
 

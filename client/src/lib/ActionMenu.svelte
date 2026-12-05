@@ -19,8 +19,18 @@
 
   import Icon from "./Icon.svelte";
 
-  let { label, id, choices }: { label: string; id: string; choices: Choice[] } =
-    $props();
+  let {
+    label,
+    id,
+    choices,
+    icon,
+  }: {
+    label: string;
+    id: string;
+    choices: Choice[];
+    /** The icon the button shows in the place of its name, which is read out still. */
+    icon?: string;
+  } = $props();
 
   let open = $state(false);
   let button = $state<HTMLButtonElement | undefined>();
@@ -43,7 +53,8 @@
     }
     const at = button.getBoundingClientRect();
     const top =
-      document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+      document.querySelector("[data-band]")?.getBoundingClientRect().bottom ??
+      0;
     const high = list.scrollHeight;
     const below = window.innerHeight - at.bottom - 12;
     const above = at.top - top - 12;
@@ -128,8 +139,10 @@
 
 <div class="action-menu" {onfocusout}>
   <button
-    class="btn"
+    class={icon === undefined ? "btn" : "icon-btn framed"}
     type="button"
+    aria-label={icon === undefined ? undefined : label}
+    title={icon === undefined ? undefined : label}
     aria-haspopup="true"
     aria-expanded={open}
     aria-controls={id}
@@ -138,7 +151,11 @@
     onclick={() => (open ? close() : void show(0))}
     onkeydown={onbuttonkey}
   >
-    {label}<Icon name="chevron-down" />
+    {#if icon === undefined}
+      {label}<Icon name="chevron-down" />
+    {:else}
+      <Icon name={icon} />
+    {/if}
   </button>
   {#if open}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -182,9 +199,23 @@
       align-items: center
       gap: var(--sp-1)
 
-    :global(.icon)
+    > .btn :global(.icon)
       width: 16px
       height: 16px
+
+    // an icon alone, as high as the buttons of words beside it
+    > .framed
+      width: 32px
+      height: 32px
+      border: 1px solid var(--c-border)
+      background: var(--c-surface-raised)
+
+      &:hover
+        background: var(--c-hover-1)
+
+      :global(.icon)
+        width: 18px
+        height: 18px
 
   // the choices hang from their button, over what is below, as the menu does from its own
   .choices

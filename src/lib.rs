@@ -352,6 +352,8 @@ mod tests {
         for (attribute, extension, content_type) in [
             ("src=\"", ".js", "text/javascript"),
             ("href=\"", ".css", "text/css"),
+            ("href=\"", ".svg", "image/svg+xml"),
+            ("href=\"", ".png", "image/png"),
         ] {
             let asset = html
                 .split(attribute)

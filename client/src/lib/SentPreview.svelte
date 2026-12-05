@@ -1,17 +1,14 @@
 <script lang="ts">
   // What the model chosen is sent, as the server reads the prompts (`POST /api/prompts/preview`):
   // the items it read as tags apart from the text sent as written, and whether it reads weights.
-  // The box keeps its height whatever is written, so that what lies below does not move: a
-  // line, the rest cut, the whole shown by its button.
-  import { tick } from "svelte";
-
+  // Folded away until it is asked for: its line tells the model's family and what becomes of
+  // the weights, and a LoRA that cannot be drawn with.
   import {
     previewPrompts,
     type LoraProblem,
     type Preview,
     type PromptItem,
   } from "./api";
-  import Icon from "./Icon.svelte";
   import { dictionary } from "./dictionary.svelte";
   import { familyLabel } from "./models.svelte";
   import { go } from "./router.svelte";
@@ -27,9 +24,6 @@
   const REST = 150;
 
   let preview = $state<Preview | null>(null);
-  let whole = $state(false);
-  let cut = $state(false);
-  let body = $state<HTMLElement | null>(null);
   let asked = 0;
 
   $effect(() => {
@@ -65,18 +59,6 @@
     };
   });
 
-  /** Tells whether the three lines leave some of it out. */
-  function measure() {
-    // the box may be gone by the time it is measured
-    cut = !whole && body !== null && body.scrollHeight > body.clientHeight + 1;
-  }
-
-  $effect(() => {
-    void preview;
-    void whole;
-    void tick().then(measure);
-  });
-
   const lines = $derived(
     preview === null
       ? []
@@ -94,6 +76,9 @@
           (item) => item.kind === "lora",
         ),
   );
+
+  /** Whether a LoRA named cannot be drawn with: told while the text is folded away. */
+  const unusable = $derived(named.some((lora) => lora.problem !== undefined));
 
   /** Why a LoRA cannot be drawn with, in a word. */
   const PROBLEMS: Record<LoraProblem, string> = {
@@ -144,28 +129,19 @@
   }
 </script>
 
-<svelte:window onresize={measure} />
-
-<section class="sent" aria-label="送る文" data-family={preview?.family}>
-  <div class="head">
+<details class="sent fold" aria-label="送る文" data-family={preview?.family}>
+  <summary>
     <span class="title">送る文</span>
-    <span class="about" title={about}>{about}</span>
-    {#if tags}
-      <span class="legend"><span class="tag">下線</span>＝タグ</span>
+    {#if unusable}
+      <span class="problem">使えないLoRAがあります</span>
+    {:else}
+      <span class="about" title={about}>{about}</span>
     {/if}
-    <button
-      class="icon-btn"
-      type="button"
-      aria-expanded={whole}
-      aria-controls="sent-body"
-      aria-label={whole ? "送る文をたたむ" : "送る文の全体を見る"}
-      title={whole ? "送る文をたたむ" : "送る文の全体を見る"}
-      onclick={() => (whole = !whole)}
-    >
-      <Icon name={whole ? "chevron-up" : "chevron-down"} />
-    </button>
-  </div>
-  <div class="body" id="sent-body" class:whole class:cut bind:this={body}>
+  </summary>
+  <div class="body" id="sent-body">
+    {#if tags}
+      <p class="legend"><span class="tag">下線</span>＝タグ</p>
+    {/if}
     {#if named.length > 0}
       <p class="line loras" data-loras>
         <span class="which">LoRA</span>
@@ -210,58 +186,39 @@
       </p>
     {/each}
   </div>
-</section>
+</details>
 
 <style lang="sass">
   // what is sent, small and out of the way: the pictures are what the page is for
   .sent
-    padding: 0 var(--sp-1) var(--sp-2) var(--sp-3)
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-sm)
     font-size: var(--fs-sm)
     line-height: 1.5
 
-  .head
-    display: flex
-    align-items: center
-    gap: var(--sp-2)
-    height: 28px
+  summary
     white-space: nowrap
-
-    .icon-btn
-      width: 28px
-      height: 28px
 
   .title
     flex-shrink: 0
-    font-weight: 500
 
   .about
-    flex: 1
     min-width: 0
     overflow: hidden
     text-overflow: ellipsis
-    color: var(--c-muted)
+    font-weight: 400
 
   .legend
-    flex-shrink: 0
+    margin: 0
     color: var(--c-muted)
     font-size: var(--fs-xs)
 
-  // a line whatever is written, so that the draw button stays in a low window; the whole on
-  // asking
+  // the whole of it, scrolling within where it is long
   .body
-    height: 1.5em
-    padding-right: var(--sp-2)
-    overflow: hidden
-
-    &.whole
-      height: auto
-      max-height: 50dvh
-      overflow-y: auto
-
-    &.cut
-      mask-image: linear-gradient(to right, #000 85%, transparent)
+    max-height: 40dvh
+    padding: var(--sp-2) var(--sp-3)
+    overflow-y: auto
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-input)
 
   .empty
     margin: 0

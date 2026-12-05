@@ -632,7 +632,7 @@
 
   // in the album: the star filled, in the accent
   .star[aria-pressed="true"]
-    color: var(--c-accent)
+    color: var(--c-accent-text)
 
   // the labels it bears, as small tags in a row
   .labels

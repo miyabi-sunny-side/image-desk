@@ -51,6 +51,55 @@ export function sized(draft: Draft, model: Model): Draft {
   };
 }
 
+/** The shapes a size is taken in by one press: what each is called, and its width to its
+ * height. */
+export const SHAPES = [
+  { id: "portrait", label: "縦長 2:3", ratio: [2, 3] },
+  { id: "square", label: "正方形 1:1", ratio: [1, 1] },
+  { id: "landscape", label: "横長 3:2", ratio: [3, 2] },
+  { id: "wide", label: "16:9", ratio: [16, 9] },
+] as const;
+
+export type ShapeId = (typeof SHAPES)[number]["id"];
+
+/** The sides a shape is taken on: what the models are trained on. */
+const SHAPE_STEP = 64;
+
+/** The size of the shape `ratio` (its width to its height) that holds about as many pixels as
+ * `base`, the size the model recommends, and no more: its sides on steps of 64, within what
+ * the desk draws. */
+export function shaped(
+  ratio: readonly [number, number],
+  base: { width: number; height: number },
+): { width: number; height: number } {
+  const pixels = base.width * base.height;
+  const wide = ratio[0] / ratio[1];
+  // a side that lies on a step but for the rounding of the root stays on it
+  const side = (long: number) =>
+    Math.min(
+      SIDE_MAX,
+      Math.max(SIDE_MIN, Math.floor((long + 1) / SHAPE_STEP) * SHAPE_STEP),
+    );
+  return {
+    width: side(Math.sqrt(pixels * wide)),
+    height: side(Math.sqrt(pixels / wide)),
+  };
+}
+
+/** Which of the shapes the size `width` by `height` is, for a model that recommends `base`:
+ * none for a size of one's own. */
+export function shapeOf(
+  width: number | null,
+  height: number | null,
+  base: { width: number; height: number },
+): ShapeId | null {
+  const found = SHAPES.find((shape) => {
+    const size = shaped(shape.ratio, base);
+    return size.width === width && size.height === height;
+  });
+  return found?.id ?? null;
+}
+
 /** `draft` with its size turned on its side. */
 export function swapped(draft: Draft): Draft {
   return { ...draft, width: draft.height, height: draft.width };

@@ -20,6 +20,7 @@ import { loras } from "./lib/loras.svelte";
 import { go } from "./lib/router.svelte";
 import { selection } from "./lib/selection.svelte";
 import { handOn } from "./viewing";
+import { toScreen } from "./shell";
 
 async function opened(desk: FakeDesk) {
   vi.stubGlobal("fetch", desk.fetch);
@@ -445,13 +446,7 @@ describe("the album", () => {
     const sky = desk.labeled("Sky", [a.id, b.id]);
     desk.labeled("Sea", [b.id]);
     await opened(desk);
-    await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
-    await fireEvent.click(
-      within(document.querySelector<HTMLElement>("nav.menu")!).getByRole(
-        "button",
-        { name: "アルバム" },
-      ),
-    );
+    await toScreen("アルバム");
     await screen.findByRole("heading", { name: "アルバム" });
     expect(window.location.pathname).toBe("/album");
     await waitFor(() => expect(albumCell(a.id)).toBeTruthy());

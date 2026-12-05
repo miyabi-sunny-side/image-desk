@@ -39,8 +39,7 @@
     </div>
   {:else}
     <label class="field">
-      <!-- the tabs of the desks stand where the label stood: the name stays for what reads it -->
-      <span class="label hidden">モデル</span>
+      <span class="label">モデル</span>
       <select
         value={models.chosen ?? ""}
         onchange={(event) => chooseModel(event.currentTarget.value)}
@@ -66,12 +65,12 @@
           再試行
         </button>
       </div>
-      <details>
+      <details class="fold">
         <summary>詳細</summary>
         <p class="cause">{models.comfyuiError}</p>
       </details>
     {:else if lacking.length > 0}
-      <details>
+      <details class="fold">
         <summary>未導入 {lacking.length}</summary>
         <ul>
           {#each lacking as model (model.id)}
@@ -91,14 +90,6 @@
 </section>
 
 <style lang="sass">
-  .hidden
-    position: absolute
-    width: 1px
-    height: 1px
-    overflow: hidden
-    clip-path: inset(50%)
-    white-space: nowrap
-
   .models
     display: flex
     flex-direction: column
@@ -118,9 +109,9 @@
     width: 100%
     min-height: 44px
     padding: var(--sp-2) var(--sp-3)
-    border: 1px solid var(--c-border)
+    border: 1px solid var(--c-border-strong)
     border-radius: var(--radius-sm)
-    background: var(--c-surface-raised)
+    background: var(--c-input)
     color: var(--c-on-surface)
     font: inherit
 

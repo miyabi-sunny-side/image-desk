@@ -13,6 +13,7 @@ import { FakeDesk } from "./fakeDesk";
 import { dictionary } from "./lib/dictionary.svelte";
 import { feed } from "./lib/feed.svelte";
 import { go, router } from "./lib/router.svelte";
+import { rail, toScreen } from "./shell";
 
 /** The page on `desk`, on the settings. */
 async function settings(desk: FakeDesk) {
@@ -47,33 +48,34 @@ describe("the settings", () => {
     vi.unstubAllGlobals();
   });
 
-  it("open from the menu at a path of their own, and Back goes to the gachas", async () => {
+  it("open from the rail at a path of their own, and Back goes to the gachas", async () => {
     const desk = new FakeDesk();
     vi.stubGlobal("fetch", desk.fetch);
     render(App);
     await waitFor(() =>
       expect(screen.getByRole("main").dataset.state).toBe("ready"),
     );
-    await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
-    await fireEvent.click(screen.getByRole("button", { name: "設定" }));
+    await toScreen("設定");
     const title = await screen.findByRole("heading", {
       name: "設定",
       level: 1,
     });
     expect(window.location.pathname).toBe("/settings");
     expect(document.activeElement).toBe(title);
-    expect(screen.queryByRole("button", { name: "回す" })).toBeNull();
-    // the menu tells the screen shown
-    await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
+    expect(screen.queryByRole("button", { name: "ガチャを回す" })).toBeNull();
+    // the rail tells the screen shown
     expect(
-      screen.getByRole("button", { name: "設定" }).getAttribute("aria-current"),
+      within(rail())
+        .getByRole("link", { name: "設定" })
+        .getAttribute("aria-current"),
     ).toBe("page");
-    await fireEvent.keyDown(window, { key: "Escape" });
 
     window.history.back();
     await waitFor(() => expect(router.screen).toBe("gacha"));
     expect(window.location.pathname).toBe("/");
-    expect(await screen.findByRole("button", { name: "回す" })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: "ガチャを回す" }),
+    ).toBeTruthy();
   });
 
   it("tell a dictionary not fetched as a state of its own, and fetch it, its progress told", async () => {
@@ -109,7 +111,7 @@ describe("the settings", () => {
     );
     expect(part.dataset.standing).toBe("running");
     expect(within(part).getByRole("status").textContent).toContain("分類");
-    // the header tells it on any screen
+    // the band at the top tells it on any screen
     expect(screen.getByRole("banner").textContent).toContain("辞典 取得中 30%");
     expect(
       within(part).queryByRole("button", { name: "取得" }),
@@ -123,7 +125,8 @@ describe("the settings", () => {
     });
     expect(within(part).getByText("導入済み（最新）")).toBeTruthy();
     expect(within(part).getByText("152,648 語")).toBeTruthy();
-    expect(screen.getByRole("banner").textContent).not.toContain("辞典");
+    // nothing to tell: no bar over a screen that is no desk
+    expect(screen.queryByRole("banner")).toBeNull();
     expect(
       (within(part).getByRole("button", { name: "更新" }) as HTMLButtonElement)
         .disabled,

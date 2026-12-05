@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ActionMenu from "./ActionMenu.svelte";
   import type { Gacha } from "./api";
   import CandidateCell from "./CandidateCell.svelte";
   import Icon from "./Icon.svelte";
@@ -14,6 +15,7 @@
     onreuse,
     oncancel,
     ondelete,
+    onfinal,
   }: {
     gacha: Gacha;
     /** The candidate the keys act on, if it is of this gacha. */
@@ -25,6 +27,7 @@
     onreuse: (gacha: Gacha) => void;
     oncancel: (gacha: Gacha) => void;
     ondelete: (gacha: Gacha) => void;
+    onfinal?: (id: number) => void;
   } = $props();
 
   const counted = $derived(counts(gacha.candidates));
@@ -44,7 +47,7 @@
       <h3 id="gacha-{gacha.id}-prompt" title={gacha.recipe.positive}>
         {gacha.recipe.positive}
       </h3>
-      <p class="meta">
+      <p class="meta tabular-nums">
         <span>{model}</span>
         <span>{gacha.recipe.settings.width}×{gacha.recipe.settings.height}</span
         >
@@ -67,37 +70,43 @@
     </div>
     <div class="actions">
       <button
-        class="icon-btn"
+        class="btn compact"
         type="button"
-        aria-label="条件を入力欄へ戻す"
+        data-reuse
         title="条件を入力欄へ戻す"
         onclick={() => onreuse(gacha)}
       >
-        <Icon name="undo-2" />
+        <Icon name="undo-2" />条件を戻す
       </button>
-      <button
-        class="icon-btn"
-        type="button"
-        aria-label="取り消す"
-        title="取り消す"
-        disabled={counted.open === 0}
-        onclick={() => oncancel(gacha)}
-      >
-        <Icon name="ban" />
-      </button>
-      <button
-        class="icon-btn"
-        type="button"
-        aria-label="削除"
-        title="削除"
-        onclick={() => ondelete(gacha)}
-      >
-        <Icon name="trash" />
-      </button>
+      <!-- one place for what stops it while it is drawn, and for what is done with it after -->
+      {#if counted.open > 0}
+        <button
+          class="btn compact danger"
+          type="button"
+          data-cancel
+          title="残りの下書きを中止する"
+          onclick={() => oncancel(gacha)}
+        >
+          <Icon name="ban" />中止
+        </button>
+      {:else}
+        <ActionMenu
+          label="その他の操作"
+          icon="ellipsis"
+          id="gacha-{gacha.id}-menu"
+          choices={[
+            {
+              label: "削除",
+              mark: "data-delete",
+              run: () => ondelete(gacha),
+            },
+          ]}
+        />
+      {/if}
     </div>
   </div>
   <ul
-    class="cells"
+    class="cells fit"
     style:--ratio="{gacha.recipe.settings.width} / {gacha.recipe.settings
       .height}"
   >
@@ -110,6 +119,7 @@
           current={candidate.id === current}
           {onopen}
           {onfocus}
+          {onfinal}
         />
       </li>
     {/each}
@@ -117,32 +127,22 @@
 </article>
 
 <style lang="sass">
-  // the columns of the cells are the gacha's, so that its head ends where they do
-  // (DESIGN.md, 絵の並び)
   .gacha
-    display: grid
-    grid-template-columns: repeat(auto-fill, 128px)
-    gap: var(--sp-2)
-
-  @media (max-width: 423px)
-    .gacha
-      grid-template-columns: repeat(3, minmax(0, 1fr))
-
-  .head
-    grid-column: 1 / -1
     display: flex
+    flex-direction: column
+    gap: var(--sp-2)
+    min-width: 0
+
+  // what is done with it goes under what it is where the two do not fit a row
+  .head
+    display: flex
+    flex-wrap: wrap
     align-items: flex-start
     gap: var(--sp-2)
     min-width: 0
 
-  .cells
-    grid-column: 1 / -1
-    display: grid
-    grid-template-columns: subgrid
-    row-gap: var(--sp-2)
-
   .about
-    flex: 1
+    flex: 1 1 200px
     min-width: 0
 
   h3
@@ -175,11 +175,4 @@
     display: flex
     flex-shrink: 0
     gap: var(--sp-1)
-
-  .icon-btn:disabled
-    opacity: 0.5
-    cursor: default
-
-    &:hover
-      background: transparent
 </style>

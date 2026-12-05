@@ -2,8 +2,9 @@
   // The tags by their categories, for the words one does not remember: a category or a slot of
   // it, and its words the most used first. A word chosen goes into the prompt field used last,
   // at its caret, as a candidate chosen does; a word already there is marked, and chosen again
-  // comes out. The panel stays open beside the form, so that the prompt stays in sight: over
-  // the pictures in a wide window, at the bottom of a narrow one (DESIGN.md, 語を選ぶ面).
+  // comes out. The panel stays open beside the form, so that the prompt stays in sight: in the
+  // place of the pictures in a wide window, its words in columns; at the bottom of a narrow
+  // one (DESIGN.md, 語を選ぶ面).
   import { tick } from "svelte";
 
   import {
@@ -315,10 +316,27 @@
     void tick().then(() => placeButton(to)?.focus());
   }
 
+  /** How many words a row holds, as they are laid out: one where they are not laid out. */
+  function columns(): number {
+    const all = [
+      ...(panel?.querySelectorAll<HTMLElement>("[data-word]") ?? []),
+    ];
+    const first = all[0]?.getBoundingClientRect();
+    if (first === undefined || first.width === 0) {
+      return 1;
+    }
+    return Math.max(
+      1,
+      all.filter(
+        (one) => Math.abs(one.getBoundingClientRect().top - first.top) < 1,
+      ).length,
+    );
+  }
+
   /** Moves the keys `by` words; past the last, to reading more of them. */
   function moveWord(by: number) {
     const more = panel?.querySelector<HTMLElement>("[data-more]");
-    if (by > 0 && cursor === count - 1 && more != null) {
+    if (by > 0 && cursor + by > count - 1 && more != null) {
       more.focus();
       return;
     }
@@ -391,16 +409,31 @@
         }
       }
       if (inWords) {
+        // a row up or down; along the row, and from its first word back to the places
+        const wide = columns();
         if (down || up) {
           if (target?.dataset.more !== undefined && up) {
             wordButton(cursor)?.focus();
           } else {
-            moveWord(down ? 1 : -1);
+            moveWord(down ? wide : -wide);
           }
           return true;
         }
         if (key === "h" || key === "ArrowLeft") {
-          placeButton(place)?.focus();
+          if (target?.dataset.word !== undefined && cursor % wide !== 0) {
+            moveWord(-1);
+          } else {
+            placeButton(place)?.focus();
+          }
+          return true;
+        }
+        if (
+          (key === "l" || key === "ArrowRight") &&
+          target?.dataset.word !== undefined &&
+          cursor % wide !== wide - 1 &&
+          cursor < count - 1
+        ) {
+          moveWord(1);
           return true;
         }
         if (key === "e" && target?.dataset.word !== undefined && !onLoras) {
@@ -671,34 +704,35 @@
 {/if}
 
 <style lang="sass">
-  // beside the form, never over it: over the pictures in a wide window, at the bottom of a
-  // narrow one
+  // beside the form, never over it: in the place of the pictures in a wide window, as high
+  // as the window under the bar; a sheet at the bottom of a narrow one
   .tag-browser
-    position: fixed
-    // under the header, so that its menu opens over the panel
-    z-index: 9
     display: flex
     flex-direction: column
     gap: var(--sp-2)
-    padding: var(--sp-2) var(--sp-2) 0 var(--sp-3)
-    background: var(--c-surface-raised)
     color: var(--c-on-surface)
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25)
 
     @media (min-width: 1024px)
-      top: var(--header-h)
-      right: 0
-      bottom: 0
-      width: var(--panel-w)
-      border-left: 1px solid var(--c-border)
+      position: sticky
+      top: var(--bar-h)
+      flex: 1
+      min-width: 0
+      height: calc(100dvh - var(--bar-h))
+      padding: var(--sp-3) var(--sp-3) 0 var(--sp-4)
 
     @media (max-width: 1023px)
+      position: fixed
       right: 0
       bottom: 0
       left: 0
+      // under the bar at the top, so that its menu opens over the sheet
+      z-index: 9
       height: var(--sheet-h)
+      padding: var(--sp-2) var(--sp-2) 0 var(--sp-3)
       border-top: 1px solid var(--c-border)
       border-radius: 12px 12px 0 0
+      background: var(--c-surface-raised)
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25)
 
   .head
     display: flex
@@ -730,9 +764,9 @@
       min-width: 0
       min-height: 44px
       padding: var(--sp-2) var(--sp-3)
-      border: 1px solid var(--c-border)
+      border: 1px solid var(--c-border-strong)
       border-radius: var(--radius-sm)
-      background: var(--c-surface)
+      background: var(--c-input)
       color: var(--c-on-surface)
       font: inherit
 
@@ -766,7 +800,7 @@
   .panes
     display: grid
     flex: 1
-    grid-template-columns: 9rem 1fr
+    grid-template-columns: 13rem 1fr
     min-height: 0
     border-top: 1px solid var(--c-border)
 
@@ -831,6 +865,16 @@
     li
       display: flex
       align-items: center
+      min-width: 0
+
+    // the room of a wide window is used: the words in as many columns as fit it
+    @media (min-width: 1024px)
+      padding-left: var(--sp-3)
+
+      ul
+        display: grid
+        grid-template-columns: repeat(auto-fill, minmax(260px, 1fr))
+        column-gap: var(--sp-4)
 
   .word
     display: flex
@@ -856,7 +900,7 @@
     display: inline-flex
     flex-shrink: 0
     width: 18px
-    color: var(--c-accent)
+    color: var(--c-accent-text)
 
     :global(.icon)
       width: 18px

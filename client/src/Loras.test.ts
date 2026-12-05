@@ -17,6 +17,7 @@ import { emptyDraft } from "./lib/form";
 import { loras } from "./lib/loras.svelte";
 import { panels } from "./lib/panels.svelte";
 import { go, router } from "./lib/router.svelte";
+import { toScreen } from "./shell";
 
 async function opened(desk: FakeDesk) {
   vi.stubGlobal("fetch", desk.fetch);
@@ -64,8 +65,7 @@ function rows(): string[] {
 }
 
 async function openScreen() {
-  await fireEvent.click(screen.getByRole("button", { name: "メニュー" }));
-  await fireEvent.click(await screen.findByRole("button", { name: "LoRA" }));
+  await toScreen("LoRA");
   await waitFor(() => expect(router.screen).toBe("loras"));
 }
 
@@ -343,7 +343,7 @@ describe("the LoRAs", () => {
     expect(field().value).toBe(
       "sky, <lora:sea_view:0.8>, <lora:anima_glow:0.5>, <lora:gone>",
     );
-    const sent = screen.getByRole("region", { name: "送る文" });
+    const sent = screen.getByRole("group", { name: "送る文" });
     await waitFor(() =>
       expect(sent.querySelector("[data-loras]")?.textContent).toContain(
         "sea_view 0.8",
@@ -352,6 +352,10 @@ describe("the LoRAs", () => {
     const told = sent.querySelector("[data-loras]")?.textContent ?? "";
     expect(told).toContain("anima_glow 0.5（使えない: 別の系統）");
     expect(told).toContain("gone 1（使えない: 未導入）");
+    // told while the text is folded away too
+    expect(sent.querySelector("summary")?.textContent).toContain(
+      "使えないLoRAがあります",
+    );
     expect(
       sent.querySelector("[data-prompt=positive]")?.textContent?.trim(),
       "a LoRA is not sent as text",

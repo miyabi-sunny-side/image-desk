@@ -603,12 +603,16 @@ export async function findTags(
   );
 }
 
+export type SetCategory =
+  "character" | "composition" | "pose" | "style" | "other";
+
 /** A prompt set: a prompt kept under a label, to put in by it. */
 export interface PromptSet {
   id: number;
   label: string;
   reading: string | null;
   body: string;
+  category: SetCategory;
   created: number;
   updated: number;
 }
@@ -618,10 +622,18 @@ export interface SetGiven {
   label: string;
   reading?: string;
   body: string;
+  category?: SetCategory;
 }
 
-export async function fetchSets(): Promise<PromptSet[]> {
-  const answer = await requestJson<{ sets: PromptSet[] }>("/api/sets");
+/** Result of importing built-in presets (`POST /api/sets/seed`). */
+export interface SeededSets {
+  added: number;
+  skipped: number;
+}
+
+export async function fetchSets(category?: SetCategory): Promise<PromptSet[]> {
+  const query = category === undefined ? "" : `?category=${category}`;
+  const answer = await requestJson<{ sets: PromptSet[] }>(`/api/sets${query}`);
   return answer.sets;
 }
 
@@ -636,6 +648,10 @@ export function updateSet(id: number, given: SetGiven): Promise<PromptSet> {
 
 export async function deleteSet(id: number): Promise<void> {
   await send("DELETE", `/api/sets/${id}`);
+}
+
+export function seedSets(): Promise<SeededSets> {
+  return send("POST", "/api/sets/seed");
 }
 
 /** A prompt asked for before, with what it was drawn with last. */

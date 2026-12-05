@@ -16,6 +16,8 @@
   import Icon from "./Icon.svelte";
   import { arranging } from "./keys";
   import { familyLabel, loadModels } from "./models.svelte";
+  import PresetPicker from "./PresetPicker.svelte";
+  import { togglePreset } from "./presets";
   import PromptField from "./PromptField.svelte";
   import PromptTools from "./PromptTools.svelte";
   import SentPreview from "./SentPreview.svelte";
@@ -27,6 +29,7 @@
 
   let picking = $state(false);
   let choosing = $state(false);
+  let presetsOpen = $state(false);
   /** Whether the edit is being kept as a template. */
   let keeping = $state(false);
 
@@ -128,10 +131,27 @@
     }
     write(field, pictureTag(field.value, field.selectionStart, n));
   }
+
+  function applyPreset(body: string) {
+    const field = fields.element("positive");
+    if (field === null) {
+      return;
+    }
+    const change = togglePreset(field.value, body);
+    if (change === null) {
+      return;
+    }
+    const active = document.activeElement as HTMLElement | null;
+    write(field, change);
+    active?.focus({ preventScroll: true });
+  }
 </script>
 
 {#snippet tools(id: FieldId)}
-  <PromptTools {id} />
+  <PromptTools
+    {id}
+    onpresets={id === "positive" ? () => (presetsOpen = true) : undefined}
+  />
 {/snippet}
 
 <form class="desk-form edit-form" {onsubmit} novalidate aria-label="加工">
@@ -438,6 +458,24 @@
       void chosen();
     }}
     onclose={() => void chosen()}
+  />
+{/if}
+
+{#if presetsOpen}
+  <PresetPicker
+    prompt={edit.draft.prompt}
+    family={model?.family ?? null}
+    mode="edit"
+    onapply={applyPreset}
+    onbringCharacter={(character) =>
+      edit.bring(
+        character.name,
+        character.pictures.map((picture) => picture.id),
+      )}
+    onclose={() => {
+      presetsOpen = false;
+      void backTo(".edit-form [data-presets]");
+    }}
   />
 {/if}
 

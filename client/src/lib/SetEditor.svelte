@@ -3,8 +3,15 @@
   // candidates as a prompt is. A label another set has is refused, and told so.
   import { tick, untrack } from "svelte";
 
-  import { Refused, createSet, updateSet, type PromptSet } from "./api";
+  import {
+    Refused,
+    createSet,
+    updateSet,
+    type PromptSet,
+    type SetCategory,
+  } from "./api";
   import Modal from "./Modal.svelte";
+  import { SET_CATEGORIES } from "./presets";
   import PromptField from "./PromptField.svelte";
   import { kept } from "./prompting";
 
@@ -25,6 +32,7 @@
   const start = untrack(() => ({ set, given }));
   let label = $state(start.set?.label ?? "");
   let reading = $state(start.set?.reading ?? "");
+  let category = $state<SetCategory>(start.set?.category ?? "other");
   let body = $state(start.set?.body ?? start.given);
   let errors = $state<{ label?: string; reading?: string; body?: string }>({});
   let failed = $state<string | null>(null);
@@ -75,6 +83,7 @@
     const asked = {
       label: label.trim(),
       body: kept(body),
+      category,
       ...(reading.trim() === "" ? {} : { reading: reading.trim() }),
     };
     try {
@@ -143,6 +152,14 @@
         <p class="error" id="set-reading-error">{errors.reading}</p>
       {/if}
     </div>
+    <div class="field">
+      <label class="label" for="set-category">カテゴリ</label>
+      <select id="set-category" bind:value={category}>
+        {#each SET_CATEGORIES as one (one.value)}
+          <option value={one.value}>{one.label}</option>
+        {/each}
+      </select>
+    </div>
     <PromptField
       id="set-body"
       label="中身"
@@ -180,7 +197,7 @@
     font-weight: 500
     line-height: 1.2
 
-  input
+  input, select
     min-height: 44px
     padding: var(--sp-2) var(--sp-3)
     border: 1px solid var(--c-border-strong)
@@ -192,8 +209,8 @@
     &:focus-visible
       border-color: var(--c-accent)
 
-    &[aria-invalid="true"]
-      border-color: var(--c-danger)
+  input[aria-invalid="true"]
+    border-color: var(--c-danger)
 
   .error
     margin: 0

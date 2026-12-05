@@ -730,3 +730,73 @@ async fn brackets_as_deep_as_a_prompt_can_be_are_read_at_once_and_a_longer_promp
     let (code, _) = get(&server, "/api/info").await;
     assert_eq!(code, 200, "the desk goes on");
 }
+
+#[tokio::test]
+async fn prompt_sets_support_categories_filtering_and_idempotent_preset_seeding() {
+    let home = tempfile::tempdir().unwrap();
+    let server = Server::start(home.path(), |_| {});
+
+    // Omitting category defaults to "other" for backward compatibility.
+    let (code, other) = send(
+        &server,
+        reqwest::Method::POST,
+        "/api/sets",
+        Some(json!({"label": "Legacy", "body": "sky, cloud"})),
+    )
+    .await;
+    assert_eq!(code, 201, "{other}");
+    assert_eq!(other["category"], "other");
+
+    // Explicit category on create and update.
+    let (code, comp) = send(
+        &server,
+        reqwest::Method::POST,
+        "/api/sets",
+        Some(json!({"label": "My Angle", "body": "from below", "category": "composition"})),
+    )
+    .await;
+    assert_eq!(code, 201, "{comp}");
+    assert_eq!(comp["category"], "composition");
+    let id = comp["id"].as_i64().unwrap();
+
+    let (code, updated) = send(
+        &server,
+        reqwest::Method::PUT,
+        &format!("/api/sets/{id}"),
+        Some(json!({"label": "My Angle", "body": "from below", "category": "pose"})),
+    )
+    .await;
+    assert_eq!(code, 200, "{updated}");
+    assert_eq!(updated["category"], "pose");
+
+    // Invalid category on create and query returns 400.
+    let (code, _) = send(
+        &server,
+        reqwest::Method::POST,
+        "/api/sets",
+        Some(json!({"label": "Bad", "body": "sky", "category": "bogus"})),
+    )
+    .await;
+    assert_eq!(code, 400);
+
+    let (code, _) = get(&server, "/api/sets?category=bogus").await;
+    assert_eq!(code, 400);
+
+    // Filter by category.
+    let (code, poses) = get(&server, "/api/sets?category=pose").await;
+    assert_eq!(code, 200, "{poses}");
+    assert_eq!(poses["sets"].as_array().unwrap().len(), 1);
+    assert_eq!(poses["sets"][0]["label"], "My Angle");
+
+    // Seeding built-in presets is idempotent.
+    let (code, first) = post(&server, "/api/sets/seed").await;
+    assert_eq!(code, 200, "{first}");
+    let added = first["added"].as_u64().unwrap();
+    assert!(added >= 15, "{first}");
+    assert_eq!(first["skipped"], 0);
+
+    let (code, second) = post(&server, "/api/sets/seed").await;
+    assert_eq!(code, 200, "{second}");
+    assert_eq!(second["added"], 0);
+    assert_eq!(second["skipped"], added);
+}

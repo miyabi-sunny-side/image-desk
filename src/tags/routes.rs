@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use super::Status;
 use super::characters;
 use super::lookup::{self, Detail, Of, Refused, Values};
-use super::sets::{Given, Set};
+use super::presets::Seeded;
+use super::sets::{Category, Given, Set};
 use crate::Desk;
 use crate::api::{Asking, Failure, Id, bad, unreadable};
 
@@ -37,6 +38,7 @@ pub fn routes() -> Router<Desk> {
             get(overrides).put(set_override).delete(delete_override),
         )
         .route("/sets", get(sets).post(create_set))
+        .route("/sets/seed", post(seed_sets))
         .route("/sets/{id}", put(update_set).delete(delete_set))
         .route("/characters", get(characters).post(create_character))
         .route(
@@ -223,6 +225,8 @@ struct SetGiven {
     #[serde(default)]
     reading: Option<String>,
     body: String,
+    #[serde(default)]
+    category: Category,
 }
 
 impl From<SetGiven> for Given {
@@ -231,13 +235,29 @@ impl From<SetGiven> for Given {
             label: given.label,
             reading: given.reading,
             body: given.body,
+            category: given.category,
         }
     }
 }
 
-/// `GET /api/sets`: the prompt sets, the last changed first.
-async fn sets(State(desk): State<Desk>) -> Result<Json<Value>, Failure> {
-    Ok(Json(json!({ "sets": desk.tags.sets()? })))
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetsQuery {
+    category: Option<String>,
+}
+
+/// `GET /api/sets`: the prompt sets, optionally filtered by `category`, the last changed first.
+async fn sets(
+    State(desk): State<Desk>,
+    Asking(query): Asking<SetsQuery>,
+) -> Result<Json<Value>, Failure> {
+    let category = query.category.as_deref().map(Category::parse).transpose()?;
+    Ok(Json(json!({ "sets": desk.tags.sets(category)? })))
+}
+
+/// `POST /api/sets/seed`: imports the built-in presets, skipping any already present.
+async fn seed_sets(State(desk): State<Desk>) -> Result<Json<Seeded>, Failure> {
+    Ok(Json(desk.tags.seed_sets()?))
 }
 
 /// `POST /api/sets`: keeps a prompt set, `{"label", "reading"?, "body"}`.

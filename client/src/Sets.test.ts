@@ -265,4 +265,44 @@ describe("the prompt sets", () => {
     await waitFor(() => expect(router.screen).toBe("sets"));
     expect(await screen.findByText(/セットはまだありません/)).toBeTruthy();
   });
+
+  it("saves with a category, filters by category tab, and seeds default presets", async () => {
+    const desk = new FakeDesk();
+    go("sets");
+    await opened(desk);
+    await waitFor(() => expect(router.screen).toBe("sets"));
+
+    await fireEvent.click(screen.getByRole("button", { name: "新しいセット" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "セットとして保存",
+    });
+    await fireEvent.input(screen.getByLabelText("ラベル"), {
+      target: { value: "斜め構図" },
+    });
+    await fireEvent.change(screen.getByLabelText("カテゴリ"), {
+      target: { value: "composition" },
+    });
+    await fireEvent.input(screen.getByLabelText("中身"), {
+      target: { value: "dutch angle" },
+    });
+    await fireEvent.submit(dialog.querySelector("form")!);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(desk.sets[0].category).toBe("composition");
+
+    // Seed built-in presets
+    await fireEvent.click(
+      screen.getByRole("button", { name: "定番を取り込む" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain("3件取り込み"),
+    );
+
+    // Filter by pose tab
+    await fireEvent.click(screen.getByRole("tab", { name: "ポーズ・動き" }));
+    await waitFor(() => expect(listed()).toEqual(["ピースサイン"]));
+
+    // Filter by composition tab
+    await fireEvent.click(screen.getByRole("tab", { name: "構図" }));
+    await waitFor(() => expect(listed()).toEqual(["バストアップ", "斜め構図"]));
+  });
 });

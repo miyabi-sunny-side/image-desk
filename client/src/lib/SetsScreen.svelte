@@ -3,18 +3,48 @@
   // kept. What is kept is what the candidates of a prompt offer at once.
   import { tick } from "svelte";
 
-  import { deleteSet, fetchSets, type PromptSet } from "./api";
+  import { deleteSet, fetchSets, seedSets, type PromptSet } from "./api";
   import ConfirmModal from "./ConfirmModal.svelte";
   import Icon from "./Icon.svelte";
+  import { PICKER_TABS, categoryLabel, type PresetTab } from "./presets";
+  import Segments from "./Segments.svelte";
   import SetEditor from "./SetEditor.svelte";
   import { onDate } from "./words";
 
   let sets = $state<PromptSet[]>([]);
   let reading = $state<"loading" | "ready" | "error">("loading");
+  let tab = $state<PresetTab>("all");
   /** The set being changed, null for a new one. */
   let editing = $state<PromptSet | null | undefined>(undefined);
   let removing = $state<PromptSet | null>(null);
   let failed = $state<string | null>(null);
+  let seeding = $state(false);
+  let seededNote = $state<string | null>(null);
+
+  const visible = $derived(
+    tab === "all" ? sets : sets.filter((set) => set.category === tab),
+  );
+
+  async function seed() {
+    if (seeding) {
+      return;
+    }
+    seeding = true;
+    failed = null;
+    seededNote = null;
+    try {
+      const result = await seedSets();
+      await load();
+      seededNote =
+        result.added > 0
+          ? `定番プリセットを${result.added}件取り込みました`
+          : "定番プリセットはすべて取り込み済みです";
+    } catch (error) {
+      failed = error instanceof Error ? error.message : String(error);
+    } finally {
+      seeding = false;
+    }
+  }
 
   async function load() {
     try {
@@ -66,6 +96,17 @@
     <h1 id="sets-title">プロンプトセット</h1>
     <div class="end">
       <button
+        class="btn compact"
+        type="button"
+        data-seed-sets
+        disabled={seeding}
+        aria-busy={seeding}
+        onclick={() => void seed()}
+      >
+        {#if seeding}<span class="spinner" aria-hidden="true"
+          ></span>{/if}定番を取り込む
+      </button>
+      <button
         class="btn primary compact"
         type="button"
         data-new-set
@@ -75,6 +116,18 @@
       </button>
     </div>
   </div>
+  <div class="filter-bar">
+    <Segments
+      kind="tabs"
+      label="カテゴリで絞り込む"
+      options={PICKER_TABS}
+      value={tab}
+      onchoose={(value) => (tab = value)}
+    />
+  </div>
+  {#if seededNote !== null}
+    <p class="msg" role="status">{seededNote}</p>
+  {/if}
   {#if failed !== null}
     <p class="msg error" role="alert">できませんでした: {failed}</p>
   {/if}
@@ -94,15 +147,17 @@
       セットはまだありません。プロンプトの欄で Ctrl+S
       を押すと、書いた語をセットにできます
     </p>
+  {:else if visible.length === 0}
+    <p class="msg">このカテゴリのセットはまだありません</p>
   {:else}
     <ul class="card lines">
-      {#each sets as set (set.id)}
+      {#each visible as set (set.id)}
         <li data-set={set.id}>
           <div class="text">
             <p class="name">
               {set.label}{#if set.reading !== null}<span class="reading"
                   >{set.reading}</span
-                >{/if}
+                >{/if}<span class="badge">{categoryLabel(set.category)}</span>
             </p>
             <p class="body">{set.body}</p>
             <p class="meta">{onDate(set.updated)}</p>
@@ -161,6 +216,21 @@
 {/if}
 
 <style lang="sass">
+  .filter-bar
+    display: flex
+    overflow-x: auto
+
+  .badge
+    display: inline-block
+    margin-left: var(--sp-2)
+    padding: 0 var(--sp-2)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-full)
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
+    font-weight: 400
+    vertical-align: middle
+
   .body
     display: -webkit-box
     margin: 0

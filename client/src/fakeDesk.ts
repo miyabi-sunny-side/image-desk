@@ -21,6 +21,7 @@ import type {
   Lora,
   JobState,
   Model,
+  SetCategory,
   TagDetail,
   TagProgress,
   TagStatus,
@@ -198,8 +199,13 @@ export class FakeDesk {
    * slot. */
   more: [string, string, string, string][] = [];
   /** The user's prompt sets, the last changed first. */
-  sets: { id: number; label: string; reading: string | null; body: string }[] =
-    [];
+  sets: {
+    id: number;
+    label: string;
+    reading: string | null;
+    body: string;
+    category?: SetCategory;
+  }[] = [];
   /** The history of the prompts, the last used first. */
   history: HistoryEntry[] = [];
   /** The LoRAs, the last added first, and whether more can be installed. */
@@ -1265,11 +1271,68 @@ export class FakeDesk {
       case "DELETE /api/civitai/key":
         this.civitaiKey = false;
         return new Response(null, { status: 204 });
-      case "GET /api/sets":
-        return json({ sets: this.sets.map((set) => ({ ...set, ...at(1) })) });
+      case "GET /api/sets": {
+        const category = searchParams.get("category");
+        const list = this.sets
+          .map((set) => ({
+            ...set,
+            category: set.category ?? ("other" as SetCategory),
+            ...at(1),
+          }))
+          .filter((set) => category === null || set.category === category);
+        return json({ sets: list });
+      }
+      case "POST /api/sets/seed": {
+        const defaults: {
+          label: string;
+          reading: string;
+          body: string;
+          category: SetCategory;
+        }[] = [
+          {
+            label: "バストアップ",
+            reading: "ばすとあっぷ",
+            body: "upper body, looking at viewer",
+            category: "composition",
+          },
+          {
+            label: "ピースサイン",
+            reading: "ぴーすさいん",
+            body: "peace sign, smile",
+            category: "pose",
+          },
+          {
+            label: "アニメ塗り",
+            reading: "あにめぬり",
+            body: "anime coloring, cel shading",
+            category: "style",
+          },
+        ];
+        let added = 0;
+        let skipped = 0;
+        for (const preset of defaults) {
+          if (
+            this.sets.some(
+              (set) => set.label.toLowerCase() === preset.label.toLowerCase(),
+            )
+          ) {
+            skipped += 1;
+          } else {
+            const nextId = Math.max(0, ...this.sets.map((one) => one.id)) + 1;
+            this.sets = [{ id: nextId, ...preset }, ...this.sets];
+            added += 1;
+          }
+        }
+        return json({ added, skipped });
+      }
       case "POST /api/sets":
       case "PUT /api/sets/:id": {
-        const given = body as { label: string; reading?: string; body: string };
+        const given = body as {
+          label: string;
+          reading?: string;
+          body: string;
+          category?: SetCategory;
+        };
         const editing = route.startsWith("PUT") ? id : null;
         if (
           this.sets.some(
@@ -1283,6 +1346,7 @@ export class FakeDesk {
           label: given.label,
           reading: given.reading ?? null,
           body: given.body,
+          category: given.category ?? ("other" as SetCategory),
         };
         this.sets = [set, ...this.sets.filter((one) => one.id !== set.id)];
         return json({ ...set, ...at(2) }, editing === null ? 201 : 200);

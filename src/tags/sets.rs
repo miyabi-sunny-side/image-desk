@@ -2,7 +2,7 @@
 //! reading in kana, if the user gives one) to be put into a prompt whole. A completion finds
 //! them by their label and reading as it finds tags, and puts them first.
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::characters::FoundCharacter;
 use super::dictionary::{self, Field};
@@ -15,6 +15,47 @@ type Result<T> = std::result::Result<T, Refused>;
 /// How many sets a completion holds at most, besides its tags.
 pub const MOST: usize = 5;
 
+/// The category of a prompt set.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Category {
+    Character,
+    Composition,
+    Pose,
+    Style,
+    #[default]
+    Other,
+}
+
+impl Category {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Character => "character",
+            Self::Composition => "composition",
+            Self::Pose => "pose",
+            Self::Style => "style",
+            Self::Other => "other",
+        }
+    }
+
+    /// Parses a category name from storage or query parameters.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Bad`] when `text` is not a known category.
+    pub fn parse(text: &str) -> Result<Self> {
+        match text {
+            "character" => Ok(Self::Character),
+            "composition" => Ok(Self::Composition),
+            "pose" => Ok(Self::Pose),
+            "style" => Ok(Self::Style),
+            "other" => Ok(Self::Other),
+            _ => Err(Refused::Bad(format!("category: unknown category `{text}`"))),
+        }
+    }
+}
+
 /// A prompt set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Set {
@@ -23,6 +64,7 @@ pub struct Set {
     pub reading: Option<String>,
     /// The prompt, as it was written.
     pub body: String,
+    pub category: Category,
     /// When it was made and changed last: Unix time in milliseconds.
     pub created: i64,
     pub updated: i64,
@@ -34,6 +76,7 @@ pub struct Given {
     pub label: String,
     pub reading: Option<String>,
     pub body: String,
+    pub category: Category,
 }
 
 /// A set a completion found.
@@ -59,12 +102,22 @@ pub enum Suggestion {
     Character(FoundCharacter),
 }
 
-/// The sets, the last changed first.
+/// The sets, optionally filtered by `category`, the last changed first.
 ///
 /// # Errors
 ///
 /// When the database fails.
-pub fn list(conn: &Connection) -> Result<Vec<Set>> {
+pub fn list(conn: &Connection, category: Option<Category>) -> Result<Vec<Set>> {
+    if let Some(category) = category {
+        let mut listed = conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM main.prompt_sets WHERE category = ?1 \
+             ORDER BY updated DESC, id DESC"
+        ))?;
+        let sets = listed
+            .query_map([category.as_str()], set)?
+            .collect::<rusqlite::Result<_>>()?;
+        return Ok(sets);
+    }
     let mut listed = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM main.prompt_sets ORDER BY updated DESC, id DESC"
     ))?;
@@ -75,14 +128,23 @@ pub fn list(conn: &Connection) -> Result<Vec<Set>> {
 }
 
 /// The columns of a set, as [`set`] reads them.
-const COLUMNS: &str = "id, label, reading, body, created, updated";
+const COLUMNS: &str = "id, label, reading, body, category, created, updated";
 
 fn set(row: &Row) -> rusqlite::Result<Set> {
+    let raw: String = row.get("category")?;
+    let category = Category::parse(&raw).map_err(|_| {
+        rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            format!("unknown set category `{raw}`").into(),
+        )
+    })?;
     Ok(Set {
         id: row.get("id")?,
         label: row.get("label")?,
         reading: row.get("reading")?,
         body: row.get("body")?,
+        category,
         created: row.get("created")?,
         updated: row.get("updated")?,
     })
@@ -185,11 +247,12 @@ fn keep(conn: &Connection, id: Option<i64>, given: &Given, now: i64) -> Result<S
         )));
     }
     let tx = conn.unchecked_transaction()?;
+    let category = given.category.as_str();
     let id = if let Some(id) = id {
         let changed = tx.execute(
             "UPDATE main.prompt_sets SET label = ?2, folded = ?3, reading = ?4, body = ?5, \
-             updated = ?6 WHERE id = ?1",
-            params![id, label, folded, reading, body, now],
+             category = ?6, updated = ?7 WHERE id = ?1",
+            params![id, label, folded, reading, body, category, now],
         )?;
         if changed == 0 {
             return Err(Refused::NotFound(format!("there is no set {id}")));
@@ -198,9 +261,9 @@ fn keep(conn: &Connection, id: Option<i64>, given: &Given, now: i64) -> Result<S
         id
     } else {
         tx.execute(
-            "INSERT INTO main.prompt_sets (label, folded, reading, body, created, updated) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-            params![label, folded, reading, body, now],
+            "INSERT INTO main.prompt_sets (label, folded, reading, body, category, created, updated) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![label, folded, reading, body, category, now],
         )?;
         tx.last_insert_rowid()
     };
@@ -353,6 +416,7 @@ mod tests {
             label: label.into(),
             reading: reading.map(str::to_owned),
             body: body.into(),
+            category: Category::Other,
         }
     }
 
@@ -389,12 +453,13 @@ mod tests {
                 label: "Seaside".into(),
                 reading: Some("しーさいど".into()),
                 body: "lighthouse, (ocean:1.2)".into(),
+                category: Category::Other,
                 created: 10,
                 updated: 10,
             }
         );
         let other = create(&conn, &given("いつもの背景", None, "sky, cloud"), 20).unwrap();
-        let labels: Vec<String> = list(&conn)
+        let labels: Vec<String> = list(&conn, None)
             .unwrap()
             .into_iter()
             .map(|set| set.label)
@@ -415,7 +480,7 @@ mod tests {
             (None, "lighthouse", 10, 30)
         );
         delete(&conn, other.id).unwrap();
-        assert_eq!(list(&conn).unwrap().len(), 1);
+        assert_eq!(list(&conn, None).unwrap().len(), 1);
         assert!(matches!(delete(&conn, other.id), Err(Refused::NotFound(_))));
         assert!(matches!(
             update(&conn, other.id, &given("x", None, "y"), 40),
@@ -462,7 +527,7 @@ mod tests {
                 "{wrong:?}"
             );
         }
-        assert!(list(&conn).unwrap().is_empty());
+        assert!(list(&conn, None).unwrap().is_empty());
         assert!(
             create(&conn, &given("Sky", Some("  "), "sky"), 1)
                 .unwrap()
@@ -666,6 +731,67 @@ mod tests {
             MOST,
         );
         assert_eq!(names(&merged), ["whole", "start", "a", "b", "inside"]);
+    }
+
+    #[test]
+    fn sets_are_filtered_by_category_and_keep_updated_category() {
+        let conn = desk();
+        let comp = create(
+            &conn,
+            &Given {
+                label: "Bust".into(),
+                reading: None,
+                body: "upper body".into(),
+                category: Category::Composition,
+            },
+            1,
+        )
+        .unwrap();
+        let pose = create(
+            &conn,
+            &Given {
+                label: "Sit".into(),
+                reading: None,
+                body: "sitting".into(),
+                category: Category::Pose,
+            },
+            2,
+        )
+        .unwrap();
+        assert_eq!(comp.category, Category::Composition);
+        assert_eq!(
+            list(&conn, Some(Category::Composition))
+                .unwrap()
+                .iter()
+                .map(|s| s.id)
+                .collect::<Vec<_>>(),
+            [comp.id]
+        );
+        assert_eq!(
+            list(&conn, Some(Category::Pose))
+                .unwrap()
+                .iter()
+                .map(|s| s.id)
+                .collect::<Vec<_>>(),
+            [pose.id]
+        );
+        assert!(list(&conn, Some(Category::Style)).unwrap().is_empty());
+
+        let moved = update(
+            &conn,
+            pose.id,
+            &Given {
+                label: "Sit".into(),
+                reading: None,
+                body: "sitting".into(),
+                category: Category::Style,
+            },
+            3,
+        )
+        .unwrap();
+        assert_eq!(moved.category, Category::Style);
+        assert!(list(&conn, Some(Category::Pose)).unwrap().is_empty());
+        assert_eq!(list(&conn, Some(Category::Style)).unwrap().len(), 1);
     }
 
     #[test]

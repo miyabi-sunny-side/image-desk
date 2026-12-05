@@ -404,6 +404,11 @@ const MIGRATIONS: &[&str] = &[
         (SELECT r.state FROM flow_runs r WHERE r.id = flow_run_steps.run_id)
         IN ('failed', 'cancelled');
     ",
+    // 15: the category of a prompt set, so presets are browsed by kind
+    "
+    ALTER TABLE prompt_sets ADD COLUMN category TEXT NOT NULL DEFAULT 'other'
+        CHECK (category IN ('character', 'composition', 'pose', 'style', 'other'));
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the
@@ -672,6 +677,28 @@ mod tests {
             ],
             "the one still going is told by its pictures"
         );
+    }
+
+    #[test]
+    fn existing_prompt_sets_default_to_other_category_on_migration() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..14]).unwrap();
+        conn.execute(
+            "INSERT INTO prompt_sets (label, folded, reading, body, created, updated) \
+             VALUES ('Seaside', 'seaside', NULL, 'sky, ocean', 1, 1)",
+            [],
+        )
+        .unwrap();
+        migrate(&mut conn, MIGRATIONS).unwrap();
+        let category: String = conn
+            .query_row(
+                "SELECT category FROM prompt_sets WHERE label = 'Seaside'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(category, "other");
     }
 
     #[test]

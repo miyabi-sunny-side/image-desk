@@ -1,17 +1,49 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
 
   import { scrollCues } from "./cues";
   import { form } from "./draft.svelte";
+  import { write } from "./editing";
   import { SHAPES, shapeOf } from "./form";
   import Icon from "./Icon.svelte";
   import ModelPicker from "./ModelPicker.svelte";
   import { models } from "./models.svelte";
-  import type { FieldId } from "./fields.svelte";
+  import { fields, type FieldId } from "./fields.svelte";
   import { converting } from "./convert.svelte";
+  import PresetPicker from "./PresetPicker.svelte";
+  import { togglePreset } from "./presets";
   import PromptField from "./PromptField.svelte";
   import PromptTools from "./PromptTools.svelte";
   import SentPreview from "./SentPreview.svelte";
+
+  let presetsOpen = $state(false);
+
+  const family = $derived(
+    models.list.find((one) => one.id === models.chosen)?.family ?? null,
+  );
+
+  function applyPreset(body: string) {
+    const field = fields.element("positive");
+    if (field === null) {
+      return;
+    }
+    const edit = togglePreset(field.value, body);
+    if (edit === null) {
+      return;
+    }
+    const active = document.activeElement as HTMLElement | null;
+    write(field, edit);
+    active?.focus({ preventScroll: true });
+  }
+
+  function closePresets() {
+    presetsOpen = false;
+    void tick().then(() =>
+      document
+        .querySelector<HTMLElement>(".gacha-form [data-presets]")
+        ?.focus(),
+    );
+  }
 
   // the size the chosen model recommends, once it is chosen
   $effect(() => {
@@ -50,7 +82,10 @@
 </script>
 
 {#snippet browse(id: FieldId)}
-  <PromptTools {id} />
+  <PromptTools
+    {id}
+    onpresets={id === "positive" ? () => (presetsOpen = true) : undefined}
+  />
 {/snippet}
 
 <form class="desk-form gacha-form" novalidate aria-label="ガチャ" {onsubmit}>
@@ -214,6 +249,16 @@
     {/if}
   </div>
 </form>
+
+{#if presetsOpen}
+  <PresetPicker
+    prompt={form.draft.positive}
+    {family}
+    mode="gacha"
+    onapply={applyPreset}
+    onclose={closePresets}
+  />
+{/if}
 
 <style lang="sass">
   .field

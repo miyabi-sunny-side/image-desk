@@ -9,6 +9,7 @@ pub mod dictionary;
 pub mod import;
 pub mod lookup;
 pub mod pins;
+pub mod presets;
 pub mod readings;
 pub mod restricted;
 pub mod routes;
@@ -445,8 +446,17 @@ impl Tags {
     /// # Errors
     ///
     /// When the database fails.
-    pub fn sets(&self) -> Result<Vec<Set>, Refused> {
-        sets::list(&self.db())
+    pub fn sets(&self, category: Option<sets::Category>) -> Result<Vec<Set>, Refused> {
+        sets::list(&self.db(), category)
+    }
+
+    /// See [`presets::seed`].
+    ///
+    /// # Errors
+    ///
+    /// When the database fails.
+    pub fn seed_sets(&self) -> Result<presets::Seeded, Refused> {
+        presets::seed(&self.db(), now())
     }
 
     /// See [`sets::create`].

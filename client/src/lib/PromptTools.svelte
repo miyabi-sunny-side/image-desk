@@ -10,12 +10,17 @@
   import { panels } from "./panels.svelte";
   import { router } from "./router.svelte";
 
-  let { id }: { id: FieldId } = $props();
+  let { id, onpresets }: { id: FieldId; onpresets?: () => void } = $props();
 
   const converts = $derived(id === "positive" && desk.info?.llm === true);
 </script>
 
 <span class="tools">
+  {#if id === "positive" && onpresets !== undefined}
+    <button class="convert" type="button" data-presets onclick={onpresets}>
+      プリセット
+    </button>
+  {/if}
   {#if converts}
     <button
       class="convert"
@@ -112,7 +117,11 @@
     color: var(--c-on-surface)
     font: inherit
     font-size: var(--fs-xs)
+    white-space: nowrap
     cursor: pointer
+
+    &:hover:not(:disabled)
+      background: var(--c-hover-1)
 
     &:disabled
       opacity: 0.5

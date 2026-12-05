@@ -962,7 +962,7 @@ dependencies = [
 
 [[package]]
 name = "image-desk"
-version = "0.2.15"
+version = "0.2.16"
 dependencies = [
  "axum",
  "csv",

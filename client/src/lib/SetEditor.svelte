@@ -157,7 +157,7 @@
       <button class="btn" type="button" onclick={() => onclose(null)}>
         キャンセル
       </button>
-      <button class="btn" type="submit" aria-busy={saving}>
+      <button class="btn primary" type="submit" aria-busy={saving}>
         {#if saving}<span class="spinner" aria-hidden="true"></span>{/if}保存
       </button>
     </div>

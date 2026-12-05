@@ -107,6 +107,75 @@
     width: 14px
     height: 14px
 
+// what a picture is, in a word over its cell's corner
+.cell .mark
+  position: absolute
+  left: 4px
+  bottom: 4px
+  max-width: calc(100% - 8px)
+  overflow: hidden
+  padding: 0 4px
+  border-radius: var(--radius-sm)
+  background: var(--c-surface-raised)
+  color: var(--c-on-surface)
+  font-size: var(--fs-xs)
+  font-weight: 600
+  text-overflow: ellipsis
+  white-space: nowrap
+
+// a picture chosen: an edge in the accent over it, apart from the ring of the keys outside it,
+// and its place in the order told in its corner
+.cell[aria-pressed="true"]
+  border-color: var(--c-accent)
+
+  &::after
+    position: absolute
+    inset: 0
+    border: 3px solid var(--c-accent)
+    border-radius: inherit
+    content: ""
+    pointer-events: none
+
+.cell .order
+  position: absolute
+  top: 4px
+  left: 4px
+  min-width: 20px
+  padding: 0 4px
+  border-radius: var(--radius-sm)
+  background: var(--c-accent)
+  color: var(--c-on-accent)
+  font-size: var(--fs-xs)
+  font-weight: 600
+  text-align: center
+
+// What is done with the pictures chosen stays at the foot of the window while the list goes by
+// under it: what ends choosing and how many, then the one thing they are chosen for and what else.
+.selection-bar
+  position: sticky
+  bottom: var(--sp-2)
+  z-index: 2
+  display: flex
+  flex-wrap: wrap
+  align-items: center
+  gap: var(--sp-2)
+  padding: var(--sp-2) var(--sp-3)
+  border: 1px solid var(--c-border-strong)
+  border-radius: var(--radius-md)
+  background: var(--c-surface-raised)
+
+  > .count
+    margin-right: auto
+    font-size: var(--fs-sm)
+    font-weight: 600
+
+  // in a narrow window how many has the first row, and what is done the row under it
+  @media (max-width: 479px)
+    padding: var(--sp-2)
+
+    > .count
+      flex-basis: calc(100% - 36px - var(--sp-2))
+
 // behind a picture: where it is transparent, a check of two quiet tones tells so (DESIGN.md,
 // 絵の並び). An opaque picture covers it whole.
 .checker
@@ -161,6 +230,8 @@ body
   font-family: system-ui, sans-serif
   font-size: var(--fs-lg)
   line-height: 1.6
+  // sizes, counts, seeds, times and shares keep their columns as they change
+  font-variant-numeric: tabular-nums
 
 a
   color: var(--c-link)
@@ -183,10 +254,6 @@ a
 :focus:not(:focus-visible)
   outline: none
 
-// sizes, counts, seeds, times and shares keep their columns as they change
-.tabular-nums
-  font-variant-numeric: tabular-nums
-
 // Shared component recipes (DESIGN.md, Components).
 .content
   max-width: 720px
@@ -196,6 +263,14 @@ a
 @media (min-width: 768px)
   .content
     padding: var(--sp-5) var(--sp-3)
+
+// a screen of pictures takes the width of the window
+.content.across
+  max-width: none
+
+@media (min-width: 768px)
+  .content.across
+    padding: var(--sp-4)
 
 // a group of what belongs together, a step above the page
 .card
@@ -213,6 +288,220 @@ a
   font-size: var(--fs-md)
   font-weight: 500
   line-height: 1.2
+
+// a section of a screen in its card: named at its head, with what narrows or adds to it at the
+// head's end
+.card.section
+  gap: var(--sp-3)
+
+  > h2, > .card-head > h2
+    margin: 0
+    font-size: var(--fs-lg)
+    font-weight: 600
+    line-height: 1.3
+
+  > .card-head
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    justify-content: space-between
+    gap: var(--sp-2)
+
+  // the fields of a section are named smaller than the section
+  .label
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+    font-weight: 500
+
+// A screen that is no desk (DESIGN.md, 画面の骨組み): what it is and what is done on it in one
+// row, then its sections.
+.screen
+  display: flex
+  flex-direction: column
+  gap: var(--sp-4)
+  width: 100%
+  min-width: 0
+
+// its sections lie further apart than what is within them
+.screen > .card.section + .card.section
+  margin-top: var(--sp-2)
+
+// the row at the head of a screen: its name, what narrows it, and at its end what is done on it
+// (on a row of their own, together, where the window is too narrow for one)
+.screen-bar
+  display: flex
+  flex-wrap: wrap
+  align-items: center
+  gap: var(--sp-2)
+  min-height: 36px
+
+  > h1
+    margin: 0 var(--sp-2) 0 0
+    font-size: var(--fs-xl)
+    font-weight: 600
+    line-height: 1.3
+
+    &:focus
+      outline: none
+
+  > .end
+    display: flex
+    align-items: center
+    gap: var(--sp-2)
+    margin-left: auto
+
+// The rows of a list (DESIGN.md, 一覧と状態): a hairline between them, what a row is of first,
+// what is done with it at its end.
+.lines
+  margin: 0
+  padding: 0
+  list-style: none
+
+  > li
+    display: flex
+    align-items: center
+    gap: var(--sp-2)
+    padding: var(--sp-3) 0
+    border-top: 1px solid var(--c-border-subtle)
+
+    &:first-child
+      padding-top: 0
+      border-top: none
+
+    &:last-child
+      padding-bottom: 0
+
+  > li > .text
+    display: flex
+    flex: 1
+    flex-direction: column
+    gap: 2px
+    min-width: 0
+
+  .name
+    margin: 0
+    font-size: var(--fs-md)
+    font-weight: 600
+    line-height: 1.4
+    overflow-wrap: anywhere
+
+  // how a name is read, beside it
+  .reading
+    margin-left: var(--sp-2)
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+    font-weight: 400
+
+  .meta
+    display: flex
+    flex-wrap: wrap
+    gap: 0 var(--sp-3)
+    margin: 0
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+    overflow-wrap: anywhere
+
+  .actions
+    display: flex
+    flex-shrink: 0
+    align-items: center
+
+// a card that is a list alone: its rows keep their own spacing, the first and the last as well
+.card.lines
+  gap: 0
+  padding: 0 var(--sp-3)
+
+  > li:first-child
+    padding-top: var(--sp-3)
+
+  > li:last-child
+    padding-bottom: var(--sp-3)
+
+// a line that tells where things stand: quiet, a failure in the colour of danger
+.msg
+  margin: 0
+  color: var(--c-muted)
+  font-size: var(--fs-sm)
+  overflow-wrap: anywhere
+
+  &.told
+    color: var(--c-on-surface)
+
+  &.error
+    color: var(--c-danger)
+
+  > .btn
+    margin-left: var(--sp-2)
+
+// how much of a thing is done (DESIGN.md, 一覧と状態)
+.meter
+  height: 8px
+  border-radius: var(--radius-sm)
+  background: var(--c-border)
+  overflow: hidden
+
+  > .done
+    height: 100%
+    background: var(--c-accent)
+
+// small tags in a row (the labels of a picture), each taken off by the button at its end
+.tags
+  display: flex
+  flex-wrap: wrap
+  gap: var(--sp-1)
+  margin: 0
+  padding: 0
+  list-style: none
+
+  > li
+    display: inline-flex
+    align-items: center
+    gap: var(--sp-1)
+    min-height: 28px
+    padding-left: var(--sp-2)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    font-size: var(--fs-sm)
+
+  .icon-btn
+    width: 28px
+    height: 28px
+
+// what is folded away until it is asked for: a quiet line, its mark turning as it opens
+details.fold > summary
+  display: flex
+  align-items: center
+  gap: var(--sp-2)
+  min-height: 24px
+  border-radius: var(--radius-sm)
+  color: var(--c-muted)
+  font-size: var(--fs-sm)
+  font-weight: 500
+  cursor: pointer
+
+  &::before
+    content: ""
+    flex-shrink: 0
+    width: 6px
+    height: 6px
+    margin: 0 3px 0 2px
+    border-right: 1.5px solid currentColor
+    border-bottom: 1.5px solid currentColor
+    transform: rotate(-45deg)
+    transition: transform 150ms
+
+  &::-webkit-details-marker
+    display: none
+
+  &:hover
+    color: var(--c-on-surface)
+
+details.fold[open] > summary
+  margin-bottom: var(--sp-2)
+  color: var(--c-on-surface)
+
+  &::before
+    transform: rotate(45deg)
 
 // The form of a desk in its panel (DESIGN.md, 机の画面): what is filled in, in cards, and
 // below it what sends it. In a wide window the panel is as high as the window: what is filled
@@ -237,42 +526,6 @@ a
 
   .fill > .cue.bottom
     margin-top: calc(var(--sp-3) * -1)
-
-  // what is folded away until it is asked for: a quiet line, its mark turning as it opens
-  details.fold > summary
-    display: flex
-    align-items: center
-    gap: var(--sp-2)
-    min-height: 24px
-    border-radius: var(--radius-sm)
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
-    font-weight: 500
-    cursor: pointer
-
-    &::before
-      content: ""
-      flex-shrink: 0
-      width: 6px
-      height: 6px
-      margin: 0 3px 0 2px
-      border-right: 1.5px solid currentColor
-      border-bottom: 1.5px solid currentColor
-      transform: rotate(-45deg)
-      transition: transform 150ms
-
-    &::-webkit-details-marker
-      display: none
-
-    &:hover
-      color: var(--c-on-surface)
-
-  details.fold[open] > summary
-    margin-bottom: var(--sp-2)
-    color: var(--c-on-surface)
-
-    &::before
-      transform: rotate(45deg)
 
   // the fields of a card that holds several: named smaller than the card
   .card > h2 ~ * .label
@@ -303,6 +556,10 @@ a
       border-top: 1px solid var(--c-border)
 
 .btn
+  display: inline-flex
+  align-items: center
+  justify-content: center
+  gap: var(--sp-1)
   padding: var(--sp-2) 14px
   border: 1px solid var(--c-border)
   border-radius: var(--radius-sm)
@@ -311,7 +568,11 @@ a
   font-size: var(--fs-md)
   font-weight: 500
   line-height: 1.2
+  text-decoration: none
   cursor: pointer
+
+  > .spinner
+    margin-right: var(--sp-1)
 
 .btn:hover
   background: var(--c-hover-1)
@@ -320,9 +581,13 @@ a
   opacity: 0.5
   cursor: default
 
-// the one thing a screen is for (drawing, editing, drawing again): filled with the accent
+// what is switched on: told by its edge and its face, and by aria-pressed
+.btn[aria-pressed="true"]
+  border-color: var(--c-accent)
+  background: var(--c-accent-subtle)
+
+// the one thing a screen or a dialog is for (drawing, keeping, taking): filled with the accent
 .btn.primary
-  min-height: 44px
   border-color: var(--c-accent)
   background: var(--c-accent)
   color: var(--c-on-accent)
@@ -336,11 +601,18 @@ a
     border-color: var(--c-on-accent)
     border-right-color: transparent
 
-// a button with its icon before its word, beside a heading
+// what sends the form of a desk is as high as its fields
+.desk-form .send .btn.primary
+  min-height: 44px
+
+// what a row of a list is for, said again on each row: its edge and its word in the accent,
+// never filled, so that one thing alone of the screen is
+.btn.accent
+  border-color: var(--c-accent)
+  color: var(--c-accent-text)
+
+// a button in a row of controls, with its icon before its word
 .btn.compact
-  display: inline-flex
-  align-items: center
-  gap: var(--sp-1)
   min-height: 32px
   padding: 0 var(--sp-3)
   font-size: var(--fs-sm)
@@ -373,6 +645,119 @@ a
 
 .icon-btn:hover
   background: var(--c-hover-1)
+
+.icon-btn:disabled
+  opacity: 0.5
+  cursor: default
+
+  &:hover
+    background: transparent
+
+.icon-btn[aria-pressed="true"]
+  background: var(--c-accent-subtle)
+  color: var(--c-accent-text)
+
+// what takes away, quiet until the pointer or the keys are on it
+.icon-btn.danger:hover:not(:disabled), .icon-btn.danger:focus-visible
+  background: var(--c-danger-subtle)
+  color: var(--c-danger)
+
+// Choices side by side in one frame (DESIGN.md, 操作部品): tabs, or one of a few; the one in use
+// raised and underlined.
+.segments
+  display: flex
+  flex-shrink: 0
+  padding: 2px
+  border: 1px solid var(--c-border)
+  border-radius: var(--radius-md)
+  background: var(--c-input)
+
+  button
+    min-height: 28px
+    padding: 0 var(--sp-3)
+    border: none
+    border-radius: var(--radius-sm)
+    background: transparent
+    color: var(--c-muted)
+    font: inherit
+    font-size: var(--fs-sm)
+    font-weight: 500
+    line-height: 1.2
+    white-space: nowrap
+    cursor: pointer
+
+    &:hover:not(:disabled)
+      color: var(--c-on-surface)
+
+    &:disabled
+      opacity: 0.5
+      cursor: default
+
+    &:focus-visible
+      outline-offset: -2px
+
+    &[aria-selected="true"], &[aria-checked="true"]
+      background: var(--c-surface-raised)
+      box-shadow: inset 0 -2px 0 var(--c-accent)
+      color: var(--c-on-surface)
+      font-weight: 600
+
+// how large the pictures are shown: a letter each, in squares
+.segments.sizes button
+  min-width: 28px
+  padding: 0 var(--sp-1)
+
+// a value put in at once, or a narrowing switched on: a pill, pressed while it holds
+.pill
+  display: inline-flex
+  align-items: center
+  justify-content: center
+  gap: var(--sp-1)
+  min-height: 32px
+  padding: 0 var(--sp-3)
+  border: 1px solid var(--c-border)
+  border-radius: var(--radius-full)
+  background: transparent
+  color: var(--c-on-surface)
+  font: inherit
+  font-size: var(--fs-sm)
+  white-space: nowrap
+  cursor: pointer
+  // never wider than the row it stands in: a long word is cut at its end
+  max-width: 100%
+
+  > .word
+    overflow: hidden
+    text-overflow: ellipsis
+
+  &:hover:not(:disabled)
+    background: var(--c-hover-1)
+
+  &:disabled
+    opacity: 0.5
+    cursor: default
+
+  &[aria-pressed="true"]
+    border-color: var(--c-accent)
+    background: var(--c-accent-subtle)
+    color: var(--c-accent-text)
+    font-weight: 600
+
+  // how many it narrows to
+  > .count
+    color: var(--c-muted)
+    font-weight: 400
+
+// a choice among a few in a row of controls, as high as the small buttons beside it
+select.compact
+  min-height: 32px
+  padding: 0 var(--sp-2)
+  border: 1px solid var(--c-border-strong)
+  border-radius: var(--radius-sm)
+  background: var(--c-input)
+  color: var(--c-on-surface)
+  font: inherit
+  font-size: var(--fs-sm)
 
 // The grids of pictures (DESIGN.md, 絵の並び). How large they are shown is chosen for all of
 // them (thumbs.svelte.ts): a least width of a cell, and how many of them a row holds at least

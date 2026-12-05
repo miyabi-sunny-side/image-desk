@@ -827,6 +827,7 @@
   <main
     class="content desk"
     class:gacha={onDesk(router.screen)}
+    class:across={router.screen === "shelf" || router.screen === "album"}
     class:beside={onDesk(router.screen) && panels.tags}
     data-state={desk.state}
     data-screen={router.screen}

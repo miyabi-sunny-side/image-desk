@@ -174,14 +174,18 @@
       {/if}
       <div class="actions">
         {#if detail?.override !== null && detail?.override !== undefined && name !== null}
-          <button class="btn letgo" type="button" onclick={() => void letGo()}>
+          <button
+            class="btn danger letgo"
+            type="button"
+            onclick={() => void letGo()}
+          >
             上書きを外す
           </button>
         {/if}
         <button class="btn" type="button" onclick={() => onclose(false)}>
           キャンセル
         </button>
-        <button class="btn" type="submit" aria-busy={saving}>
+        <button class="btn primary" type="submit" aria-busy={saving}>
           {#if saving}<span class="spinner" aria-hidden="true"></span>{/if}保存
         </button>
       </div>

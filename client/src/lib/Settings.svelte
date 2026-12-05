@@ -26,15 +26,17 @@
   });
 </script>
 
-<div class="settings" data-screen="settings">
-  <h1 tabindex="-1" bind:this={title}>設定</h1>
+<div class="screen settings" data-screen="settings">
+  <div class="screen-bar">
+    <h1 tabindex="-1" bind:this={title}>設定</h1>
+  </div>
   <DictionarySection />
   <OverridesSection />
   <CivitaiSection />
   <HoldSection />
-  <section class="aids" aria-labelledby="aids-title">
+  <section class="card section" aria-labelledby="aids-title">
     <h2 id="aids-title">補助</h2>
-    <ul>
+    <ul class="lines aids">
       <li>
         <button class="btn" type="button" data-open-history onclick={onhistory}
           >プロンプト履歴</button
@@ -55,61 +57,25 @@
 </div>
 
 <style lang="sass">
-  .settings
-    display: flex
-    flex-direction: column
-    gap: var(--sp-5)
-    max-width: 720px
-    margin: 0 auto
+  // what opens each, as wide as the other, then what it is; under it where the window is narrow
+  .aids > li
+    flex-wrap: wrap
+    gap: var(--sp-2) var(--sp-3)
 
-  h1
-    margin: 0
-    font-size: var(--fs-xl)
-    font-weight: 600
-    line-height: 1.3
+  .btn
+    flex-shrink: 0
+    min-width: 9em
 
-    &:focus
-      outline: none
+  .about
+    flex: 1 1 200px
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
 
-  .aids
-    display: flex
-    flex-direction: column
-    gap: var(--sp-3)
-
-    h2
-      margin: 0
-      font-size: var(--fs-xl)
-      font-weight: 600
-      line-height: 1.3
-
-    ul
-      display: flex
-      flex-direction: column
-      gap: var(--sp-2)
-      margin: 0
-      padding: 0
-      list-style: none
-
-    li
-      display: flex
-      flex-wrap: wrap
-      align-items: center
-      gap: var(--sp-2) var(--sp-3)
-
-    .btn
-      flex-shrink: 0
-      min-width: 9em
-
-    .about
-      color: var(--c-muted)
-      font-size: var(--fs-sm)
-
-    kbd
-      margin-left: var(--sp-2)
-      padding: 0 var(--sp-1)
-      border: 1px solid var(--c-border)
-      border-radius: var(--radius-sm)
-      font: inherit
-      font-size: var(--fs-xs)
-      font-variant-numeric: tabular-nums
+  kbd
+    margin-left: var(--sp-2)
+    padding: 0 var(--sp-1)
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    font: inherit
+    font-size: var(--fs-xs)
 </style>

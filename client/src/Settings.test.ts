@@ -85,10 +85,8 @@ describe("the settings", () => {
     expect(part.dataset.standing).toBe("none");
     expect(within(part).getByText("未取得")).toBeTruthy();
     expect(within(part).queryByRole("alert")).toBeNull();
-    expect(
-      (within(part).getByRole("button", { name: "削除" }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(true);
+    // nothing to remove yet: what removes it is not there
+    expect(within(part).queryByRole("button", { name: "削除" })).toBeNull();
     expect(within(part).getByText("分類")).toBeTruthy();
     expect(within(part).getByText("CC BY 4.0")).toBeTruthy();
     expect(within(part).getByText("隠す")).toBeTruthy();
@@ -127,10 +125,9 @@ describe("the settings", () => {
     expect(within(part).getByText("152,648 語")).toBeTruthy();
     // nothing to tell: no bar over a screen that is no desk
     expect(screen.queryByRole("banner")).toBeNull();
-    expect(
-      (within(part).getByRole("button", { name: "更新" }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(true);
+    // the newest is here: nothing to fetch, and what removes it is there
+    expect(within(part).queryByRole("button", { name: "更新" })).toBeNull();
+    expect(within(part).getByRole("button", { name: "削除" })).toBeTruthy();
   });
 
   it("tell a newer version, a fetch that failed and one stopped, and stop one running", async () => {

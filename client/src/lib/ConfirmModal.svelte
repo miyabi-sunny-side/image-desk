@@ -39,7 +39,4 @@
     justify-content: flex-end
     gap: var(--sp-2)
 
-  .danger
-    border-color: var(--c-danger)
-    color: var(--c-danger)
 </style>

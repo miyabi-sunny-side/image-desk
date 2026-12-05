@@ -137,33 +137,35 @@
   }
 </script>
 
-<section class="inbox" aria-labelledby="inbox-title">
-  <h1 id="inbox-title" tabindex="-1">受信箱</h1>
+<section class="screen inbox" aria-labelledby="inbox-title">
+  <div class="screen-bar">
+    <h1 id="inbox-title" tabindex="-1">受信箱</h1>
+  </div>
   {#if told !== null}
-    <p class="told" role="status">{told}</p>
+    <p class="msg told" role="status">{told}</p>
   {/if}
   {#if failed !== null}
-    <p class="error" role="alert">{failed}</p>
+    <p class="msg error" role="alert">{failed}</p>
   {/if}
   {#if reading === "loading"}
-    <p class="muted">
+    <p class="msg">
       <span class="spinner" aria-hidden="true"></span>読み込み中…
     </p>
   {:else if reading === "error"}
-    <p class="muted">
+    <p class="msg">
       読み込めませんでした
-      <button class="btn" type="button" onclick={() => void load()}
+      <button class="btn compact" type="button" onclick={() => void load()}
         >再試行</button
       >
     </p>
   {:else if items.length === 0}
-    <p class="muted">
+    <p class="msg">
       預かった絵はありません。ほかの道具が絵を預けると、ここに並びます
     </p>
   {:else}
-    <ul class="list">
+    <ul class="items">
       {#each items as item (item.id)}
-        <li data-item={item.id}>
+        <li class="card item" data-item={item.id}>
           <a class="picture" href={item.picture} target="_blank" rel="noopener">
             <img
               class="checker"
@@ -206,7 +208,7 @@
                   />アルバムに入れる</label
                 >
                 {#if labels.length > 0}
-                  <ul class="chosen-labels" aria-label="貼るラベル">
+                  <ul class="tags" aria-label="貼るラベル">
                     {#each labels as name (name)}
                       <li>
                         <span>{name}</span>
@@ -240,11 +242,7 @@
                   />加工の入力にする</label
                 >
                 <div class="row">
-                  <button
-                    class="btn primary-small"
-                    type="submit"
-                    aria-busy={busy}
-                  >
+                  <button class="btn primary" type="submit" aria-busy={busy}>
                     {#if busy}<span class="spinner" aria-hidden="true"
                       ></span>{/if}受け取る
                   </button>
@@ -259,15 +257,17 @@
                 </div>
               </form>
             {:else}
+              <!-- what the row is for in the accent, what throws it away in danger; the one
+                   filled button of the screen is that of the form a row opens -->
               <div class="row">
                 <button
-                  class="btn"
+                  class="btn accent"
                   type="button"
                   data-take
                   onclick={() => begin(item)}>受け取る…</button
                 >
                 <button
-                  class="btn"
+                  class="btn danger"
                   type="button"
                   data-throw
                   onclick={() => (throwing = item)}>捨てる</button
@@ -297,61 +297,38 @@
 {/if}
 
 <style lang="sass">
-  .inbox
+  // each picture handed in, in a card of its own
+  .items
     display: flex
     flex-direction: column
-    gap: var(--sp-4)
-    width: 100%
-    max-width: 720px
-    margin: 0 auto
-
-  h1
-    margin: 0
-    font-size: var(--fs-xl)
-    font-weight: 600
-
-    &:focus
-      outline: none
-
-  p
-    margin: 0
-
-  .muted
-    display: flex
-    align-items: center
-    gap: var(--sp-2)
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
-
-  .told
-    font-size: var(--fs-sm)
-
-  .error
-    color: var(--c-danger)
-    font-size: var(--fs-sm)
-    overflow-wrap: anywhere
-
-  .list
+    gap: var(--sp-3)
     margin: 0
     padding: 0
     list-style: none
-    border-top: 1px solid var(--c-border)
 
-    > li
-      display: flex
-      align-items: flex-start
-      gap: var(--sp-3)
-      padding: var(--sp-3) 0
-      border-bottom: 1px solid var(--c-border)
+  // the picture beside what is told of it, in every window
+  .item
+    flex-direction: row
+    align-items: flex-start
+    gap: var(--sp-3)
 
-  // the picture whole in a square of 96px, the check behind it alone
+  // the picture whole in a square, the check behind it alone
   .picture
     display: flex
     flex-shrink: 0
-    align-items: center
+    align-items: flex-start
     justify-content: center
     width: 96px
     height: 96px
+
+    // smaller in the narrowest window, for the two asks to stay side by side
+    @media (max-width: 359px)
+      width: 64px
+      height: 64px
+
+    @media (min-width: 768px)
+      width: 128px
+      height: 128px
 
     img
       display: block
@@ -366,11 +343,17 @@
     gap: var(--sp-1)
     min-width: 0
 
+  p
+    margin: 0
+
   .sender
+    font-size: var(--fs-md)
     font-weight: 600
+    line-height: 1.4
     overflow-wrap: anywhere
 
   .note
+    font-size: var(--fs-sm)
     white-space: pre-wrap
     overflow-wrap: anywhere
 
@@ -386,47 +369,21 @@
     display: flex
     flex-wrap: wrap
     gap: var(--sp-2)
-    margin-top: var(--sp-1)
+    margin-top: var(--sp-2)
 
+  // how it is taken, under a hairline within its card
   .take
     display: flex
     flex-direction: column
     gap: var(--sp-2)
-    margin-top: var(--sp-1)
-    padding: var(--sp-2) var(--sp-3)
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-sm)
+    margin-top: var(--sp-2)
+    padding-top: var(--sp-2)
+    border-top: 1px solid var(--c-border-subtle)
 
   .check
     display: inline-flex
     align-items: center
-    gap: var(--sp-1)
+    gap: var(--sp-2)
     min-height: 32px
     font-size: var(--fs-sm)
-
-  .chosen-labels
-    display: flex
-    flex-wrap: wrap
-    gap: var(--sp-1)
-    margin: 0
-    padding: 0
-    list-style: none
-
-    li
-      display: inline-flex
-      align-items: center
-      padding-left: var(--sp-2)
-      border: 1px solid var(--c-border)
-      border-radius: var(--radius-sm)
-      font-size: var(--fs-sm)
-
-    .icon-btn
-      width: 28px
-      height: 28px
-
-  .primary-small
-    border-color: var(--c-accent)
-    background: var(--c-accent)
-    color: var(--c-on-accent)
-    font-weight: 600
 </style>

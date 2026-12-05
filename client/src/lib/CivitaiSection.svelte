@@ -56,14 +56,17 @@
   }
 </script>
 
-<section class="civitai" aria-labelledby="civitai-title">
-  <h2 id="civitai-title">CivitaiのAPIキー</h2>
-  <p class="state" role="status">
-    {kept === null ? "読み込めませんでした" : kept ? "登録済み" : "未登録"}
-  </p>
+<section class="card section" aria-labelledby="civitai-title">
+  <div class="card-head">
+    <h2 id="civitai-title">CivitaiのAPIキー</h2>
+    <p class="msg" role="status">
+      {kept === null ? "読み込めませんでした" : kept ? "登録済み" : "未登録"}
+    </p>
+  </div>
   <form {onsubmit}>
     <label class="label" for="civitai-key">{kept ? "新しいキー" : "キー"}</label
     >
+    <!-- the key kept is let go of only while there is one -->
     <div class="row">
       <input
         id="civitai-key"
@@ -80,18 +83,19 @@
       >
         {#if saving}<span class="spinner" aria-hidden="true"></span>{/if}登録
       </button>
-      <button
-        class="btn"
-        type="button"
-        disabled={kept !== true}
-        onclick={() => (removing = true)}
-      >
-        削除
-      </button>
+      {#if kept === true}
+        <button
+          class="btn danger"
+          type="button"
+          onclick={() => (removing = true)}
+        >
+          削除
+        </button>
+      {/if}
     </div>
   </form>
   {#if failed !== null}
-    <p class="error" role="alert">できませんでした: {failed}</p>
+    <p class="msg error" role="alert">できませんでした: {failed}</p>
   {/if}
 </section>
 
@@ -109,31 +113,10 @@
 {/if}
 
 <style lang="sass">
-  .civitai
-    display: flex
-    flex-direction: column
-    gap: var(--sp-3)
-
-  h2
-    margin: 0
-    font-size: var(--fs-xl)
-    font-weight: 600
-    line-height: 1.3
-
-  p
-    margin: 0
-
-  .state
-    font-size: var(--fs-sm)
-
   form
     display: flex
     flex-direction: column
     gap: var(--sp-1)
-
-  .label
-    font-size: var(--fs-md)
-    font-weight: 500
 
   .row
     display: flex
@@ -150,12 +133,4 @@
     background: var(--c-input)
     color: var(--c-on-surface)
     font: inherit
-
-  .btn:disabled
-    opacity: 0.5
-    cursor: default
-
-  .error
-    color: var(--c-danger)
-    font-size: var(--fs-sm)
 </style>

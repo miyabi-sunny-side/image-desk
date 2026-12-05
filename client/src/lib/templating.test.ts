@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Flow, Run, Template } from "./api";
 import {
   fromEdit,
+  partOf,
   progress,
   sharedLimit,
   stepName,
@@ -23,6 +24,17 @@ const template = (more: Partial<Template>): Template => ({
   created: 1,
   updated: 1,
   ...more,
+});
+
+describe("the parts of the screen of the templates", () => {
+  it("are shown one at a time: the one kept, else the templates", () => {
+    expect(partOf("flows")).toBe("flows");
+    expect(partOf("runs")).toBe("runs");
+    expect(partOf("templates")).toBe("templates");
+    // nothing kept yet, or something an older page kept
+    expect(partOf(null)).toBe("templates");
+    expect(partOf("history")).toBe("templates");
+  });
 });
 
 describe("the templates", () => {

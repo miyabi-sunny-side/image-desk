@@ -124,7 +124,7 @@
     <Icon name={place.icon} />
     <span class="word">{row ? TITLES[place.screen] : place.short}</span>
     {#if place.screen === "inbox" && inbox > 0}
-      <span class="count tabular-nums" aria-hidden="true">{inbox}</span>
+      <span class="count" aria-hidden="true">{inbox}</span>
     {/if}
   </a>
 {/snippet}

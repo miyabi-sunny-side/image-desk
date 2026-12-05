@@ -203,7 +203,7 @@
           <div class="final" data-final={mark?.state ?? "none"}>
             {#if mark?.state === "done"}
               <button
-                class="btn"
+                class="btn primary"
                 type="button"
                 data-autofocus
                 onclick={() => onfinal(mark.id)}
@@ -224,7 +224,7 @@
                 {/if}本番 {stateName(mark.state)}
               </p>
               <button
-                class="btn"
+                class="btn danger"
                 type="button"
                 onclick={() => void cancelFinal(mark.id)}
               >
@@ -235,7 +235,7 @@
                 <p class="state-line error">本番 失敗</p>
               {/if}
               <button
-                class="btn"
+                class="btn primary"
                 type="button"
                 data-autofocus
                 onclick={() => void final()}
@@ -295,21 +295,11 @@
     display: flex
     gap: var(--sp-1)
 
-    .icon-btn:disabled
-      opacity: 0.5
-      cursor: default
-
   .final
     display: flex
     flex-wrap: wrap
     align-items: center
     gap: var(--sp-2)
-
-  a.btn
-    display: inline-flex
-    align-items: center
-    gap: var(--sp-1)
-    text-decoration: none
 
   .state-line
     margin: 0

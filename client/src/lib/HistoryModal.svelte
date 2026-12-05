@@ -263,7 +263,7 @@
               <Icon name="undo-2" />
             </button>
             <button
-              class="icon-btn"
+              class="icon-btn danger"
               type="button"
               tabindex={index === at ? 0 : -1}
               aria-label="履歴から消す"

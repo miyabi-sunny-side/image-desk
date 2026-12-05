@@ -46,6 +46,8 @@
     "panel-left",
     "ellipsis",
     "circle-pause",
+    "tags",
+    "maximize",
   ] as const;
 </script>
 
@@ -243,6 +245,17 @@
     <circle cx="12" cy="12" r="10" />
     <line x1="10" y1="15" x2="10" y2="9" />
     <line x1="14" y1="15" x2="14" y2="9" />
+  {:else if name === "tags"}
+    <path d="m15 5 6.3 6.3a2.4 2.4 0 0 1 0 3.4L17 19" />
+    <path
+      d="M9.586 5.586A2 2 0 0 0 8.172 5H3a1 1 0 0 0-1 1v5.172a2 2 0 0 0 .586 1.414L8.29 18.29a2.426 2.426 0 0 0 3.42 0l3.58-3.58a2.426 2.426 0 0 0 0-3.42z"
+    />
+    <circle cx="6.5" cy="9.5" r=".5" fill="currentColor" />
+  {:else if name === "maximize"}
+    <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+    <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+    <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+    <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
   {:else if name === "star" || name === "star-filled"}
     <polygon
       points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"

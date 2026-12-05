@@ -4,7 +4,7 @@
   // Some of them are chosen, in order, to do one thing with them all.
   import { tick } from "svelte";
 
-  import { finalSmall, type FinalKind, type ToolWork } from "./api";
+  import { finalSmall, type Final, type FinalKind, type ToolWork } from "./api";
   import { bundling } from "./bundling.svelte";
   import { feed } from "./feed.svelte";
   import Icon from "./Icon.svelte";
@@ -20,7 +20,8 @@
   import { toolFor, unusable, WORKS } from "./tools";
   import { working } from "./working.svelte";
   import { applying } from "./applying.svelte";
-  import { kindOf, KIND_NAMES, markOf } from "./shelf";
+  import { kindOf, KIND_NAMES, markOf, sizeOf } from "./shelf";
+  import ThumbSizes from "./ThumbSizes.svelte";
   import { stateName } from "./words";
 
   let { onopen }: { onopen: (id: number) => void } = $props();
@@ -134,6 +135,12 @@
       : (feed.finals[0]?.id ?? null),
   );
 
+  /** The shape of a picture, its width to its height: its cell is as wide as that makes it. */
+  function shape(final: Final): string {
+    const { width, height } = sizeOf(final);
+    return `${width} / ${height}`;
+  }
+
   async function more() {
     reading = true;
     failed = null;
@@ -154,11 +161,11 @@
   }
 </script>
 
-<div class="shelf-screen" data-screen="shelf">
-  <div class="head">
+<div class="screen shelf-screen" data-screen="shelf">
+  <div class="screen-bar">
     <h1 tabindex="-1" bind:this={title}>棚</h1>
     <select
-      class="kind"
+      class="compact"
       aria-label="棚の絵の種類"
       value={feed.finalKind ?? ""}
       onchange={(event) =>
@@ -173,62 +180,51 @@
         <option value={kind}>{label}</option>
       {/each}
     </select>
-    <ImportButton />
-    <button
-      class="btn small"
-      type="button"
-      aria-pressed={selection.on}
-      data-choose
-      onclick={() => (selection.on ? stopChoosing() : selection.start())}
-    >
-      選ぶ
-    </button>
+    <div class="end">
+      <ThumbSizes />
+      <ImportButton />
+      <button
+        class="btn compact"
+        type="button"
+        aria-pressed={selection.on}
+        data-choose
+        onclick={() => (selection.on ? stopChoosing() : selection.start())}
+      >
+        選ぶ
+      </button>
+    </div>
   </div>
   <HoldNotice />
   {#each imports.failures as why (why)}
-    <p class="error" role="alert">取り込めませんでした: {why}</p>
+    <p class="msg error" role="alert">取り込めませんでした: {why}</p>
   {/each}
   {#if told !== null}
-    <p class="told" role="status">{told}</p>
+    <p class="msg told" role="status">{told}</p>
   {/if}
   {#if album.failed !== null}
-    <p class="error" role="alert">できませんでした: {album.failed}</p>
+    <p class="msg error" role="alert">できませんでした: {album.failed}</p>
   {/if}
-  {#if applying.told?.from === "shelf"}
-    <p
-      class={applying.told.failed ? "error" : "told"}
-      role={applying.told.failed ? "alert" : "status"}
-    >
-      {applying.told.text}
-    </p>
-  {/if}
-  {#if working.told?.from === "shelf"}
-    <p
-      class={working.told.failed ? "error" : "told"}
-      role={working.told.failed ? "alert" : "status"}
-    >
-      {working.told.text}
-    </p>
-  {/if}
-  {#if bundling.told?.from === "shelf"}
-    <p
-      class={bundling.told.failed ? "error" : "told"}
-      role={bundling.told.failed ? "alert" : "status"}
-    >
-      {bundling.told.text}
-    </p>
-  {/if}
+  {#each [applying.told, working.told, bundling.told] as said, index (index)}
+    {#if said?.from === "shelf"}
+      <p
+        class="msg {said.failed ? 'error' : 'told'}"
+        role={said.failed ? "alert" : "status"}
+      >
+        {said.text}
+      </p>
+    {/if}
+  {/each}
   {#if feed.state === "ready" && feed.finals.length === 0}
-    <p class="muted">
+    <p class="msg">
       {feed.finalKind === null
-        ? "棚はまだ空です"
+        ? "棚はまだ空です。本番を描くか、絵を取り込むとここに並びます"
         : `${KIND_NAMES[feed.finalKind]}の絵はまだありません`}
     </p>
   {:else}
-    <ul class="cells grid" data-region="finals">
+    <ul class="cells rows" data-region="finals">
       {#each feed.finals as final (final.id)}
         {@const at = selection.ids.indexOf(final.id)}
-        <li>
+        <li style:--ratio={shape(final)}>
           <button
             class="cell"
             type="button"
@@ -252,16 +248,22 @@
                 class="checker"
                 src={finalSmall(final.id)}
                 alt=""
+                width={sizeOf(final).width}
+                height={sizeOf(final).height}
                 loading="lazy"
+                decoding="async"
               />
             {:else if final.state === "running"}
               <span class="spinner" aria-hidden="true"></span>
             {:else if final.state === "waiting"}
-              <span class="note" aria-hidden="true"><Icon name="clock" /></span>
+              <span aria-hidden="true"><Icon name="clock" /></span>
             {:else if final.state === "failed"}
-              <span class="note" aria-hidden="true"
-                ><Icon name="triangle-alert" /></span
-              >
+              <span class="failed" aria-hidden="true">
+                <Icon name="triangle-alert" />
+                <span class="why">{final.error ?? "失敗"}</span>
+              </span>
+            {:else}
+              <span aria-hidden="true">取り消し</span>
             {/if}
             {#if kindOf(final) !== "gacha"}
               <span class="mark" aria-hidden="true"
@@ -281,7 +283,7 @@
       {/each}
     </ul>
     {#if reading}
-      <p class="muted" role="status">
+      <p class="msg" role="status">
         <span class="spinner" aria-hidden="true"></span>読み込み中…
       </p>
     {:else if feed.moreFinals}
@@ -289,35 +291,16 @@
         >続きを読み込む</button
       >
     {:else if feed.finals.length > 0}
-      <p class="muted">ここまで（{feed.finals.length}枚）</p>
+      <p class="msg">ここまで（{feed.finals.length}枚）</p>
     {/if}
     {#if failed !== null}
-      <p class="error" role="alert">読み込めませんでした: {failed}</p>
+      <p class="msg error" role="alert">読み込めませんでした: {failed}</p>
     {/if}
   {/if}
   {#if selection.on}
-    <div class="chosen" role="group" aria-label="選んだ絵">
-      <span class="count" role="status">{selection.ids.length}枚を選択</span>
-      <!-- the album and its labels at hand; the rest under 使う -->
-      <button
-        class="btn"
-        type="button"
-        data-to-album
-        disabled={selection.ids.length === 0}
-        onclick={() => void toAlbum()}
-      >
-        アルバムへ
-      </button>
-      <button
-        class="btn"
-        type="button"
-        data-label
-        disabled={selection.ids.length === 0}
-        onclick={() => labeling.open(selection.ids)}
-      >
-        ラベル…
-      </button>
-      <ActionMenu label="使う" id="chosen-choices" choices={others} />
+    <!-- what ends choosing and how many; the album at hand, its labels beside it, the rest
+         under 使う -->
+    <div class="selection-bar" role="group" aria-label="選んだ絵">
       <button
         class="icon-btn"
         type="button"
@@ -327,150 +310,31 @@
       >
         <Icon name="x" />
       </button>
+      <span class="count" role="status">{selection.ids.length}枚を選択</span>
+      <button
+        class="btn primary compact"
+        type="button"
+        data-to-album
+        disabled={selection.ids.length === 0}
+        onclick={() => void toAlbum()}
+      >
+        アルバムへ
+      </button>
+      <button
+        class="btn compact"
+        type="button"
+        data-label
+        disabled={selection.ids.length === 0}
+        onclick={() => labeling.open(selection.ids)}
+      >
+        ラベル…
+      </button>
+      <ActionMenu label="使う" id="chosen-choices" choices={others} />
     </div>
   {/if}
 </div>
 
 <style lang="sass">
-  .shelf-screen
-    display: flex
-    flex-direction: column
-    gap: var(--sp-4)
-    width: 100%
-    max-width: 1600px
-    margin: 0 auto
-
-  .head
-    display: flex
-    flex-wrap: wrap
-    align-items: center
-    gap: var(--sp-2)
-
-  h1
-    margin: 0 var(--sp-2) 0 0
-    font-size: var(--fs-xl)
-    font-weight: 600
-
-    &:focus
-      outline: none
-
-  .kind
-    min-height: 32px
-    padding: 0 var(--sp-2)
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-sm)
-    background: var(--c-surface-raised)
-    color: var(--c-on-surface)
-    font: inherit
-    font-size: var(--fs-sm)
-
-  p
-    margin: 0
-
-  .muted
-    display: flex
-    align-items: center
-    gap: var(--sp-2)
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
-
-  .error
-    color: var(--c-danger)
-    font-size: var(--fs-sm)
-
-  // squares of 128px, each picture whole in its square, as many to a row as fit
-  .grid
-    display: grid
-    grid-template-columns: repeat(auto-fill, 128px)
-    gap: var(--sp-2)
-
-  .cell
-    width: 128px
-    height: 128px
-
-    // the picture whole in its square, the check behind it alone (not around it)
-    img
-      width: auto
-      height: auto
-      max-width: 100%
-      max-height: 100%
-
-  .mark
-    position: absolute
-    left: 4px
-    bottom: 4px
-    max-width: calc(100% - 8px)
-    overflow: hidden
-    padding: 0 4px
-    border-radius: var(--radius-sm)
-    background: var(--c-surface-raised)
-    color: var(--c-on-surface)
-    font-size: var(--fs-xs)
-    font-weight: 600
-    text-overflow: ellipsis
-    white-space: nowrap
-
   .more
     align-self: flex-start
-
-  // as small as the button that brings pictures beside it
-  .small
-    padding: var(--sp-1) var(--sp-2)
-    font-size: var(--fs-sm)
-
-  .btn[aria-pressed="true"]
-    border-color: var(--c-accent)
-    background: var(--c-accent-subtle)
-
-  .btn:disabled
-    opacity: 0.5
-    cursor: default
-
-  .told
-    font-size: var(--fs-sm)
-
-  // a picture chosen: an accent edge, and its place in the order told in its corner
-  .cell[aria-pressed="true"]
-    border-color: var(--c-accent)
-
-    // over the picture, apart from the ring of the keys outside it
-    &::after
-      position: absolute
-      inset: 0
-      border: 3px solid var(--c-accent)
-      border-radius: inherit
-      content: ""
-      pointer-events: none
-
-  .order
-    position: absolute
-    top: 4px
-    left: 4px
-    min-width: 20px
-    padding: 0 4px
-    border-radius: var(--radius-sm)
-    background: var(--c-accent)
-    color: var(--c-on-accent)
-    font-size: var(--fs-xs)
-    font-weight: 600
-    text-align: center
-
-  // what is done with the pictures chosen stays at the foot of the window while the shelf
-  // goes by under it
-  .chosen
-    position: sticky
-    bottom: 0
-    display: flex
-    flex-wrap: wrap
-    align-items: center
-    gap: var(--sp-2)
-    padding: var(--sp-2) var(--sp-3)
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-sm)
-    background: var(--c-surface-raised)
-
-  .count
-    margin-right: auto
-    font-size: var(--fs-sm)
-    font-variant-numeric: tabular-nums
 </style>

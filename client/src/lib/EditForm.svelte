@@ -334,7 +334,6 @@
           <label class="label" for="edit-count">枚数</label>
           <input
             id="edit-count"
-            class="tabular-nums"
             type="number"
             inputmode="numeric"
             min="1"
@@ -350,7 +349,6 @@
           <label class="label" for="edit-seed">seed</label>
           <input
             id="edit-seed"
-            class="tabular-nums"
             type="number"
             inputmode="numeric"
             placeholder="自動"
@@ -503,7 +501,6 @@
     margin-left: var(--sp-2)
     color: var(--c-muted)
     font-size: var(--fs-sm)
-    font-variant-numeric: tabular-nums
 
   .small
     display: inline-flex
@@ -568,10 +565,6 @@
       :global(.icon)
         width: 16px
         height: 16px
-
-    .icon-btn:disabled
-      opacity: 0.4
-      cursor: default
 
   .tag
     min-width: 28px

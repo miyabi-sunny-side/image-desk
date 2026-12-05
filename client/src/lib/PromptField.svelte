@@ -483,9 +483,6 @@
     color: var(--c-muted)
     font-size: var(--fs-xs)
 
-  .posts
-    font-variant-numeric: tabular-nums
-
   .ja
     overflow-wrap: anywhere
     color: var(--c-muted)

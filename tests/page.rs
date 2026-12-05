@@ -77,6 +77,10 @@ const TESTS: &[Test] = &[
         settings_in_the_windows
     ),
     test!(
+        "the screens that are no desk stay within the window in five windows in the dark and the light, the shelf and the album across it and the others in one column, the row at their head on one line where it has the room",
+        screens_in_the_windows
+    ),
+    test!(
         "the candidates open under the caret's line within the window, also at its right edge, for an item that wraps, in a field scrolled, near its bottom and in a low window, and a candidate chosen is undone",
         candidates_by_the_caret
     ),
@@ -1110,7 +1114,7 @@ const dialog = box(holder);
 const frame = document.querySelector('[role=dialog] .frame');
 const picture = box(frame.querySelector('img'));
 const controls = box(document.querySelector('[role=dialog] .controls'));
-const whole = [...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === '原寸');
+const whole = document.querySelector('[role=dialog] button[aria-label=原寸]');
 return {
   dialog: [dialog.left, innerWidth - dialog.right, dialog.top, innerHeight - dialog.bottom],
   picture: [picture.width, picture.height, picture.top],
@@ -1196,7 +1200,14 @@ async fn final_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
         }
         assert_eq!(at["pageWidth"], width, "{look}: {at}");
 
-        click(&page, "[role=dialog] button", "原寸").await;
+        page.until(
+            "the picture is asked for at its own size",
+            "const whole = document.querySelector('[role=dialog] button[aria-label=原寸]'); \
+             whole?.click(); \
+             return whole !== null;",
+            Value::Null,
+        )
+        .await;
         let at = page.settled(FINAL_JS, Value::Null).await;
         let picture = numbers(&at["picture"]);
         assert!(near(picture[0], own), "{look}: not at its own size: {at}");
@@ -1293,6 +1304,103 @@ async fn settings_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
         Value::Null,
     )
     .await;
+}
+
+/// Where the screen `name` (no desk) lies in what the rail leaves of the window, where the
+/// middles of what the row at its head holds are, and how wide the page is. Null until the
+/// screen is shown with what it reads, and with `needs` in it when that is asked for.
+const SCREEN_JS: &str = "
+const [name, needs] = arguments;
+const main = document.querySelector('main');
+const screen = main?.querySelector('.screen');
+if (main?.dataset.screen !== name || !screen || main.querySelector('.msg .spinner')) return null;
+if (needs !== null && !main.querySelector(needs)) return null;
+const box = (element) => element.getBoundingClientRect();
+const frame = box(document.querySelector('.frame'));
+const at = box(screen);
+const middles = [...screen.querySelector('.screen-bar').children].map((one) => {
+  const its = box(one);
+  return its.top + its.height / 2;
+});
+return {
+  pageWidth: document.documentElement.scrollWidth,
+  column: [at.left - frame.left, frame.right - at.right, at.width],
+  bar: [Math.min(...middles), Math.max(...middles)],
+  background: getComputedStyle(document.body).backgroundColor,
+};";
+
+async fn screens_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
+    // each screen, what it must hold before it is measured, and whether its pictures take the
+    // width of the window
+    let screens = [
+        ("shelf", Some("[data-region=finals] [data-cell]"), true),
+        ("album", None, true),
+        ("inbox", None, false),
+        ("characters", None, false),
+        ("loras", None, false),
+        ("sets", Some("[data-set]"), false),
+        ("templates", None, false),
+    ];
+    for (width, height) in [
+        (1440, 900),
+        (1280, 720),
+        (768, 1024),
+        (375, 812),
+        (320, 640),
+    ] {
+        for (name, needs, across) in screens {
+            page.look("dark", width, height).await;
+            page.open(&server.url(&format!("/{name}"))).await;
+            page.until(
+                &format!("the screen {name} opens with what it holds"),
+                SCREEN_JS,
+                json!([name, needs]),
+            )
+            .await;
+            // the three parts of the templates, each in its turn
+            let parts: &[&str] = if name == "templates" {
+                &["型", "流れ", "実行履歴"]
+            } else {
+                &[""]
+            };
+            for part in parts {
+                if !part.is_empty() {
+                    click(&page, "[data-screen=templates] [role=tab]", part).await;
+                }
+                for (theme, background) in [("dark", SUMI), ("light", KINARI)] {
+                    let look = format!("{name} {part} {width}x{height} {theme}");
+                    page.look(theme, width, height).await;
+                    let at = page.settled(SCREEN_JS, json!([name, needs])).await;
+                    assert_eq!(
+                        at["pageWidth"], width,
+                        "{look}: the page is wider than the window: {at}"
+                    );
+                    assert_eq!(at["background"], background, "{look}: {at}");
+                    let column = numbers(&at["column"]);
+                    if across {
+                        assert!(
+                            near(column[0], column[1]) && column[0] <= 16.0 + 0.5,
+                            "{look}: the pictures do not take the width of the window: {at}"
+                        );
+                    } else {
+                        assert!(
+                            near(column[0], column[1])
+                                && column[0] >= 12.0
+                                && column[2] <= 720.0 + 0.5,
+                            "{look}: the screen is not one column of at most 720px in the middle: {at}"
+                        );
+                    }
+                    let bar = numbers(&at["bar"]);
+                    assert!(
+                        width < 768 || near(bar[0], bar[1]),
+                        "{look}: the row at the head of the screen is not one line: {at}"
+                    );
+                }
+            }
+        }
+    }
+    // the part of the templates shown is kept by the browser: the first again, for what follows
+    click(&page, "[data-screen=templates] [role=tab]", "型").await;
 }
 
 /// Where the list of the candidates lies against the prompt field, the line of its caret and
@@ -1729,7 +1837,8 @@ async fn cues_shown(page: &Page, selector: &str, shown: [u8; 2], what: &str) {
 
 async fn cues_while_more(page: Arc<Page>, server: Arc<Server>) {
     let told = page.before_each_page(EDITING_JS).await;
-    page.look("light", 1280, 720).await;
+    // a window high enough for all the fields, then one too low for them
+    page.look("light", 1280, 1024).await;
     page.open(&server.url("/edit")).await;
     let fill = "form.edit-form [data-fill]";
     page.until(
@@ -1739,6 +1848,14 @@ async fn cues_while_more(page: Arc<Page>, server: Arc<Server>) {
     )
     .await;
     cues_shown(&page, fill, [0, 0], "all the fields seen: no cue").await;
+    page.look("light", 1280, 720).await;
+    cues_shown(
+        &page,
+        fill,
+        [0, 1],
+        "a low window, fields below: the cue at the bottom",
+    )
+    .await;
     // one picture in, its instruction written
     page.js(
         "const said = document.getElementById('positive'); \

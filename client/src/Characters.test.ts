@@ -610,7 +610,7 @@ describe("the characters", () => {
     );
     expect(desk.finals).toHaveLength(1);
     await waitFor(() =>
-      expect(document.activeElement?.textContent?.trim()).toBe("削除"),
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("削除"),
     );
   });
 });

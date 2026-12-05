@@ -740,7 +740,7 @@ describe("App", () => {
       within(dialog).getByRole("button", { name: "キャンセル" }),
     );
     await waitFor(() =>
-      expect(document.activeElement?.textContent?.trim()).toBe("削除"),
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("削除"),
     );
     // the finished picture drawn: its PNG goes
     desk.set(desk.finals[0].id, "done");

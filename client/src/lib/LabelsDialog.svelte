@@ -137,7 +137,7 @@
                 <Icon name="pencil" />
               </button>
               <button
-                class="icon-btn"
+                class="icon-btn danger"
                 type="button"
                 data-delete-label
                 aria-label="ラベル「{label.name}」を消す"

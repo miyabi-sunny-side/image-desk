@@ -15,13 +15,13 @@
 </script>
 
 {#if activity !== null}
-  <span class="status tabular-nums" role="status">
+  <span class="status" role="status">
     <span class="spinner" aria-hidden="true"></span><span class="told"
       >{activity}</span
     >
   </span>
 {:else if standing.length > 0}
-  <span class="status standing tabular-nums" role="status">
+  <span class="status standing" role="status">
     {#each standing as one (one.label)}
       <button class="standing-link" type="button" onclick={one.onopen}>
         <Icon name={one.icon} /><span class="told">{one.label}</span>

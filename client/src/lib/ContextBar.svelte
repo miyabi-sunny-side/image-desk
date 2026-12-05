@@ -6,7 +6,8 @@
 
   import Icon from "./Icon.svelte";
   import { panels, type Desk, type View } from "./panels.svelte";
-  import { THUMB_SIZES, thumbs, type ThumbSize } from "./thumbs.svelte";
+  import Segments from "./Segments.svelte";
+  import ThumbSizes from "./ThumbSizes.svelte";
 
   let {
     desk,
@@ -20,47 +21,14 @@
     status?: Snippet;
   } = $props();
 
-  const VIEWS: { view: View; label: string }[] = [
-    { view: "feed", label: "候補フィード" },
-    { view: "shelf", label: "最近の棚" },
+  const VIEWS: { value: View; label: string }[] = [
+    { value: "feed", label: "候補フィード" },
+    { value: "shelf", label: "最近の棚" },
   ];
-  const SIZE_NAMES: Record<ThumbSize, string> = {
-    s: "小さく",
-    m: "中くらいに",
-    l: "大きく",
-  };
 
   /** The words by their categories take the place of the pictures in a wide window: what
    * chooses among the pictures waits until they close. */
   const covered = $derived(wide && panels.tags);
-
-  /** ← → Home End among the choices of a row choose the one moved to, and put the keys on
-   * it. */
-  function among<T>(
-    event: KeyboardEvent,
-    all: readonly T[],
-    now: T,
-    choose: (to: T) => void,
-  ) {
-    const at = all.indexOf(now);
-    const to =
-      event.key === "ArrowRight" || event.key === "ArrowDown"
-        ? (at + 1) % all.length
-        : event.key === "ArrowLeft" || event.key === "ArrowUp"
-          ? (at - 1 + all.length) % all.length
-          : event.key === "Home"
-            ? 0
-            : event.key === "End"
-              ? all.length - 1
-              : null;
-    if (to === null) {
-      return;
-    }
-    event.preventDefault();
-    choose(all[to]);
-    const row = (event.currentTarget as HTMLElement).parentElement;
-    row?.querySelectorAll<HTMLElement>("button")[to]?.focus();
-  }
 </script>
 
 <!-- the band at the top of a wide window; a narrow one has its own, and this in its page -->
@@ -87,43 +55,17 @@
     >
       <Icon name="panel-left" />
     </button>
-    <div class="segments tabs" role="tablist" aria-label="表示する絵">
-      {#each VIEWS as one (one.view)}
-        <button
-          type="button"
-          role="tab"
-          id="tab-{one.view}"
-          aria-selected={panels.views[desk] === one.view}
-          aria-controls="pictures"
-          tabindex={panels.views[desk] === one.view ? 0 : -1}
-          disabled={covered}
-          onclick={() => (panels.views[desk] = one.view)}
-          onkeydown={(event) =>
-            among(
-              event,
-              VIEWS.map((each) => each.view),
-              panels.views[desk],
-              (to) => (panels.views[desk] = to),
-            )}>{one.label}</button
-        >
-      {/each}
-    </div>
-    <div class="segments sizes" role="radiogroup" aria-label="絵の大きさ">
-      {#each THUMB_SIZES as size (size)}
-        <button
-          type="button"
-          role="radio"
-          aria-checked={thumbs.size === size}
-          title={SIZE_NAMES[size]}
-          tabindex={thumbs.size === size ? 0 : -1}
-          disabled={covered}
-          onclick={() => thumbs.choose(size)}
-          onkeydown={(event) =>
-            among(event, THUMB_SIZES, thumbs.size, (to) => thumbs.choose(to))}
-          >{size.toUpperCase()}</button
-        >
-      {/each}
-    </div>
+    <Segments
+      kind="tabs"
+      name="tabs"
+      label="表示する絵"
+      options={VIEWS}
+      value={panels.views[desk]}
+      onchoose={(view) => (panels.views[desk] = view)}
+      controls="pictures"
+      disabled={covered}
+    />
+    <ThumbSizes disabled={covered} />
   {/if}
   {#if wide}{@render status?.()}{/if}
 </svelte:element>
@@ -151,60 +93,11 @@
       border-bottom: 1px solid var(--c-border)
       background: var(--c-wash-base)
 
-  .icon-btn:disabled
-    opacity: 0.5
-    cursor: default
-
-    &:hover
-      background: transparent
-
-  // choices side by side in one frame, the one in use raised and underlined
-  .segments
-    display: flex
-    flex-shrink: 0
-    padding: 2px
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-md)
-    background: var(--c-input)
-
-    button
-      min-height: 28px
-      padding: 0 var(--sp-3)
-      border: none
-      border-radius: var(--radius-sm)
-      background: transparent
-      color: var(--c-muted)
-      font: inherit
-      font-size: var(--fs-sm)
-      font-weight: 500
-      line-height: 1.2
-      white-space: nowrap
-      cursor: pointer
-
-      &:hover:not(:disabled)
-        color: var(--c-on-surface)
-
-      &:disabled
-        opacity: 0.5
-        cursor: default
-
-      &:focus-visible
-        outline-offset: -2px
-
-      &[aria-selected="true"], &[aria-checked="true"]
-        background: var(--c-surface-raised)
-        box-shadow: inset 0 -2px 0 var(--c-accent)
-        color: var(--c-on-surface)
-        font-weight: 600
-
-  .sizes
+  // how large the pictures are, at the end of the row
+  .bar :global(.sizes)
     margin-left: auto
 
-    button
-      min-width: 28px
-      padding: 0 var(--sp-1)
-
-  .sizes + :global(.status)
+  .bar :global(.sizes + .status)
     margin-left: var(--sp-2)
 
   // the narrowest windows hold the three in one row still
@@ -212,7 +105,7 @@
     .bar
       gap: var(--sp-1)
 
-    .tabs button
+    .bar :global(.tabs button)
       padding: 0 var(--sp-2)
       font-size: var(--fs-xs)
 </style>

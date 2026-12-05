@@ -115,7 +115,6 @@
           <label class="label" for="width">幅</label>
           <input
             id="width"
-            class="tabular-nums"
             type="number"
             inputmode="numeric"
             min="256"
@@ -141,7 +140,6 @@
           <label class="label" for="height">高さ</label>
           <input
             id="height"
-            class="tabular-nums"
             type="number"
             inputmode="numeric"
             min="256"
@@ -166,7 +164,6 @@
           <label class="label" for="count">枚数</label>
           <input
             id="count"
-            class="tabular-nums"
             type="number"
             inputmode="numeric"
             min="1"
@@ -183,7 +180,6 @@
           <label class="label" for="seed">seed</label>
           <input
             id="seed"
-            class="tabular-nums"
             type="number"
             inputmode="numeric"
             min="0"
@@ -271,7 +267,6 @@
       color: var(--c-on-surface)
       font: inherit
       font-size: var(--fs-xs)
-      font-variant-numeric: tabular-nums
       white-space: nowrap
       cursor: pointer
 

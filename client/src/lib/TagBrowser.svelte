@@ -927,9 +927,6 @@
     color: var(--c-muted)
     font-size: var(--fs-xs)
 
-  .posts
-    font-variant-numeric: tabular-nums
-
   .more
     width: 100%
     margin-top: var(--sp-2)

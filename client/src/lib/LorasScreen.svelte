@@ -87,6 +87,17 @@
     }
   }
 
+  /** Stops the fetch of a LoRA or takes it up again; the button that did it gone, the keys go on
+   * to the one in its place, else to what changes the LoRA. */
+  async function fetchOf(id: number, what: () => Promise<unknown>) {
+    await act(what);
+    await tick();
+    settle(
+      document.querySelector<HTMLElement>(`[data-lora="${id}"] [data-fetch]`) ??
+        editOf(id),
+    );
+  }
+
   /** The button that changes the LoRA `id`. */
   function editOf(id: number): HTMLElement | null {
     return document.querySelector<HTMLElement>(
@@ -149,32 +160,37 @@
   }
 </script>
 
-<div class="loras-screen" data-screen="loras">
-  <h1 tabindex="-1" bind:this={title}>LoRA</h1>
+<div class="screen loras-screen" data-screen="loras">
+  <div class="screen-bar">
+    <h1 tabindex="-1" bind:this={title}>LoRA</h1>
+  </div>
 
-  <form class="install" {onsubmit}>
-    <label class="label" for="lora-source">CivitaiのURLかモデルID</label>
-    <div class="row">
-      <input
-        id="lora-source"
-        type="text"
-        autocomplete="off"
-        spellcheck="false"
-        disabled={!loras.installs}
-        bind:value={source}
-        aria-invalid={failed === null ? undefined : "true"}
-        aria-describedby={failed === null ? undefined : "lora-install-error"}
-      />
-      <button
-        class="btn"
-        type="submit"
-        disabled={!loras.installs || source.trim() === "" || adding}
-        aria-busy={adding}
-      >
-        {#if adding}<span class="spinner" aria-hidden="true"></span>{/if}導入
-      </button>
+  <form class="card section install" aria-labelledby="install-title" {onsubmit}>
+    <h2 id="install-title">導入</h2>
+    <div class="field">
+      <label class="label" for="lora-source">CivitaiのURLかモデルID</label>
+      <div class="row">
+        <input
+          id="lora-source"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          disabled={!loras.installs}
+          bind:value={source}
+          aria-invalid={failed === null ? undefined : "true"}
+          aria-describedby={failed === null ? undefined : "lora-install-error"}
+        />
+        <button
+          class="btn primary"
+          type="submit"
+          disabled={!loras.installs || source.trim() === "" || adding}
+          aria-busy={adding}
+        >
+          {#if adding}<span class="spinner" aria-hidden="true"></span>{/if}導入
+        </button>
+      </div>
     </div>
-    <details>
+    <details class="fold">
       <summary>バージョンと名前</summary>
       <div class="more">
         <div class="field">
@@ -204,140 +220,155 @@
       </div>
     </details>
     {#if !loras.installs}
-      <p class="muted" role="status">
+      <p class="msg" role="status">
         ComfyUIのモデルの置き場（comfyui_models）が設定されていないため、導入できません。
       </p>
     {/if}
     {#if failed !== null}
-      <p class="error" id="lora-install-error" role="alert">
+      <p class="msg error" id="lora-install-error" role="alert">
         導入できませんでした: {failed}
       </p>
     {/if}
   </form>
 
-  <div class="filter">
-    <label class="label" for="lora-family">系統</label>
-    <select id="lora-family" bind:value={family}>
-      <option value="">すべて</option>
-      {#each FAMILIES as [id, label] (id)}
-        <option value={id}>{label}</option>
-      {/each}
-      <option value="none">系統が未定</option>
-    </select>
-  </div>
+  <section class="card section" aria-labelledby="loras-title">
+    <div class="card-head">
+      <h2 id="loras-title">導入したLoRA</h2>
+      <div class="filter">
+        <label class="label" for="lora-family">系統</label>
+        <select id="lora-family" class="compact" bind:value={family}>
+          <option value="">すべて</option>
+          {#each FAMILIES as [id, label] (id)}
+            <option value={id}>{label}</option>
+          {/each}
+          <option value="none">系統が未定</option>
+        </select>
+      </div>
+    </div>
 
-  {#if acting !== null}
-    <p class="error" role="alert">できませんでした: {acting}</p>
-  {/if}
+    {#if acting !== null}
+      <p class="msg error" role="alert">できませんでした: {acting}</p>
+    {/if}
 
-  {#if loras.state === "loading"}
-    <p class="muted">
-      <span class="spinner" aria-hidden="true"></span>読み込み中…
-    </p>
-  {:else if loras.state === "error"}
-    <p class="muted">
-      読み込めませんでした
-      <button class="btn" type="button" onclick={() => void loras.load()}
-        >再試行</button
-      >
-    </p>
-  {:else if shown.length === 0}
-    <p class="muted">
-      {loras.list.length === 0
-        ? "LoRAはまだありません。CivitaiのURLかモデルIDから導入できます"
-        : "この系統のLoRAはありません"}
-    </p>
-  {:else}
-    <ul class="list">
-      {#each shown as lora (lora.id)}
-        <li data-lora={lora.id} data-state={lora.state}>
-          <span class="preview">
-            {#if lora.preview !== null}
-              <img src={lora.preview.url} alt="" loading="lazy" />
-            {:else}
-              <span class="none">画像なし</span>
-            {/if}
-          </span>
-          <div class="text">
-            <p class="name">
-              {lora.name}<span class="title">{lora.title}</span>
-            </p>
-            <p class="meta">
-              {#if lora.family === null}
-                <span class="undecided"
-                  ><Icon
-                    name="triangle-alert"
-                  />系統が未定（選ぶまで使えません）</span
-                >
+    {#if loras.state === "loading"}
+      <p class="msg">
+        <span class="spinner" aria-hidden="true"></span>読み込み中…
+      </p>
+    {:else if loras.state === "error"}
+      <p class="msg">
+        読み込めませんでした
+        <button
+          class="btn compact"
+          type="button"
+          onclick={() => void loras.load()}>再試行</button
+        >
+      </p>
+    {:else if shown.length === 0}
+      <p class="msg">
+        {loras.list.length === 0
+          ? "LoRAはまだありません。CivitaiのURLかモデルIDから導入できます"
+          : "この系統のLoRAはありません"}
+      </p>
+    {:else}
+      <ul class="lines">
+        {#each shown as lora (lora.id)}
+          <li data-lora={lora.id} data-state={lora.state}>
+            <span class="preview">
+              {#if lora.preview !== null}
+                <img src={lora.preview.url} alt="" loading="lazy" />
               {:else}
-                {familyLabel(lora.family)}
-              {/if}・強度 {lora.strength}
-            </p>
-            {#if lora.trained_words.length > 0}
-              <p class="words">{lora.trained_words.join(", ")}</p>
-            {/if}
-            <p
-              class="where"
-              class:error={lora.state === "failed"}
-              role={lora.state === "fetching" ? "status" : undefined}
-            >
-              {where(lora)}
-            </p>
-            {#if lora.state === "fetching"}
-              <div class="bar" aria-hidden="true">
-                <div
-                  class="done"
-                  style:width="{Math.round(share(lora) * 100)}%"
-                ></div>
-              </div>
-            {/if}
-          </div>
-          <div class="actions">
-            <button
-              class="icon-btn"
-              type="button"
-              aria-label="「{lora.name}」の取得を中止"
-              title="取得を中止"
-              disabled={lora.state !== "waiting" && lora.state !== "fetching"}
-              onclick={() => void act(() => loras.cancel(lora.id))}
-            >
-              <Icon name="ban" />
-            </button>
-            <button
-              class="icon-btn"
-              type="button"
-              aria-label="「{lora.name}」の取得を再開"
-              title="取得を再開"
-              disabled={lora.state !== "failed" && lora.state !== "stopped"}
-              onclick={() => void act(() => loras.refetch(lora.id))}
-            >
-              <Icon name="refresh-cw" />
-            </button>
-            <button
-              class="icon-btn"
-              type="button"
-              data-edit
-              aria-label="「{lora.name}」を変える"
-              title="変える"
-              onclick={() => (editing = lora)}
-            >
-              <Icon name="pencil" />
-            </button>
-            <button
-              class="icon-btn"
-              type="button"
-              data-remove
-              aria-label="「{lora.name}」を消す"
-              title="消す"
-              onclick={() => (removing = lora)}
-            >
-              <Icon name="trash" />
-            </button>
-          </div>
-        </li>
-      {/each}
-    </ul>
-  {/if}
+                <span class="none">画像なし</span>
+              {/if}
+            </span>
+            <div class="text">
+              <p class="name">
+                {lora.name}<span class="reading">{lora.title}</span>
+              </p>
+              <p class="meta">
+                {#if lora.family === null}
+                  <span class="undecided"
+                    ><Icon
+                      name="triangle-alert"
+                    />系統が未定（選ぶまで使えません）</span
+                  >
+                {:else}
+                  <span>{familyLabel(lora.family)}</span>
+                {/if}
+                <span>強度 {lora.strength}</span>
+              </p>
+              {#if lora.trained_words.length > 0}
+                <p class="words">{lora.trained_words.join(", ")}</p>
+              {/if}
+              <p
+                class="where"
+                class:error={lora.state === "failed"}
+                role={lora.state === "fetching" ? "status" : undefined}
+              >
+                {where(lora)}
+              </p>
+              {#if lora.state === "fetching"}
+                <div class="meter" aria-hidden="true">
+                  <div
+                    class="done"
+                    style:width="{Math.round(share(lora) * 100)}%"
+                  ></div>
+                </div>
+              {/if}
+            </div>
+            <!-- one place for what its fetch can be asked next: stopped while it goes on,
+                 taken up again once it stopped or failed, nothing once it is here -->
+            <div class="actions">
+              {#if lora.state === "waiting" || lora.state === "fetching"}
+                <button
+                  class="icon-btn"
+                  type="button"
+                  data-fetch
+                  aria-label="「{lora.name}」の取得を中止"
+                  title="取得を中止"
+                  onclick={() =>
+                    void fetchOf(lora.id, () => loras.cancel(lora.id))}
+                >
+                  <Icon name="ban" />
+                </button>
+              {:else if lora.state === "failed" || lora.state === "stopped"}
+                <button
+                  class="icon-btn"
+                  type="button"
+                  data-fetch
+                  aria-label="「{lora.name}」の取得を再開"
+                  title="取得を再開"
+                  onclick={() =>
+                    void fetchOf(lora.id, () => loras.refetch(lora.id))}
+                >
+                  <Icon name="refresh-cw" />
+                </button>
+              {/if}
+              <button
+                class="icon-btn"
+                type="button"
+                data-edit
+                aria-label="「{lora.name}」を変える"
+                title="変える"
+                onclick={() => (editing = lora)}
+              >
+                <Icon name="pencil" />
+              </button>
+              <button
+                class="icon-btn danger"
+                type="button"
+                data-remove
+                aria-label="「{lora.name}」を消す"
+                title="消す"
+                onclick={() => (removing = lora)}
+              >
+                <Icon name="trash" />
+              </button>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
 </div>
 
 {#if editing !== null}
@@ -376,40 +407,26 @@
 {/if}
 
 <style lang="sass">
-  .loras-screen
+  .field
     display: flex
     flex-direction: column
-    gap: var(--sp-4)
-    width: 100%
-    max-width: 720px
-    margin: 0 auto
-
-  h1
-    margin: 0
-    font-size: var(--fs-xl)
-    font-weight: 600
-    line-height: 1.3
-
-    &:focus
-      outline: none
-
-  p
-    margin: 0
-
-  .label
-    font-size: var(--fs-md)
-    font-weight: 500
-
-  .install
-    display: flex
-    flex-direction: column
-    gap: var(--sp-2)
+    gap: var(--sp-1)
+    min-width: 0
 
   .row
     display: flex
     gap: var(--sp-2)
 
-  input, select
+    input
+      flex: 1
+      min-width: 0
+
+    // as high as the field it sends
+    .btn
+      flex-shrink: 0
+      min-height: 44px
+
+  input
     min-height: 44px
     padding: var(--sp-2) var(--sp-3)
     border: 1px solid var(--c-border-strong)
@@ -421,63 +438,25 @@
     &:disabled
       opacity: 0.5
 
-  input[aria-invalid="true"]
-    border-color: var(--c-danger)
-
-  .row input
-    flex: 1
-    min-width: 0
-
-  .row .btn
-    flex-shrink: 0
-
-  details
-    font-size: var(--fs-sm)
-
-  summary
-    color: var(--c-muted)
-    cursor: pointer
+    &[aria-invalid="true"]
+      border-color: var(--c-danger)
 
   .more
     display: flex
     flex-wrap: wrap
     gap: var(--sp-3)
-    margin-top: var(--sp-2)
 
-  .field
-    display: flex
-    flex: 1 1 200px
-    flex-direction: column
-    gap: var(--sp-1)
+    .field
+      flex: 1 1 200px
 
   .filter
     display: flex
     align-items: center
     gap: var(--sp-2)
 
-  .muted
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
-
-  .error
-    color: var(--c-danger)
-    font-size: var(--fs-sm)
-
-  .list
-    margin: 0
-    padding: 0
-    list-style: none
-    border-top: 1px solid var(--c-border)
-
-  li
-    display: flex
+  // the picture of a row at its top, beside all that is told of it
+  .lines > li
     align-items: flex-start
-    gap: var(--sp-3)
-    padding: var(--sp-3) 0
-    border-bottom: 1px solid var(--c-border)
-
-    @media (max-width: 767px)
-      flex-wrap: wrap
 
   // what the server chose to show of it, else a square that says so
   .preview
@@ -500,29 +479,18 @@
     color: var(--c-muted)
     font-size: var(--fs-xs)
 
-  .text
-    display: flex
-    flex: 1
-    flex-direction: column
-    gap: 2px
-    min-width: 0
+  p
+    margin: 0
 
-  .name
-    overflow-wrap: anywhere
-    font-weight: 600
-
-  .title
-    margin-left: var(--sp-2)
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
-    font-weight: 400
-
-  .meta, .words, .where
+  .words, .where
     overflow-wrap: anywhere
     font-size: var(--fs-sm)
 
-  .meta, .words
+  .words
     color: var(--c-muted)
+
+  .error
+    color: var(--c-danger)
 
   .undecided
     display: inline-flex
@@ -535,27 +503,15 @@
       height: 16px
       color: var(--c-accent-text)
 
-  // how much of it came (DESIGN.md, 一覧と状態)
-  .bar
-    height: 8px
+  .meter
     margin-top: var(--sp-1)
-    border-radius: var(--radius-sm)
-    background: var(--c-border)
-    overflow: hidden
 
-    .done
-      height: 100%
-      background: var(--c-accent)
+  // a narrow window: what is done with a row under what is told of it, in every row
+  @media (max-width: 767px)
+    .lines > li
+      flex-wrap: wrap
 
-  .actions
-    display: flex
-    flex-shrink: 0
-
-    @media (max-width: 767px)
+    .actions
       width: 100%
       justify-content: flex-end
-
-    .icon-btn:disabled
-      opacity: 0.5
-      cursor: default
 </style>

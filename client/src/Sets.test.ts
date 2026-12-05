@@ -41,7 +41,7 @@ async function write(text: string, label = "プロンプト") {
 
 /** The sets listed on their screen, by their labels. */
 function listed(): string[] {
-  return [...document.querySelectorAll("[data-set] .label")].map(
+  return [...document.querySelectorAll("[data-set] .name")].map(
     (label) => label.firstChild?.textContent?.trim() ?? "",
   );
 }

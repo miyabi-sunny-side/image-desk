@@ -16,7 +16,8 @@
   import LabelsDialog from "./LabelsDialog.svelte";
   import { loadModels, models } from "./models.svelte";
   import { selection } from "./selection.svelte";
-  import { KIND_NAMES, markOf } from "./shelf";
+  import { KIND_NAMES, markOf, sizeOf } from "./shelf";
+  import ThumbSizes from "./ThumbSizes.svelte";
 
   let { onopen }: { onopen: (id: number) => void } = $props();
 
@@ -115,11 +116,11 @@
   }
 </script>
 
-<div class="album-screen" data-screen="album">
-  <div class="head">
+<div class="screen album-screen" data-screen="album">
+  <div class="screen-bar">
     <h1 tabindex="-1" bind:this={title}>アルバム</h1>
     <select
-      class="kind"
+      class="compact"
       aria-label="アルバムの絵の種類"
       value={kind ?? ""}
       onchange={(event) =>
@@ -133,62 +134,72 @@
         <option value={one}>{label}</option>
       {/each}
     </select>
-    <button
-      class="btn small"
-      type="button"
-      aria-pressed={selection.on}
-      data-choose
-      onclick={() => (selection.on ? stopChoosing() : selection.start())}
-    >
-      選ぶ
-    </button>
-    <button
-      class="btn small"
-      type="button"
-      data-manage
-      onclick={() => (managing = true)}>ラベルを整える</button
-    >
+    <div class="end">
+      <ThumbSizes />
+      <button
+        class="btn compact"
+        type="button"
+        aria-pressed={selection.on}
+        data-choose
+        onclick={() => (selection.on ? stopChoosing() : selection.start())}
+      >
+        選ぶ
+      </button>
+      <button
+        class="icon-btn"
+        type="button"
+        data-manage
+        aria-label="ラベルを整える"
+        title="ラベルを整える"
+        onclick={() => (managing = true)}
+      >
+        <Icon name="tags" />
+      </button>
+    </div>
   </div>
   {#if album.labels.length > 0}
     <!-- the labels to narrow by: pictures that bear every one chosen -->
     <div class="filter" role="group" aria-label="ラベルで絞る">
       {#each album.labels as label (label.id)}
         <button
-          class="chip"
+          class="pill"
           type="button"
           aria-pressed={chosenLabels.includes(label.id)}
           onclick={() => toggleLabel(label.id)}
         >
-          {label.name}<span class="count">{label.count}</span>
+          <span class="word" title={label.name}>{label.name}</span><span
+            class="count">{label.count}</span
+          >
         </button>
       {/each}
     </div>
   {/if}
   {#if album.failed !== null}
-    <p class="error" role="alert">できませんでした: {album.failed}</p>
+    <p class="msg error" role="alert">できませんでした: {album.failed}</p>
   {/if}
   {#if reading === "loading"}
-    <p class="muted">
+    <p class="msg">
       <span class="spinner" aria-hidden="true"></span>読み込み中…
     </p>
   {:else if reading === "error"}
-    <p class="muted">
+    <p class="msg">
       読み込めませんでした
-      <button class="btn" type="button" onclick={() => void load()}
+      <button class="btn compact" type="button" onclick={() => void load()}
         >再試行</button
       >
     </p>
   {:else if pictures.length === 0}
-    <p class="muted">
+    <p class="msg">
       {chosenLabels.length > 0 || kind !== null
         ? "当てはまる絵はありません"
         : "アルバムはまだ空です。棚の絵で s を押すか、星のボタンで入れられます"}
     </p>
   {:else}
-    <ul class="cells grid" data-region="album">
+    <ul class="cells rows" data-region="album">
       {#each pictures as picture (picture.id)}
         {@const at = selection.ids.indexOf(picture.id)}
-        <li>
+        {@const size = sizeOf(picture)}
+        <li style:--ratio="{size.width} / {size.height}">
           <button
             class="cell"
             type="button"
@@ -212,7 +223,10 @@
               class="checker"
               src={finalSmall(picture.id)}
               alt=""
+              width={size.width}
+              height={size.height}
               loading="lazy"
+              decoding="async"
             />
             {#if (picture.labels ?? []).length > 0}
               <span class="mark" aria-hidden="true"
@@ -238,28 +252,11 @@
         onclick={() => void load(pictures.length)}>続きを読み込む</button
       >
     {:else}
-      <p class="muted">ここまで（{total}枚）</p>
+      <p class="msg">ここまで（{total}枚）</p>
     {/if}
   {/if}
   {#if selection.on}
-    <div class="chosen" role="group" aria-label="選んだ絵">
-      <span class="count-chosen" role="status"
-        >{selection.ids.length}枚を選択</span
-      >
-      <button
-        class="btn"
-        type="button"
-        data-label
-        disabled={selection.ids.length === 0}
-        onclick={() => labeling.open(selection.ids)}>ラベル…</button
-      >
-      <button
-        class="btn"
-        type="button"
-        data-take-out
-        disabled={selection.ids.length === 0}
-        onclick={() => void takeOut()}>アルバムから外す</button
-      >
+    <div class="selection-bar" role="group" aria-label="選んだ絵">
       <button
         class="icon-btn"
         type="button"
@@ -269,6 +266,21 @@
       >
         <Icon name="x" />
       </button>
+      <span class="count" role="status">{selection.ids.length}枚を選択</span>
+      <button
+        class="btn primary compact"
+        type="button"
+        data-label
+        disabled={selection.ids.length === 0}
+        onclick={() => labeling.open(selection.ids)}>ラベル…</button
+      >
+      <button
+        class="btn danger compact"
+        type="button"
+        data-take-out
+        disabled={selection.ids.length === 0}
+        onclick={() => void takeOut()}>アルバムから外す</button
+      >
     </div>
   {/if}
 </div>
@@ -285,159 +297,12 @@
 {/if}
 
 <style lang="sass">
-  .album-screen
-    display: flex
-    flex-direction: column
-    gap: var(--sp-4)
-    width: 100%
-    max-width: 1600px
-    margin: 0 auto
-
-  .head
-    display: flex
-    flex-wrap: wrap
-    align-items: center
-    gap: var(--sp-2)
-
-  h1
-    margin: 0 var(--sp-2) 0 0
-    font-size: var(--fs-xl)
-    font-weight: 600
-
-    &:focus
-      outline: none
-
-  .kind
-    min-height: 32px
-    padding: 0 var(--sp-2)
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-sm)
-    background: var(--c-surface-raised)
-    color: var(--c-on-surface)
-    font: inherit
-    font-size: var(--fs-sm)
-
-  .small
-    padding: var(--sp-1) var(--sp-2)
-    font-size: var(--fs-sm)
-
-  .btn[aria-pressed="true"], .chip[aria-pressed="true"]
-    border-color: var(--c-accent)
-    background: var(--c-accent-subtle)
-
-  .btn:disabled
-    opacity: 0.5
-    cursor: default
-
   // the labels to narrow by, each with how many pictures bear it
   .filter
     display: flex
     flex-wrap: wrap
     gap: var(--sp-1)
 
-  .chip
-    display: inline-flex
-    align-items: center
-    gap: var(--sp-1)
-    min-height: 32px
-    padding: 0 var(--sp-2)
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-sm)
-    background: var(--c-surface-raised)
-    color: var(--c-on-surface)
-    font: inherit
-    font-size: var(--fs-sm)
-    cursor: pointer
-
-  .count
-    color: var(--c-muted)
-    font-variant-numeric: tabular-nums
-
-  p
-    margin: 0
-
-  .muted
-    display: flex
-    align-items: center
-    gap: var(--sp-2)
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
-
-  .error
-    color: var(--c-danger)
-    font-size: var(--fs-sm)
-
-  .grid
-    display: grid
-    grid-template-columns: repeat(auto-fill, 128px)
-    gap: var(--sp-2)
-
-  .cell
-    width: 128px
-    height: 128px
-
-    img
-      width: auto
-      height: auto
-      max-width: 100%
-      max-height: 100%
-
-    &[aria-pressed="true"]
-      border-color: var(--c-accent)
-
-      &::after
-        position: absolute
-        inset: 0
-        border: 3px solid var(--c-accent)
-        border-radius: inherit
-        content: ""
-        pointer-events: none
-
-  .mark
-    position: absolute
-    left: 4px
-    bottom: 4px
-    max-width: calc(100% - 8px)
-    overflow: hidden
-    padding: 0 4px
-    border-radius: var(--radius-sm)
-    background: var(--c-surface-raised)
-    color: var(--c-on-surface)
-    font-size: var(--fs-xs)
-    font-weight: 600
-    text-overflow: ellipsis
-    white-space: nowrap
-
-  .order
-    position: absolute
-    top: 4px
-    left: 4px
-    min-width: 20px
-    padding: 0 4px
-    border-radius: var(--radius-sm)
-    background: var(--c-accent)
-    color: var(--c-on-accent)
-    font-size: var(--fs-xs)
-    font-weight: 600
-    text-align: center
-
   .more
     align-self: flex-start
-
-  .chosen
-    position: sticky
-    bottom: 0
-    display: flex
-    flex-wrap: wrap
-    align-items: center
-    gap: var(--sp-2)
-    padding: var(--sp-2) var(--sp-3)
-    border: 1px solid var(--c-border)
-    border-radius: var(--radius-sm)
-    background: var(--c-surface-raised)
-
-  .count-chosen
-    margin-right: auto
-    font-size: var(--fs-sm)
-    font-variant-numeric: tabular-nums
 </style>

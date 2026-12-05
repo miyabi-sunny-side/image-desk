@@ -61,70 +61,74 @@
   }
 </script>
 
-<section class="sets" aria-labelledby="sets-title">
-  <div class="head">
+<section class="screen sets" aria-labelledby="sets-title">
+  <div class="screen-bar">
     <h1 id="sets-title">プロンプトセット</h1>
-    <button
-      class="btn"
-      type="button"
-      data-new-set
-      onclick={() => (editing = null)}
-    >
-      <Icon name="plus" />新しいセット
-    </button>
+    <div class="end">
+      <button
+        class="btn primary compact"
+        type="button"
+        data-new-set
+        onclick={() => (editing = null)}
+      >
+        <Icon name="plus" />新しいセット
+      </button>
+    </div>
   </div>
   {#if failed !== null}
-    <p class="error" role="alert">できませんでした: {failed}</p>
+    <p class="msg error" role="alert">できませんでした: {failed}</p>
   {/if}
   {#if reading === "loading"}
-    <p class="state-line">
+    <p class="msg">
       <span class="spinner" aria-hidden="true"></span>読み込み中…
     </p>
   {:else if reading === "error"}
-    <p class="state-line">
+    <p class="msg">
       読み込めませんでした
-      <button class="btn" type="button" onclick={() => void load()}
+      <button class="btn compact" type="button" onclick={() => void load()}
         >再試行</button
       >
     </p>
   {:else if sets.length === 0}
-    <p class="state-line">
+    <p class="msg">
       セットはまだありません。プロンプトの欄で Ctrl+S
       を押すと、書いた語をセットにできます
     </p>
   {:else}
-    <ul class="list">
+    <ul class="card lines">
       {#each sets as set (set.id)}
         <li data-set={set.id}>
           <div class="text">
-            <p class="label">
+            <p class="name">
               {set.label}{#if set.reading !== null}<span class="reading"
                   >{set.reading}</span
                 >{/if}
             </p>
             <p class="body">{set.body}</p>
-            <p class="updated">{onDate(set.updated)}</p>
+            <p class="meta">{onDate(set.updated)}</p>
           </div>
-          <button
-            class="icon-btn"
-            type="button"
-            data-edit
-            aria-label="「{set.label}」を変える"
-            title="変える"
-            onclick={() => (editing = set)}
-          >
-            <Icon name="pencil" />
-          </button>
-          <button
-            class="icon-btn"
-            type="button"
-            data-remove
-            aria-label="「{set.label}」を消す"
-            title="消す"
-            onclick={() => (removing = set)}
-          >
-            <Icon name="trash" />
-          </button>
+          <div class="actions">
+            <button
+              class="icon-btn"
+              type="button"
+              data-edit
+              aria-label="「{set.label}」を変える"
+              title="変える"
+              onclick={() => (editing = set)}
+            >
+              <Icon name="pencil" />
+            </button>
+            <button
+              class="icon-btn danger"
+              type="button"
+              data-remove
+              aria-label="「{set.label}」を消す"
+              title="消す"
+              onclick={() => (removing = set)}
+            >
+              <Icon name="trash" />
+            </button>
+          </div>
         </li>
       {/each}
     </ul>
@@ -157,83 +161,14 @@
 {/if}
 
 <style lang="sass">
-  .sets
-    display: flex
-    flex-direction: column
-    gap: var(--sp-4)
-    width: 100%
-    max-width: 720px
-    margin: 0 auto
-
-  .head
-    display: flex
-    align-items: center
-    justify-content: space-between
-    gap: var(--sp-3)
-
-  .head .btn
-    display: inline-flex
-    flex-shrink: 0
-    align-items: center
-    gap: var(--sp-1)
-
-  h1
-    margin: 0
-    font-size: var(--fs-xl)
-    font-weight: 600
-    line-height: 1.3
-
-  .list
-    margin: 0
-    padding: 0
-    list-style: none
-    border-top: 1px solid var(--c-border)
-
-  li
-    display: flex
-    align-items: center
-    gap: var(--sp-1)
-    padding: var(--sp-3) 0
-    border-bottom: 1px solid var(--c-border)
-
-  .text
-    flex: 1
-    min-width: 0
-
-  p
-    margin: 0
-
-  .label
-    font-weight: 600
-
-  .reading
-    margin-left: var(--sp-2)
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
-    font-weight: 400
-
   .body
     display: -webkit-box
+    margin: 0
     overflow: hidden
     overflow-wrap: anywhere
     -webkit-box-orient: vertical
     -webkit-line-clamp: 2
     line-clamp: 2
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
-
-  .updated
-    color: var(--c-muted)
-    font-size: var(--fs-xs)
-
-  .error
-    color: var(--c-danger)
-    font-size: var(--fs-sm)
-
-  .state-line
-    display: flex
-    align-items: center
-    gap: var(--sp-2)
     color: var(--c-muted)
     font-size: var(--fs-sm)
 </style>

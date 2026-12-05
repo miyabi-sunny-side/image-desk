@@ -296,7 +296,6 @@
 
   .count
     color: var(--c-muted)
-    font-variant-numeric: tabular-nums
 
   .actions
     display: flex

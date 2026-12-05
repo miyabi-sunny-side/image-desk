@@ -72,38 +72,40 @@
   }
 </script>
 
-<section class="characters" aria-labelledby="characters-title">
-  <div class="head">
+<section class="screen characters" aria-labelledby="characters-title">
+  <div class="screen-bar">
     <h1 id="characters-title">キャラクター</h1>
-    <button
-      class="btn"
-      type="button"
-      data-new-character
-      onclick={() => (editing = null)}
-    >
-      <Icon name="plus" />新しいキャラクター
-    </button>
+    <div class="end">
+      <button
+        class="btn primary compact"
+        type="button"
+        data-new-character
+        onclick={() => (editing = null)}
+      >
+        <Icon name="plus" />新しいキャラクター
+      </button>
+    </div>
   </div>
   {#if failed !== null}
-    <p class="error" role="alert">できませんでした: {failed}</p>
+    <p class="msg error" role="alert">できませんでした: {failed}</p>
   {/if}
   {#if reading === "loading"}
-    <p class="state-line">
+    <p class="msg">
       <span class="spinner" aria-hidden="true"></span>読み込み中…
     </p>
   {:else if reading === "error"}
-    <p class="state-line">
+    <p class="msg">
       読み込めませんでした
-      <button class="btn" type="button" onclick={() => void load()}
+      <button class="btn compact" type="button" onclick={() => void load()}
         >再試行</button
       >
     </p>
   {:else if characters.length === 0}
-    <p class="state-line">
+    <p class="msg">
       キャラクターはまだありません。棚で絵を選んで「キャラクターにする」か、ここで作れます
     </p>
   {:else}
-    <ul class="list">
+    <ul class="card lines">
       {#each characters as character (character.id)}
         {@const first = character.pictures[0]}
         <li data-character={character.id}>
@@ -123,7 +125,7 @@
                   class="reading">{character.reading}</span
                 >{/if}
             </p>
-            <p class="about">
+            <p class="meta">
               <span>{character.pictures.length}枚</span>
               <span>{onDate(character.updated)}</span>
             </p>
@@ -131,26 +133,28 @@
               <p class="memo">{character.memo}</p>
             {/if}
           </div>
-          <button
-            class="icon-btn"
-            type="button"
-            data-edit
-            aria-label="「{character.name}」を変える"
-            title="変える"
-            onclick={() => (editing = character)}
-          >
-            <Icon name="pencil" />
-          </button>
-          <button
-            class="icon-btn"
-            type="button"
-            data-remove
-            aria-label="「{character.name}」を消す"
-            title="消す"
-            onclick={() => (removing = character)}
-          >
-            <Icon name="trash" />
-          </button>
+          <div class="actions">
+            <button
+              class="icon-btn"
+              type="button"
+              data-edit
+              aria-label="「{character.name}」を変える"
+              title="変える"
+              onclick={() => (editing = character)}
+            >
+              <Icon name="pencil" />
+            </button>
+            <button
+              class="icon-btn danger"
+              type="button"
+              data-remove
+              aria-label="「{character.name}」を消す"
+              title="消す"
+              onclick={() => (removing = character)}
+            >
+              <Icon name="trash" />
+            </button>
+          </div>
         </li>
       {/each}
     </ul>
@@ -182,50 +186,10 @@
 {/if}
 
 <style lang="sass">
-  .characters
-    display: flex
-    flex-direction: column
-    gap: var(--sp-4)
-    width: 100%
-    max-width: 720px
-    margin: 0 auto
-
-  .head
-    display: flex
-    align-items: center
-    justify-content: space-between
-    gap: var(--sp-3)
-
-  .head .btn
-    display: inline-flex
-    flex-shrink: 0
-    align-items: center
-    gap: var(--sp-1)
-
-  h1
-    margin: 0
-    font-size: var(--fs-xl)
-    font-weight: 600
-    line-height: 1.3
-
-  .list
-    margin: 0
-    padding: 0
-    list-style: none
-    border-top: 1px solid var(--c-border)
-
-  li
-    display: flex
-    align-items: center
-    gap: var(--sp-1)
-    padding: var(--sp-3) 0
-    border-bottom: 1px solid var(--c-border)
-
   .picture
     flex-shrink: 0
     width: 64px
     height: 64px
-    margin-right: var(--sp-2)
     object-fit: cover
     border-radius: var(--radius-sm)
 
@@ -237,48 +201,14 @@
     color: var(--c-muted)
     font-size: var(--fs-xs)
 
-  .text
-    flex: 1
-    min-width: 0
-
-  p
-    margin: 0
-
-  .name
-    overflow-wrap: anywhere
-    font-weight: 600
-
-  .reading
-    margin-left: var(--sp-2)
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
-    font-weight: 400
-
-  .about
-    display: flex
-    gap: var(--sp-3)
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
-    font-variant-numeric: tabular-nums
-
   .memo
     display: -webkit-box
+    margin: 0
     overflow: hidden
     overflow-wrap: anywhere
     -webkit-box-orient: vertical
     -webkit-line-clamp: 1
     line-clamp: 1
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
-
-  .error
-    color: var(--c-danger)
-    font-size: var(--fs-sm)
-
-  .state-line
-    display: flex
-    align-items: center
-    gap: var(--sp-2)
     color: var(--c-muted)
     font-size: var(--fs-sm)
 </style>

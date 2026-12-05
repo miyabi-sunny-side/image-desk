@@ -280,7 +280,12 @@
     <button class="btn" type="button" onclick={() => onclose(null)}>
       キャンセル
     </button>
-    <button class="btn" type="submit" form="flow-editor" aria-busy={saving}>
+    <button
+      class="btn primary"
+      type="submit"
+      form="flow-editor"
+      aria-busy={saving}
+    >
       {#if saving}<span class="spinner" aria-hidden="true"></span>{/if}保存
     </button>
   {/snippet}
@@ -335,7 +340,6 @@
     margin-left: var(--sp-2)
     color: var(--c-muted)
     font-size: var(--fs-sm)
-    font-variant-numeric: tabular-nums
 
   .rows
     margin: 0
@@ -365,7 +369,6 @@
     min-width: 20px
     color: var(--c-muted)
     font-size: var(--fs-sm)
-    font-variant-numeric: tabular-nums
     text-align: right
 
   .text
@@ -387,10 +390,6 @@
   .actions
     display: flex
     flex-shrink: 0
-
-    .icon-btn:disabled
-      opacity: 0.4
-      cursor: default
 
   .add
     display: flex

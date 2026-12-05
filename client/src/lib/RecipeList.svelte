@@ -145,7 +145,6 @@
     overflow-wrap: anywhere
 
   .seed
-    font-variant-numeric: tabular-nums
     user-select: all
 
   .prompt

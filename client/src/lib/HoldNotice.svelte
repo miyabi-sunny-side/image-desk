@@ -29,7 +29,7 @@
             >
           </span>
           <button
-            class="btn small"
+            class="btn compact"
             type="button"
             disabled={holding.busy}
             aria-label="「{hold.by}」の停止を解除"
@@ -86,10 +86,8 @@
   .by
     font-weight: 600
 
-  .small
+  .btn
     flex-shrink: 0
-    padding: var(--sp-1) var(--sp-2)
-    font-size: var(--fs-sm)
 
   .error
     color: var(--c-danger)

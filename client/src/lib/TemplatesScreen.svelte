@@ -23,8 +23,17 @@
   import HoldNotice from "./HoldNotice.svelte";
   import Icon from "./Icon.svelte";
   import { loadModels, models } from "./models.svelte";
+  import Segments from "./Segments.svelte";
   import TemplateEditor from "./TemplateEditor.svelte";
-  import { progress, stepName, taking, whatItDoes } from "./templating";
+  import {
+    PART_STORAGE_KEY,
+    partOf,
+    progress,
+    stepName,
+    taking,
+    whatItDoes,
+    type Part,
+  } from "./templating";
 
   let {
     onopen,
@@ -47,6 +56,33 @@
     | null
   >(null);
   let failed = $state<string | null>(null);
+
+  const PARTS: { value: Part; label: string }[] = [
+    { value: "templates", label: "型" },
+    { value: "flows", label: "流れ" },
+    { value: "runs", label: "実行履歴" },
+  ];
+
+  function keptPart(): Part {
+    try {
+      return partOf(window.localStorage.getItem(PART_STORAGE_KEY));
+    } catch {
+      // Storage can be unavailable (private mode).
+      return partOf(null);
+    }
+  }
+
+  /** The part shown: kept in the browser, for the next visit. */
+  let part = $state<Part>(keptPart());
+
+  function show(to: Part) {
+    part = to;
+    try {
+      window.localStorage.setItem(PART_STORAGE_KEY, to);
+    } catch {
+      // Keeping it is best-effort.
+    }
+  }
 
   async function load() {
     try {
@@ -131,7 +167,7 @@
           : what.kind === "flow"
             ? "[data-new-flow]"
             : `[data-run="${next?.id}"] [data-forget]`,
-        what.kind === "run" ? "#runs-title" : "h1",
+        what.kind === "run" ? "#tab-runs" : "h1",
       );
     } catch (error) {
       const names =
@@ -156,9 +192,8 @@
     try {
       const stopped = await cancelRun(run.id);
       runs = runs.map((one) => (one.id === stopped.id ? stopped : one));
-      // its button gone, the keys go on to the runs
-      await tick();
-      document.getElementById("runs-title")?.focus();
+      // its button gone, the keys go on to the one in its place
+      await focusOn(`[data-run="${run.id}"] [data-forget]`, "#tab-runs");
     } catch (error) {
       failed = `止められませんでした: ${error instanceof Error ? error.message : String(error)}`;
     }
@@ -192,42 +227,72 @@
   {/if}
 {/snippet}
 
-<div class="templates" data-screen="templates">
-  <h1 tabindex="-1">型と流れ</h1>
+<div class="screen templates" data-screen="templates">
+  <!-- the templates, the flows of them and the flows run, one of the three at a time; what
+       makes a new one of what is shown, at the end of the row -->
+  <div class="screen-bar">
+    <h1 tabindex="-1">型と流れ</h1>
+    <Segments
+      kind="tabs"
+      label="型と流れの表示"
+      options={PARTS}
+      value={part}
+      onchoose={show}
+      controls="templates-part"
+    />
+    {#if reading === "ready" && part !== "runs"}
+      <div class="end">
+        {#if part === "templates"}
+          <button
+            class="btn primary compact"
+            type="button"
+            data-new-template
+            onclick={() => (editingTemplate = null)}
+          >
+            <Icon name="plus" />新しい型
+          </button>
+        {:else}
+          <button
+            class="btn primary compact"
+            type="button"
+            data-new-flow
+            disabled={templates.length === 0}
+            onclick={() => (editingFlow = null)}
+          >
+            <Icon name="plus" />新しい流れ
+          </button>
+        {/if}
+      </div>
+    {/if}
+  </div>
   <HoldNotice />
   {#if failed !== null}
-    <p class="error" role="alert">{failed}</p>
+    <p class="msg error" role="alert">{failed}</p>
   {/if}
-  {#if reading === "loading"}
-    <p class="state-line">
-      <span class="spinner" aria-hidden="true"></span>読み込み中…
-    </p>
-  {:else if reading === "error"}
-    <p class="state-line">
-      読み込めませんでした
-      <button class="btn" type="button" onclick={() => void load()}
-        >再試行</button
-      >
-    </p>
-  {:else}
-    <section aria-labelledby="templates-title">
-      <div class="head">
-        <h2 id="templates-title">型</h2>
-        <button
-          class="btn"
-          type="button"
-          data-new-template
-          onclick={() => (editingTemplate = null)}
+  <div
+    class="part"
+    id="templates-part"
+    role="tabpanel"
+    aria-labelledby="tab-{part}"
+  >
+    {#if reading === "loading"}
+      <p class="msg">
+        <span class="spinner" aria-hidden="true"></span>読み込み中…
+      </p>
+    {:else if reading === "error"}
+      <p class="msg">
+        読み込めませんでした
+        <button class="btn compact" type="button" onclick={() => void load()}
+          >再試行</button
         >
-          <Icon name="plus" />新しい型
-        </button>
-      </div>
+      </p>
+    {:else if part === "templates"}
       {#if templates.length === 0}
-        <p class="state-line">
+        <p class="msg">
           型はまだありません。加工の画面の「型として保存」か、ここで作れます
         </p>
       {:else}
-        <ul class="list">
+        <ul class="card lines">
           {#each templates as template (template.id)}
             <li data-template={template.id}>
               <div class="text">
@@ -238,57 +303,48 @@
                 </p>
                 <p class="tell">{whatItDoes(template, modelName(template))}</p>
                 {#if template.tool === null}
-                  <p class="about">
+                  <p class="meta">
                     <span>参照 {template.references.length}枚</span>
                     <span>{template.count}枚作る</span>
                   </p>
                 {/if}
               </div>
-              <button
-                class="icon-btn"
-                type="button"
-                data-edit
-                aria-label="型「{template.name}」を変える"
-                title="変える"
-                onclick={() => (editingTemplate = template)}
-              >
-                <Icon name="pencil" />
-              </button>
-              <button
-                class="icon-btn"
-                type="button"
-                data-remove
-                aria-label="型「{template.name}」を消す"
-                title="消す"
-                onclick={() => (removing = { kind: "template", one: template })}
-              >
-                <Icon name="trash" />
-              </button>
+              <div class="actions">
+                <button
+                  class="icon-btn"
+                  type="button"
+                  data-edit
+                  aria-label="型「{template.name}」を変える"
+                  title="変える"
+                  onclick={() => (editingTemplate = template)}
+                >
+                  <Icon name="pencil" />
+                </button>
+                <button
+                  class="icon-btn danger"
+                  type="button"
+                  data-remove
+                  aria-label="型「{template.name}」を消す"
+                  title="消す"
+                  onclick={() =>
+                    (removing = { kind: "template", one: template })}
+                >
+                  <Icon name="trash" />
+                </button>
+              </div>
             </li>
           {/each}
         </ul>
       {/if}
-    </section>
-
-    <section aria-labelledby="flows-title">
-      <div class="head">
-        <h2 id="flows-title">流れ</h2>
-        <button
-          class="btn"
-          type="button"
-          data-new-flow
-          disabled={templates.length === 0}
-          onclick={() => (editingFlow = null)}
-        >
-          <Icon name="plus" />新しい流れ
-        </button>
-      </div>
+    {:else if part === "flows"}
       {#if flows.length === 0}
-        <p class="state-line">
-          流れはまだありません。型を順に並べると、棚の絵に1回で通せます
+        <p class="msg">
+          {templates.length === 0
+            ? "流れはまだありません。型を作ると、順に並べて流れにできます"
+            : "流れはまだありません。型を順に並べると、棚の絵に1回で通せます"}
         </p>
       {:else}
-        <ul class="list">
+        <ul class="card lines">
           {#each flows as flow (flow.id)}
             <li data-flow={flow.id}>
               <div class="text">
@@ -301,88 +357,81 @@
                   {flow.steps.map((step) => step.name).join(" → ")}
                 </p>
               </div>
-              <button
-                class="icon-btn"
-                type="button"
-                data-edit
-                aria-label="流れ「{flow.name}」を変える"
-                title="変える"
-                onclick={() => (editingFlow = flow)}
-              >
-                <Icon name="pencil" />
-              </button>
-              <button
-                class="icon-btn"
-                type="button"
-                data-remove
-                aria-label="流れ「{flow.name}」を消す"
-                title="消す"
-                onclick={() => (removing = { kind: "flow", one: flow })}
-              >
-                <Icon name="trash" />
-              </button>
+              <div class="actions">
+                <button
+                  class="icon-btn"
+                  type="button"
+                  data-edit
+                  aria-label="流れ「{flow.name}」を変える"
+                  title="変える"
+                  onclick={() => (editingFlow = flow)}
+                >
+                  <Icon name="pencil" />
+                </button>
+                <button
+                  class="icon-btn danger"
+                  type="button"
+                  data-remove
+                  aria-label="流れ「{flow.name}」を消す"
+                  title="消す"
+                  onclick={() => (removing = { kind: "flow", one: flow })}
+                >
+                  <Icon name="trash" />
+                </button>
+              </div>
             </li>
           {/each}
         </ul>
       {/if}
-    </section>
-
-    <section aria-labelledby="runs-title">
-      <div class="head">
-        <h2 id="runs-title" tabindex="-1">通した流れ</h2>
-      </div>
-      {#if runs.length === 0}
-        <p class="state-line">
-          まだ通していません。棚の絵の「使う」から流れを当てられます
-        </p>
-      {:else}
-        <ul class="list runs" data-region="runs">
-          {#each runs as run (run.id)}
-            <li data-run={run.id} data-state={run.state}>
-              <div class="text">
-                <p class="name">
-                  {run.name}
-                  <span class="reading"
-                    >{RUN_STATES[run.state]}・{progress(run)}</span
-                  >
-                </p>
-                <!-- the picture it began from, then what each step made, in order -->
-                <ol class="steps" aria-label="段">
-                  <li>
-                    {@render picture(
-                      run.picture,
-                      run.picture_deleted,
-                      "元の絵",
-                    )}
-                    <span class="step-name">元の絵</span>
+    {:else if runs.length === 0}
+      <p class="msg">
+        まだ通していません。棚の絵の「使う」から流れを当てられます
+      </p>
+    {:else}
+      <ul class="card lines runs" data-region="runs">
+        {#each runs as run (run.id)}
+          <li data-run={run.id} data-state={run.state}>
+            <div class="text">
+              <p class="name">
+                {run.name}<span class="reading"
+                  >{RUN_STATES[run.state]}・{progress(run)}</span
+                >
+              </p>
+              <!-- the picture it began from, then what each step made, in order -->
+              <ol class="steps" aria-label="段">
+                <li>
+                  {@render picture(run.picture, run.picture_deleted, "元の絵")}
+                  <span class="step-name">元の絵</span>
+                </li>
+                {#each run.steps as step, index (index)}
+                  <li data-step-state={step.state}>
+                    {#if step.picture !== null}
+                      {@render picture(
+                        step.picture,
+                        step.picture_deleted,
+                        `${index + 1}段目の絵`,
+                      )}
+                    {:else}
+                      <span class="none" aria-hidden="true">
+                        {#if step.state === "running"}<span class="spinner"
+                          ></span>{/if}
+                      </span>
+                    {/if}
+                    <span class="step-name"
+                      >{index + 1}. {step.name}・{stepName(step.state)}</span
+                    >
                   </li>
-                  {#each run.steps as step, index (index)}
-                    <li data-step-state={step.state}>
-                      {#if step.picture !== null}
-                        {@render picture(
-                          step.picture,
-                          step.picture_deleted,
-                          `${index + 1}段目の絵`,
-                        )}
-                      {:else}
-                        <span class="none" aria-hidden="true">
-                          {#if step.state === "running"}<span class="spinner"
-                            ></span>{/if}
-                        </span>
-                      {/if}
-                      <span class="step-name"
-                        >{index + 1}. {step.name}・{stepName(step.state)}</span
-                      >
-                    </li>
-                  {/each}
-                </ol>
-                {#if run.error !== null}
-                  <p class="error">止まりました: {run.error}</p>
-                {/if}
-              </div>
+                {/each}
+              </ol>
+              {#if run.error !== null}
+                <p class="msg error">止まりました: {run.error}</p>
+              {/if}
+            </div>
+            <!-- one place: stopped while it runs, its record let go of once it ended -->
+            <div class="actions">
               {#if run.state === "running"}
                 <button
-                  class="btn"
+                  class="btn danger compact"
                   type="button"
                   data-stop
                   aria-label="流れ「{run.name}」を取り消す"
@@ -390,7 +439,7 @@
                 >
               {:else}
                 <button
-                  class="icon-btn"
+                  class="icon-btn danger"
                   type="button"
                   data-forget
                   aria-label="流れ「{run.name}」の記録を消す"
@@ -400,12 +449,12 @@
                   <Icon name="trash" />
                 </button>
               {/if}
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    </section>
-  {/if}
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </div>
 </div>
 
 {#if editingTemplate !== undefined}
@@ -436,7 +485,7 @@
     message={what.kind === "template"
       ? `型「${what.one.name}」を消します。参照の絵は棚に残ります。`
       : what.kind === "flow"
-        ? `流れ「${what.one.name}」を消します。通した流れの記録と絵は残ります。`
+        ? `流れ「${what.one.name}」を消します。実行履歴と絵は残ります。`
         : `流れ「${what.one.name}」を通した記録を消します。消すのは記録だけで、できた絵は棚に残ります。`}
     action={what.kind === "run" ? "記録を消す" : "消す"}
     onconfirm={() => void remove(what)}
@@ -449,77 +498,9 @@
 {/if}
 
 <style lang="sass">
-  .templates
-    display: flex
-    flex-direction: column
-    gap: var(--sp-5)
-    width: 100%
-    max-width: 720px
-    margin: 0 auto
-
-  h1
-    margin: 0
-    font-size: var(--fs-xl)
-    font-weight: 600
-    line-height: 1.3
-
-    &:focus
-      outline: none
-
-  section
-    display: flex
-    flex-direction: column
-    gap: var(--sp-3)
-
-  .head
-    display: flex
-    align-items: center
-    justify-content: space-between
-    gap: var(--sp-3)
-
-    .btn
-      display: inline-flex
-      flex-shrink: 0
-      align-items: center
-      gap: var(--sp-1)
-
-  h2
-    margin: 0
-    font-size: var(--fs-lg)
-    font-weight: 600
-
-  .list
-    margin: 0
-    padding: 0
-    list-style: none
-    border-top: 1px solid var(--c-border)
-
-    > li
-      display: flex
-      align-items: center
-      gap: var(--sp-1)
-      padding: var(--sp-3) 0
-      border-bottom: 1px solid var(--c-border)
-
-  .text
-    flex: 1
-    min-width: 0
-
-  p
-    margin: 0
-
-  .name
-    overflow-wrap: anywhere
-    font-weight: 600
-
-  .reading
-    margin-left: var(--sp-2)
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
-    font-weight: 400
-
   .tell
     display: -webkit-box
+    margin: 0
     overflow: hidden
     overflow-wrap: anywhere
     -webkit-box-orient: vertical
@@ -528,28 +509,24 @@
     color: var(--c-muted)
     font-size: var(--fs-sm)
 
-  .about
-    display: flex
-    gap: var(--sp-3)
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
-
-  // the picture a run began from and what each step made, each 64px, its step told under it
+  // the picture a run began from and what each step made, each 64px with its step told beside
+  // it: in columns of one width, as many as the row holds, one in a narrow window
   .steps
-    display: flex
-    flex-wrap: wrap
-    gap: var(--sp-2)
-    margin: var(--sp-2) 0 0
+    display: grid
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr))
+    gap: var(--sp-2) var(--sp-3)
+    margin: var(--sp-1) 0 0
     padding: 0
     list-style: none
 
     li
       display: flex
-      flex-direction: column
-      gap: 2px
-      width: 96px
+      align-items: center
+      gap: var(--sp-2)
+      min-width: 0
 
     img, .none, .picture
+      flex-shrink: 0
       width: 64px
       height: 64px
       object-fit: cover
@@ -579,26 +556,13 @@
       color: var(--c-danger)
 
   .step-name
+    flex: 1
+    min-width: 0
     color: var(--c-muted)
-    font-size: var(--fs-xs)
+    font-size: var(--fs-sm)
     overflow-wrap: anywhere
 
+  // what is done with a run at its top, beside its name
   .runs > li
     align-items: flex-start
-
-  .btn:disabled
-    opacity: 0.5
-    cursor: default
-
-  .error
-    color: var(--c-danger)
-    font-size: var(--fs-sm)
-    overflow-wrap: anywhere
-
-  .state-line
-    display: flex
-    align-items: center
-    gap: var(--sp-2)
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
 </style>

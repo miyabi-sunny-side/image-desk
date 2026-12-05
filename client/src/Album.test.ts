@@ -19,6 +19,7 @@ import { labeling } from "./lib/labeling.svelte";
 import { loras } from "./lib/loras.svelte";
 import { go } from "./lib/router.svelte";
 import { selection } from "./lib/selection.svelte";
+import { thumbs } from "./lib/thumbs.svelte";
 import { handOn } from "./viewing";
 import { toScreen } from "./shell";
 
@@ -77,6 +78,49 @@ describe("the album", () => {
     labeling.asked = null;
     go("gacha");
     vi.unstubAllGlobals();
+  });
+
+  it("hold what narrows, sizes and chooses their pictures in the one row at the head of the shelf and of the album, the size chosen for both", async () => {
+    await opened(new FakeDesk());
+    const frame = document.querySelector<HTMLElement>("[data-thumbs]")!;
+    /** What the row at the head of the screen shown holds, by its names, in order. */
+    const held = () =>
+      [
+        ...document.querySelectorAll(
+          ".screen-bar :is(h1, select, [role=radiogroup], button:not([role=radio]))",
+        ),
+      ].map((one) => one.getAttribute("aria-label") ?? one.textContent?.trim());
+    const size = (name: string) =>
+      within(screen.getByRole("radiogroup", { name: "絵の大きさ" })).getByRole(
+        "radio",
+        { name },
+      );
+
+    await toShelf();
+    expect(held()).toEqual([
+      "棚",
+      "棚の絵の種類",
+      "絵の大きさ",
+      "取り込む",
+      "選ぶ",
+    ]);
+    expect(size("M").getAttribute("aria-checked")).toBe("true");
+    await fireEvent.click(size("L"));
+    expect(frame.dataset.thumbs).toBe("l");
+
+    go("album");
+    await screen.findByRole("heading", { name: "アルバム" });
+    expect(held()).toEqual([
+      "アルバム",
+      "アルバムの絵の種類",
+      "絵の大きさ",
+      "選ぶ",
+      "ラベルを整える",
+    ]);
+    expect(size("L").getAttribute("aria-checked")).toBe("true");
+    await fireEvent.click(size("S"));
+    expect(frame.dataset.thumbs).toBe("s");
+    thumbs.choose("m");
   });
 
   it("takes a picture in and out by s on its cell and in its viewer, marked where it is in", async () => {

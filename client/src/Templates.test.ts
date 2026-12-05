@@ -37,8 +37,10 @@ async function toTemplates() {
   await waitFor(() => expect(screen.queryByText("読み込み中…")).toBeNull());
 }
 
-function section(name: string): HTMLElement {
-  return screen.getByRole("heading", { name }).closest("section")!;
+/** Shows the part of the screen the tab `name` is of, and returns it. */
+async function part(name: "型" | "流れ" | "実行履歴"): Promise<HTMLElement> {
+  await fireEvent.click(screen.getByRole("tab", { name }));
+  return screen.getByRole("tabpanel", { name });
 }
 
 async function fill(label: string, value: string) {
@@ -119,7 +121,8 @@ describe("the templates and the flows", () => {
     await toTemplates();
     expect(window.location.pathname).toBe("/templates");
     expect(document.title).toBe("型と流れ - image-desk");
-    expect(section("型").textContent).toContain("Many Edit・make it evening");
+    const templates = await part("型");
+    expect(templates.textContent).toContain("Many Edit・make it evening");
 
     // a tool as a template; a name another has is refused
     await fireEvent.click(screen.getByRole("button", { name: "新しい型" }));
@@ -148,7 +151,7 @@ describe("the templates and the flows", () => {
       tool_id: "sample-cut",
     });
     await waitFor(() =>
-      expect(section("型").textContent).toContain("背景の切り抜き（道具）"),
+      expect(templates.textContent).toContain("背景の切り抜き（道具）"),
     );
 
     // the template a flow takes stays, and why is told
@@ -165,6 +168,58 @@ describe("the templates and the flows", () => {
     expect(desk.templates.map((one) => one.name)).toContain("Evening");
   });
 
+  it("show the templates, the flows and the runs one at a time, what makes a new one with them, and the part shown again on the next visit", async () => {
+    const desk = new FakeDesk();
+    const evening = desk.template({ name: "Evening" });
+    desk.flow("Evening twice", [evening.id, evening.id]);
+    await opened(desk);
+    await toTemplates();
+    const tabs = () =>
+      screen
+        .getAllByRole("tab")
+        .map((tab) => [tab.textContent, tab.getAttribute("aria-selected")]);
+    expect(tabs()).toEqual([
+      ["型", "true"],
+      ["流れ", "false"],
+      ["実行履歴", "false"],
+    ]);
+    // the templates alone, with what makes a new one: the one filled button of the screen
+    const shown = screen.getByRole("tabpanel", { name: "型" });
+    expect(shown.querySelectorAll("[data-template]")).toHaveLength(1);
+    expect(document.querySelector("[data-flow], [data-run]")).toBeNull();
+    const filled = () =>
+      [...document.querySelectorAll(".btn.primary")].map((one) =>
+        one.textContent?.trim(),
+      );
+    expect(filled()).toEqual(["新しい型"]);
+
+    // → goes on to the flows, and to the runs, which nothing is made from here
+    screen.getByRole("tab", { name: "型" }).focus();
+    await fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(
+      screen.getByRole("tab", { name: "流れ" }),
+    );
+    expect(
+      screen.getByRole("tabpanel", { name: "流れ" }).textContent,
+    ).toContain("Evening → Evening");
+    expect(document.querySelector("[data-template], [data-run]")).toBeNull();
+    expect(filled()).toEqual(["新しい流れ"]);
+    await fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+    expect(
+      screen.getByRole("tabpanel", { name: "実行履歴" }).textContent,
+    ).toContain("まだ通していません");
+    expect(filled()).toEqual([]);
+
+    // the part shown is the one of the next visit
+    go("gacha");
+    await toTemplates();
+    expect(
+      screen
+        .getByRole("tab", { name: "実行履歴" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+  });
+
   it("keep a flow of templates in their order, turned round by the keys", async () => {
     const desk = new FakeDesk();
     const evening = desk.template({ name: "Evening" });
@@ -176,6 +231,7 @@ describe("the templates and the flows", () => {
     });
     await opened(desk);
     await toTemplates();
+    const flows = await part("流れ");
     await fireEvent.click(screen.getByRole("button", { name: "新しい流れ" }));
     const dialog = await screen.findByRole("dialog", { name: "新しい流れ" });
     expect(within(dialog).getByText(/段ごとに1枚です/)).toBeTruthy();
@@ -205,9 +261,7 @@ describe("the templates and the flows", () => {
       name: "Cut then evening",
       steps: [cut.id, evening.id],
     });
-    await waitFor(() =>
-      expect(section("流れ").textContent).toContain("Cut → Evening"),
-    );
+    await waitFor(() => expect(flows.textContent).toContain("Cut → Evening"));
   });
 
   it("are applied to a picture from its viewer, a flow followed step by step on the screen and cancelled", async () => {
@@ -292,10 +346,10 @@ describe("the templates and the flows", () => {
     await fireEvent.keyDown(viewer, { key: "Escape" });
 
     await toTemplates();
-    const runs = section("通した流れ");
+    const runs = await part("実行履歴");
     const run = runs.querySelector<HTMLElement>("[data-run]")!;
     expect(run.textContent?.replace(/\s+/g, " ")).toContain(
-      "Evening then cut 進行中・0/2段",
+      "Evening then cut進行中・0/2段",
     );
     expect(
       [...run.querySelectorAll(".step-name")].map((one) => one.textContent),
@@ -322,10 +376,12 @@ describe("the templates and the flows", () => {
     );
     await waitFor(() => expect(run.textContent).toContain("取り消し・1/2段"));
     expect(within(run).queryByRole("button", { name: /取り消す/ })).toBeNull();
-    // its button gone, the keys go on to the runs
+    // its button gone, the keys go on to the one in its place
     await waitFor(() =>
       expect(document.activeElement).toBe(
-        screen.getByRole("heading", { name: "通した流れ" }),
+        within(run).getByRole("button", {
+          name: "流れ「Evening then cut」の記録を消す",
+        }),
       ),
     );
   });
@@ -425,7 +481,7 @@ describe("the templates and the flows", () => {
     await opened(desk);
     await toTemplates();
     const [cancelled, done] = [
-      ...section("通した流れ").querySelectorAll<HTMLElement>("[data-run]"),
+      ...(await part("実行履歴")).querySelectorAll<HTMLElement>("[data-run]"),
     ];
     // a step the run stopped before was never asked for
     expect(
@@ -508,7 +564,9 @@ describe("the templates and the flows", () => {
     ];
     await opened(desk);
     await toTemplates();
-    const run = section("通した流れ").querySelector<HTMLElement>("[data-run]")!;
+    const run = (await part("実行履歴")).querySelector<HTMLElement>(
+      "[data-run]",
+    )!;
     expect(run.textContent).toContain("失敗・0/1段");
     expect(run.textContent).toContain(
       "止まりました: step 1 (Evening): ComfyUI refused the prompt",

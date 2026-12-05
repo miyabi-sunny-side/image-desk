@@ -241,7 +241,7 @@
           束の絵<span class="count">{bundle.length}枚</span>
         </legend>
         <button
-          class="btn small"
+          class="btn compact"
           type="button"
           data-pick
           onclick={() => (picking = true)}
@@ -349,7 +349,7 @@
       キャンセル
     </button>
     <button
-      class="btn"
+      class="btn primary"
       type="submit"
       form="character-editor"
       aria-busy={saving}
@@ -436,18 +436,6 @@
     margin-left: var(--sp-2)
     color: var(--c-muted)
     font-size: var(--fs-sm)
-    font-variant-numeric: tabular-nums
-
-  .small
-    display: inline-flex
-    align-items: center
-    gap: var(--sp-1)
-    padding: var(--sp-1) var(--sp-2)
-    font-size: var(--fs-sm)
-
-    :global(.icon)
-      width: 16px
-      height: 16px
 
   .muted
     margin: 0
@@ -487,16 +475,11 @@
     min-width: 20px
     color: var(--c-muted)
     font-size: var(--fs-sm)
-    font-variant-numeric: tabular-nums
     text-align: right
 
   .actions
     display: flex
     flex-shrink: 0
-
-    .icon-btn:disabled
-      opacity: 0.4
-      cursor: default
 
   .error
     margin: 0

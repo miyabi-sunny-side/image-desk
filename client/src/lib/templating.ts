@@ -4,6 +4,17 @@ import type { Flow, Run, StepState, Template } from "./api";
 import { WORKS } from "./tools";
 import { stateName } from "./words";
 
+/** The parts of the screen of the templates, one shown at a time: the templates, the flows of
+ * them, and the flows that were run. */
+export const PARTS = ["templates", "flows", "runs"] as const;
+export type Part = (typeof PARTS)[number];
+export const PART_STORAGE_KEY = "image-desk:templates-part";
+
+/** The part to show for what the browser kept (`stored`): the templates when it kept none. */
+export function partOf(stored: string | null): Part {
+  return PARTS.find((part) => part === stored) ?? "templates";
+}
+
 /** What `template` does: the model it edits by (`modelName`) and its instruction, or the
  * work of its tool. */
 export function whatItDoes(template: Template, modelName: string): string {

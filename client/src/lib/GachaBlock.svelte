@@ -47,7 +47,7 @@
       <h3 id="gacha-{gacha.id}-prompt" title={gacha.recipe.positive}>
         {gacha.recipe.positive}
       </h3>
-      <p class="meta tabular-nums">
+      <p class="meta">
         <span>{model}</span>
         <span>{gacha.recipe.settings.width}×{gacha.recipe.settings.height}</span
         >

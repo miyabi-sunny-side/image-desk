@@ -360,24 +360,20 @@
           </div>
           <div class="group">
             {#if final.state === "done"}
+              <!-- how it is looked at and kept, quiet; then what is done with it -->
               <button
-                class="btn"
+                class="icon-btn"
                 type="button"
+                aria-label="原寸"
+                title={whole ? "窓に収める" : "原寸で見る"}
                 aria-pressed={whole}
                 data-autofocus
                 onclick={() => (whole = !whole)}
               >
-                原寸
+                <Icon name="maximize" />
               </button>
-              <a
-                class="btn"
-                href={finalPicture(final.id)}
-                download="image-desk-{final.id}.png"
-              >
-                <Icon name="download" />保存
-              </a>
               <button
-                class="icon-btn star"
+                class="icon-btn"
                 type="button"
                 data-album
                 aria-pressed={final.album === true}
@@ -392,12 +388,19 @@
               >
                 <Icon name={final.album === true ? "star-filled" : "star"} />
               </button>
+              <a
+                class="btn compact"
+                href={finalPicture(final.id)}
+                download="image-desk-{final.id}.png"
+              >
+                <Icon name="download" />保存
+              </a>
               {#if choices.length > 0}
                 <ActionMenu label="使う" id="use-choices" {choices} />
               {/if}
               {#if source !== null}
                 <button
-                  class="btn"
+                  class="btn compact"
                   type="button"
                   aria-pressed={original}
                   data-original
@@ -409,7 +412,7 @@
             {/if}
             {#if final.state === "waiting" || final.state === "running"}
               <button
-                class="btn"
+                class="btn danger compact"
                 type="button"
                 onclick={() => void cancel(final)}
               >
@@ -417,13 +420,15 @@
               </button>
             {/if}
             <button
-              class="btn"
+              class="icon-btn danger"
               type="button"
               data-delete
+              aria-label="削除"
+              title="削除"
               disabled={confirming}
               onclick={() => void ask()}
             >
-              <Icon name="trash" />削除
+              <Icon name="trash" />
             </button>
           </div>
         </div>
@@ -449,7 +454,7 @@
         {#if final.state === "done"}
           <!-- its labels: each taken off here, more put on by the button at their end, which
                stays where there is none -->
-          <ul class="labels" aria-label="この絵のラベル">
+          <ul class="tags labels" aria-label="この絵のラベル">
             {#each final.labels ?? [] as label (label.id)}
               <li>
                 <span>{label.name}</span>
@@ -621,43 +626,20 @@
   .group:not(:first-child)
     display: contents
 
+  // the buttons in words as high as the signs beside them, for the row to be one line
+  .actions :global(.btn)
+    min-height: 36px
+
   .confirm p
     flex-basis: 100%
     margin: 0
     font-size: var(--fs-sm)
 
-  .btn[aria-pressed="true"]
-    border-color: var(--c-accent)
-    background: var(--c-accent-subtle)
-
-  // in the album: the star filled, in the accent
-  .star[aria-pressed="true"]
-    color: var(--c-accent-text)
-
-  // the labels it bears, as small tags in a row
+  // the labels it bears; what puts another on stands at their end
   .labels
-    display: flex
-    flex-wrap: wrap
-    gap: var(--sp-1)
-    margin: 0
-    padding: 0
-    list-style: none
-
-    li
-      display: inline-flex
-      align-items: center
-      padding-left: var(--sp-2)
-      border: 1px solid var(--c-border)
-      border-radius: var(--radius-sm)
-      font-size: var(--fs-sm)
-
-      &.more-labels
-        padding: 0
-        border-style: dashed
-
-    .icon-btn
-      width: 28px
-      height: 28px
+    .more-labels
+      padding: 0
+      border-style: dashed
 
     // what puts a label on, named so in words beside its sign
     .add-label
@@ -679,20 +661,6 @@
       :global(.icon)
         width: 16px
         height: 16px
-
-  .btn:disabled, .icon-btn:disabled
-    opacity: 0.5
-    cursor: default
-
-  a.btn, .btn
-    display: inline-flex
-    align-items: center
-    gap: var(--sp-1)
-    text-decoration: none
-
-  .danger
-    border-color: var(--c-danger)
-    color: var(--c-danger)
 
   .state-line
     margin: 0

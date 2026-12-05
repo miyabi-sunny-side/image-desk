@@ -523,13 +523,6 @@
       background: var(--c-accent-subtle)
       font-weight: 600
 
-  .icon-btn:disabled
-    opacity: 0.5
-    cursor: default
-
-  .icon-btn[aria-pressed="true"]
-    background: var(--c-accent-subtle)
-
   .range
     display: flex
     flex-direction: column
@@ -551,7 +544,6 @@
   .value
     margin-left: var(--sp-1)
     color: var(--c-muted)
-    font-variant-numeric: tabular-nums
 
   .field
     display: flex
@@ -583,6 +575,10 @@
     display: flex
     flex-direction: column
     gap: var(--sp-1)
+
+    // as high as the fields it sends
+    .btn
+      min-height: 44px
 
   .settings
     font-size: var(--fs-sm)

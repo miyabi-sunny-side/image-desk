@@ -139,7 +139,7 @@
 
 <div class="action-menu" {onfocusout}>
   <button
-    class={icon === undefined ? "btn" : "icon-btn framed"}
+    class={icon === undefined ? "btn compact" : "icon-btn framed"}
     type="button"
     aria-label={icon === undefined ? undefined : label}
     title={icon === undefined ? undefined : label}
@@ -193,15 +193,6 @@
 <style lang="sass">
   .action-menu
     position: relative
-
-    > .btn
-      display: inline-flex
-      align-items: center
-      gap: var(--sp-1)
-
-    > .btn :global(.icon)
-      width: 16px
-      height: 16px
 
     // an icon alone, as high as the buttons of words beside it
     > .framed

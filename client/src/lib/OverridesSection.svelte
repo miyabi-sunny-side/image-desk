@@ -49,7 +49,7 @@
   }
 </script>
 
-<section class="overrides" aria-labelledby="overrides-title">
+<section class="card section" aria-labelledby="overrides-title">
   <h2 id="overrides-title">タグの上書き</h2>
   <TagSearch
     id="override-search"
@@ -57,22 +57,26 @@
     onchoose={(name) => (editing = name)}
   />
   {#if failed !== null}
-    <p class="error" role="alert">できませんでした: {failed}</p>
+    <p class="msg error" role="alert">できませんでした: {failed}</p>
   {/if}
   {#if overrides.state === "error"}
-    <div class="row">
-      <p class="error">上書きの一覧を読み込めませんでした</p>
-      <button class="btn" type="button" onclick={() => void overrides.load()}>
+    <p class="msg error">
+      上書きの一覧を読み込めませんでした
+      <button
+        class="btn compact"
+        type="button"
+        onclick={() => void overrides.load()}
+      >
         再試行
       </button>
-    </div>
+    </p>
   {:else if overrides.state === "ready" && overrides.list.length === 0}
-    <p class="empty">上書きした語はまだありません</p>
+    <p class="msg">上書きした語はまだありません</p>
   {:else}
-    <ul class="list" aria-label="上書きした語">
+    <ul class="lines" aria-label="上書きした語">
       {#each overrides.list as tag (tag.name)}
         <li data-override={tag.name}>
-          <div class="what">
+          <div class="text">
             <span class="name">{tag.name}</span>
             <span class="values">
               {tag.ja ??
@@ -102,7 +106,7 @@
               <Icon name="pencil" />
             </button>
             <button
-              class="icon-btn"
+              class="icon-btn danger"
               type="button"
               aria-label="{tag.name} の上書きを削除"
               title="上書きを削除"
@@ -137,51 +141,11 @@
 {/if}
 
 <style lang="sass">
-  .overrides
-    display: flex
-    flex-direction: column
-    gap: var(--sp-3)
-
-  h2
-    margin: 0
-    font-size: var(--fs-xl)
-    font-weight: 600
-    line-height: 1.3
-
-  .empty
-    margin: 0
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
-
-  .list
-    display: flex
-    flex-direction: column
-    margin: 0
-    padding: 0
-    list-style: none
-
-    li
-      display: flex
-      align-items: flex-start
-      gap: var(--sp-2)
-      padding: var(--sp-2) 0
-      border-top: 1px solid var(--c-border)
-
-      &:last-child
-        border-bottom: 1px solid var(--c-border)
-
-  .what
-    flex: 1
-    display: flex
-    flex-direction: column
-    min-width: 0
-
-  .name
-    font-size: var(--fs-md)
-    font-weight: 500
-    overflow-wrap: anywhere
-
+  // what it is read as, then where it stands, wrapping as two words
   .values
+    display: flex
+    flex-wrap: wrap
+    gap: 0 var(--sp-2)
     font-size: var(--fs-sm)
     overflow-wrap: anywhere
 
@@ -189,23 +153,6 @@
     color: var(--c-muted)
     font-size: var(--fs-sm)
 
-  .slot
-    margin-left: var(--sp-2)
-
   .said
     overflow-wrap: anywhere
-
-  .actions, .row
-    display: flex
-    flex-shrink: 0
-    gap: var(--sp-1)
-
-  .row
-    align-items: center
-    flex-wrap: wrap
-
-  .error
-    margin: 0
-    color: var(--c-danger)
-    font-size: var(--fs-sm)
 </style>

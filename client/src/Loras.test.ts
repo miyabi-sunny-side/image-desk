@@ -121,7 +121,7 @@ describe("the LoRAs", () => {
     await openScreen();
     expect(window.location.pathname).toBe("/loras");
     const said = (name: string) => row(name).textContent?.replace(/\s+/g, " ");
-    expect(said("sea_view")).toContain("SDXL・強度 0.7");
+    expect(said("sea_view")).toContain("SDXL 強度 0.7");
     expect(said("sea_view")).toContain("soft light");
     expect(said("sea_view")).toContain("導入済み");
     expect(row("sea_view").querySelector("img")?.getAttribute("src")).toBe(
@@ -134,15 +134,20 @@ describe("the LoRAs", () => {
     expect(said("held_up")).toContain("中止（再開できます）");
     expect(said("unknown_base")).toContain("系統が未定（選ぶまで使えません）");
 
-    // what cannot be done is there, and cannot be pressed
-    const button = (name: string, what: string) =>
-      within(row(name)).getByRole("button", {
-        name: `「${name}」${what}`,
-      }) as HTMLButtonElement;
-    expect(button("sea_view", "の取得を中止").disabled).toBe(true);
-    expect(button("sea_view", "の取得を再開").disabled).toBe(true);
-    expect(button("coming_in", "の取得を中止").disabled).toBe(false);
-    expect(button("cut_off", "の取得を再開").disabled).toBe(false);
+    // one place for what a fetch can be asked next: stopped while it goes on, taken up again
+    // once it stopped or failed, and nothing once the LoRA is here
+    const asks = (name: string) =>
+      within(row(name))
+        .getAllByRole("button")
+        .map((one) =>
+          one.getAttribute("aria-label")?.replace(`「${name}」`, ""),
+        );
+    expect(asks("sea_view")).toEqual(["を変える", "を消す"]);
+    expect(asks("next_up")).toEqual(["の取得を中止", "を変える", "を消す"]);
+    expect(asks("coming_in")).toEqual(["の取得を中止", "を変える", "を消す"]);
+    expect(asks("cut_off")).toEqual(["の取得を再開", "を変える", "を消す"]);
+    expect(asks("held_up")).toEqual(["の取得を再開", "を変える", "を消す"]);
+    expect(row("sea_view").querySelector("button:disabled")).toBeNull();
 
     const family = screen.getByLabelText("系統");
     await fireEvent.change(family, { target: { value: "none" } });

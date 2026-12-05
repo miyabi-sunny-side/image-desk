@@ -51,24 +51,24 @@
   }
 </script>
 
-<section class="hold" aria-labelledby="hold-title">
+<section class="card section hold" aria-labelledby="hold-title">
   <h2 id="hold-title">待機列</h2>
   {#if feed.holds.length === 0}
-    <p class="state">
+    <p class="msg">
       動いています。止めると、描いている絵の後は、解除するまで次を描き始めません
     </p>
   {:else}
-    <ul class="holds">
+    <ul class="lines holds">
       {#each feed.holds as hold (hold.by)}
         <li>
-          <span class="who">
-            <span class="by">{hold.by}</span>
-            <span class="about"
-              >{hold.reason}・{untilText(hold.until_unix, Date.now())}</span
-            >
-          </span>
+          <div class="text">
+            <p class="name">{hold.by}</p>
+            <p class="meta">
+              {hold.reason}・{untilText(hold.until_unix, Date.now())}
+            </p>
+          </div>
           <button
-            class="btn"
+            class="btn compact"
             type="button"
             disabled={holding.busy}
             aria-label="「{hold.by}」の停止を解除"
@@ -104,7 +104,7 @@
       </div>
     </div>
     {#if error !== null}
-      <p class="error" id="hold-reason-error">{error}</p>
+      <p class="msg error" id="hold-reason-error">{error}</p>
     {/if}
     <div class="row">
       <button
@@ -119,59 +119,11 @@
     </div>
   </form>
   {#if holding.failed !== null}
-    <p class="error" role="alert">できませんでした: {holding.failed}</p>
+    <p class="msg error" role="alert">できませんでした: {holding.failed}</p>
   {/if}
 </section>
 
 <style lang="sass">
-  .hold
-    display: flex
-    flex-direction: column
-    gap: var(--sp-3)
-
-  h2
-    margin: 0
-    font-size: var(--fs-xl)
-    font-weight: 600
-    line-height: 1.3
-
-  p
-    margin: 0
-
-  .state
-    color: var(--c-muted)
-    font-size: var(--fs-sm)
-
-  .holds
-    display: flex
-    flex-direction: column
-    margin: 0
-    padding: 0
-    list-style: none
-    border-top: 1px solid var(--c-border)
-
-    li
-      display: flex
-      align-items: center
-      justify-content: space-between
-      gap: var(--sp-2)
-      padding: var(--sp-2) 0
-      border-bottom: 1px solid var(--c-border)
-      font-size: var(--fs-sm)
-
-  .who
-    display: flex
-    flex-wrap: wrap
-    gap: 0 var(--sp-2)
-    min-width: 0
-    overflow-wrap: anywhere
-
-  .by
-    font-weight: 600
-
-  .about
-    color: var(--c-muted)
-
   form
     display: flex
     flex-direction: column
@@ -190,10 +142,6 @@
     &.reason
       flex: 1 1 240px
 
-  .label
-    font-size: var(--fs-md)
-    font-weight: 500
-
   input, select
     min-height: 44px
     padding: var(--sp-2) var(--sp-3)
@@ -205,8 +153,4 @@
 
   input[aria-invalid="true"]
     border-color: var(--c-danger)
-
-  .error
-    color: var(--c-danger)
-    font-size: var(--fs-sm)
 </style>

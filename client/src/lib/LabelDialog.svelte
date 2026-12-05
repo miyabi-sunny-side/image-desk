@@ -68,7 +68,7 @@
       {pictures.length}枚に貼ります。貼るとアルバムにも入ります
     </p>
     {#if bearing.length > 0}
-      <ul class="borne" aria-label="貼ってあるラベル">
+      <ul class="tags" aria-label="貼ってあるラベル">
         {#each bearing as label (label.id)}
           <li>
             <span class="name">{label.name}</span>
@@ -114,30 +114,8 @@
     color: var(--c-muted)
     font-size: var(--fs-sm)
 
-  .borne
-    display: flex
-    flex-wrap: wrap
-    gap: var(--sp-1)
-    margin: 0
-    padding: 0
-    list-style: none
-
-    li
-      display: inline-flex
-      align-items: center
-      gap: var(--sp-1)
-      padding-left: var(--sp-2)
-      border: 1px solid var(--c-border)
-      border-radius: var(--radius-sm)
-      font-size: var(--fs-sm)
-
-    .icon-btn
-      width: 28px
-      height: 28px
-
   .count
     color: var(--c-muted)
-    font-variant-numeric: tabular-nums
 
   .error
     color: var(--c-danger)

@@ -12,7 +12,7 @@
 </script>
 
 <button
-  class="btn small"
+  class="btn compact"
   type="button"
   aria-busy={imports.sending > 0}
   onclick={() => chooser?.click()}
@@ -33,10 +33,6 @@
 />
 
 <style lang="sass">
-  .small
-    padding: var(--sp-1) var(--sp-2)
-    font-size: var(--fs-sm)
-
   .file
     display: none
 </style>

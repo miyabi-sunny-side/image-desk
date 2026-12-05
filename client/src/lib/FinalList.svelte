@@ -46,7 +46,7 @@
 >
   <div class="head">
     <select
-      class="kind"
+      class="compact"
       aria-label="棚の絵の種類"
       value={feed.finalKind ?? ""}
       onchange={(event) =>
@@ -72,10 +72,10 @@
     >
   </div>
   {#each imports.failures as why (why)}
-    <p class="error" role="alert">取り込めませんでした: {why}</p>
+    <p class="msg error" role="alert">取り込めませんでした: {why}</p>
   {/each}
   {#if feed.state === "ready" && feed.finals.length === 0}
-    <p class="empty">
+    <p class="msg">
       {feed.finalKind === null
         ? "棚はまだ空です。本番を描くか、絵を取り込むとここに並びます"
         : `${KIND_NAMES[feed.finalKind]}の絵はまだありません`}
@@ -146,7 +146,7 @@
       {/if}
     </ul>
     {#if failed !== null}
-      <p class="error" role="alert">読み込めませんでした: {failed}</p>
+      <p class="msg error" role="alert">読み込めませんでした: {failed}</p>
     {/if}
   {/if}
 </section>
@@ -164,38 +164,7 @@
     align-items: center
     gap: var(--sp-2)
 
-  .kind
-    min-height: 32px
-    padding: 0 var(--sp-2)
-    border: 1px solid var(--c-border-strong)
-    border-radius: var(--radius-sm)
-    background: var(--c-input)
-    color: var(--c-on-surface)
-    font: inherit
-    font-size: var(--fs-sm)
-
   .all
-    font-size: var(--fs-sm)
-
-  // the kind of a picture that is no gacha's, told in a word over its corner
-  .mark
-    position: absolute
-    left: 4px
-    bottom: 4px
-    max-width: calc(100% - 8px)
-    overflow: hidden
-    padding: 0 4px
-    border-radius: var(--radius-sm)
-    background: var(--c-surface-raised)
-    color: var(--c-on-surface)
-    font-size: var(--fs-xs)
-    font-weight: 600
-    text-overflow: ellipsis
-    white-space: nowrap
-
-  .empty
-    margin: 0
-    color: var(--c-muted)
     font-size: var(--fs-sm)
 
   .more
@@ -205,9 +174,4 @@
 
     .btn
       white-space: nowrap
-
-  .error
-    margin: 0
-    color: var(--c-danger)
-    font-size: var(--fs-sm)
 </style>

@@ -431,6 +431,23 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX order_controlnets_image ON order_controlnets(image_id);
     ",
+    // 17: 3D poses with control maps and optional Illustrious/SDXL auxiliary tags
+    "
+    CREATE TABLE poses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        folded TEXT NOT NULL UNIQUE,
+        reading TEXT NOT NULL DEFAULT '',
+        pose_json TEXT,
+        tags TEXT NOT NULL DEFAULT '',
+        openpose_image INTEGER REFERENCES control_images(id) ON DELETE SET NULL,
+        depth_image INTEGER REFERENCES control_images(id) ON DELETE SET NULL,
+        normal_image INTEGER REFERENCES control_images(id) ON DELETE SET NULL,
+        preview_image INTEGER REFERENCES control_images(id) ON DELETE SET NULL,
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL
+    );
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the

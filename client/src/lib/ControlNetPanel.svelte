@@ -80,11 +80,13 @@
     available,
     disabled = false,
     prefix = "cn",
+    onpickpose,
   }: {
     slots?: ControlNetSlot[];
     available?: ControlNetModel[];
     disabled?: boolean;
     prefix?: string;
+    onpickpose?: () => void;
   } = $props();
 
   const allControlnets = $derived(
@@ -387,14 +389,26 @@
         </div>
       {/each}
 
-      <button
-        type="button"
-        class="btn small cn-add"
-        disabled={disabled || slots.length >= MAX_CONTROLNET_SLOTS}
-        onclick={addSlot}
-      >
-        スロットを追加（{slots.length}/{MAX_CONTROLNET_SLOTS}）
-      </button>
+      <div class="cn-footer">
+        <button
+          type="button"
+          class="btn small cn-add"
+          disabled={disabled || slots.length >= MAX_CONTROLNET_SLOTS}
+          onclick={addSlot}
+        >
+          スロットを追加（{slots.length}/{MAX_CONTROLNET_SLOTS}）
+        </button>
+        {#if onpickpose !== undefined}
+          <button
+            type="button"
+            class="btn small"
+            {disabled}
+            onclick={onpickpose}
+          >
+            保存済みポーズから選ぶ
+          </button>
+        {/if}
+      </div>
     {/if}
   </div>
 </details>
@@ -514,6 +528,11 @@
       width: 96px
       min-height: 36px
       padding: var(--sp-1) var(--sp-2)
+
+  .cn-footer
+    display: flex
+    flex-wrap: wrap
+    gap: var(--sp-2)
 
   .cn-add
     align-self: flex-start

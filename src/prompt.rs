@@ -38,6 +38,53 @@ pub fn checked(name: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Normalizes a prompt item's text for duplicate comparison (lowercase, underscores as spaces,
+/// collapsed ASCII whitespace).
+fn normalized_tag_key(text: &str) -> String {
+    text.replace('_', " ")
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Appends tags from `extra` to `base`, skipping any item already present in `base` under
+/// normalized comparison (case-insensitive, `_` and space treated identically).
+#[must_use]
+pub fn merge_tags(base: &str, extra: &str) -> String {
+    let extra_raws = parse(extra);
+    if extra_raws.is_empty() {
+        return base.to_owned();
+    }
+    let mut seen: std::collections::HashSet<String> = parse(base)
+        .into_iter()
+        .map(|raw| normalized_tag_key(&raw.text))
+        .collect();
+    let mut added = Vec::new();
+    for raw in extra_raws {
+        let key = normalized_tag_key(&raw.text);
+        if key.is_empty() || !seen.insert(key) {
+            continue;
+        }
+        if (raw.weight - 1.0).abs() > 1e-9 && raw.lora.is_none() {
+            let weight = format!("{:.2}", raw.weight);
+            let weight = weight.trim_end_matches('0').trim_end_matches('.');
+            added.push(format!("({}:{weight})", raw.text));
+        } else {
+            added.push(raw.text);
+        }
+    }
+    if added.is_empty() {
+        return base.to_owned();
+    }
+    let trimmed = base.trim_end();
+    if trimmed.is_empty() {
+        return added.join(", ");
+    }
+    let sep = if trimmed.ends_with(',') { " " } else { ", " };
+    format!("{trimmed}{sep}{}", added.join(", "))
+}
+
 /// An item as it was written: its text, without the escapes and the brackets that weigh it, its
 /// weight, and whether a line break follows it.
 #[derive(Debug, Clone, PartialEq)]

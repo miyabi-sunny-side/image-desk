@@ -56,6 +56,7 @@
   import { imports } from "./lib/imports.svelte";
   import { loras } from "./lib/loras.svelte";
   import CharactersScreen from "./lib/CharactersScreen.svelte";
+  import PosesScreen from "./lib/PosesScreen.svelte";
   import CharacterChooser from "./lib/CharacterChooser.svelte";
   import CharacterEditor from "./lib/CharacterEditor.svelte";
   import { bundling } from "./lib/bundling.svelte";
@@ -1041,7 +1042,9 @@
   <main
     class="content desk"
     class:gacha={onDesk(router.screen)}
-    class:across={router.screen === "shelf" || router.screen === "album"}
+    class:across={router.screen === "shelf" ||
+      router.screen === "album" ||
+      router.screen === "poses"}
     class:beside={onDesk(router.screen) && panels.tags}
     data-state={desk.state}
     data-screen={router.screen}
@@ -1065,6 +1068,8 @@
       <LorasScreen />
     {:else if router.screen === "characters"}
       <CharactersScreen />
+    {:else if router.screen === "poses"}
+      <PosesScreen />
     {:else if router.screen === "templates"}
       <TemplatesScreen onopen={(id) => openFinal(id, "runs")} />
     {:else if router.screen === "album"}

@@ -383,6 +383,7 @@ export const GROUPS: Record<Screen, Shortcut["group"][]> = {
   settings: ["語を探す", "履歴", "全般"],
   sets: ["履歴", "全般"],
   loras: ["履歴", "全般"],
+  poses: ["補完の候補", "重み", "履歴", "全般"],
 };
 
 /** The lines of the help, with the keys of macOS when `mac`, for the desk `desk` (the edits

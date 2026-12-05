@@ -24,6 +24,7 @@ export const PLACES: readonly (readonly Place[])[] = [
   ],
   [
     { screen: "characters", short: "キャラ", icon: "user-round" },
+    { screen: "poses", short: "ポーズ", icon: "person-standing" },
     { screen: "loras", short: "LoRA", icon: "layers" },
     { screen: "sets", short: "セット", icon: "bookmark" },
   ],

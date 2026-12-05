@@ -220,6 +220,10 @@ export interface Asked {
   seed?: number;
   /** Optional ControlNet guidance slots (SDXL only, up to 4). */
   controlnets?: ControlNetSlot[];
+  /** Optional linked 3D pose id for SDXL auxiliary tag auto-attachment. */
+  pose_id?: number;
+  /** Whether to append the linked pose's auxiliary tags (default true). */
+  apply_pose_tags?: boolean;
 }
 
 /** What the desk refused, with the reason it told. */
@@ -600,7 +604,13 @@ export interface Preview {
 }
 
 export async function previewPrompts(
-  asked: { model: string; positive: string; negative: string },
+  asked: {
+    model: string;
+    positive: string;
+    negative: string;
+    pose_id?: number;
+    apply_pose_tags?: boolean;
+  },
   signal?: AbortSignal,
 ): Promise<Preview> {
   return (await request<Preview>("/api/prompts/preview", {
@@ -987,6 +997,8 @@ export interface Img2ImgAsked {
   sampler?: string;
   scheduler?: string;
   controlnets?: ControlNetSlot[];
+  pose_id?: number;
+  apply_pose_tags?: boolean;
 }
 
 /** Redraws a finished picture with an SDXL model at `denoise` (`POST /api/img2img`). */
@@ -1008,6 +1020,90 @@ export async function uploadControlImage(file: Blob): Promise<ControlImage> {
 /** URL of a stored ControlNet guidance image. */
 export function controlImageUrl(id: number): string {
   return `/api/control-images/${id}`;
+}
+
+/** A saved 3D pose (or externally imported ControlNet pose map set). */
+export interface Pose {
+  id: number;
+  name: string;
+  reading: string;
+  pose_json: unknown | null;
+  tags: string;
+  openpose_image: number | null;
+  depth_image: number | null;
+  normal_image: number | null;
+  preview_image: number | null;
+  created: number;
+  updated: number;
+}
+
+export interface CreatePose {
+  name: string;
+  reading?: string;
+  pose_json?: unknown | null;
+  tags?: string;
+  openpose_image?: number | null;
+  depth_image?: number | null;
+  normal_image?: number | null;
+  preview_image?: number | null;
+}
+
+export interface UpdatePose {
+  name?: string;
+  reading?: string;
+  pose_json?: unknown | null;
+  tags?: string;
+  openpose_image?: number | null;
+  depth_image?: number | null;
+  normal_image?: number | null;
+  preview_image?: number | null;
+}
+
+export async function fetchPoses(
+  query = "",
+  signal?: AbortSignal,
+): Promise<Pose[]> {
+  const qs =
+    query.trim() === "" ? "" : `?q=${encodeURIComponent(query.trim())}`;
+  const res = await requestJson<{ poses: Pose[] }>(`/api/poses${qs}`, signal);
+  return res.poses;
+}
+
+export function fetchPose(id: number, signal?: AbortSignal): Promise<Pose> {
+  return requestJson<Pose>(`/api/poses/${id}`, signal);
+}
+
+export function createPose(input: CreatePose): Promise<Pose> {
+  return send("POST", "/api/poses", input);
+}
+
+export function updatePose(id: number, patch: UpdatePose): Promise<Pose> {
+  return send("PATCH", `/api/poses/${id}`, patch);
+}
+
+export async function deletePose(id: number): Promise<void> {
+  await send("DELETE", `/api/poses/${id}`);
+}
+
+export async function importPoseFiles(
+  files: FileList | File[],
+  name?: string,
+  tags?: string,
+): Promise<Pose> {
+  const form = new FormData();
+  if (name !== undefined && name.trim() !== "") {
+    form.append("name", name.trim());
+  }
+  if (tags !== undefined && tags.trim() !== "") {
+    form.append("tags", tags.trim());
+  }
+  for (const file of Array.from(files)) {
+    form.append("file", file, file.name);
+  }
+  return (await request<Pose>("/api/poses/import", {
+    method: "POST",
+    body: form,
+  })) as Pose;
 }
 
 /** A picture a character holds: on the shelf, with its role. */

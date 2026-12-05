@@ -116,6 +116,7 @@ describe("the screens of the page", () => {
       ["アルバム", "/album", null],
       ["受信箱 2", "/inbox", null],
       ["キャラクター", "/characters", null],
+      ["ポーズ", "/poses", null],
       ["LoRA", "/loras", null],
       ["プロンプトセット", "/sets", null],
       ["テーマ", null, null],

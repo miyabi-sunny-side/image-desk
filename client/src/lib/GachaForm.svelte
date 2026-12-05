@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
 
-  import type { Lora } from "./api";
+  import { fetchPose, fetchPoses, type Lora, type Pose } from "./api";
   import { scrollCues } from "./cues";
   import { form } from "./draft.svelte";
   import { write } from "./editing";
@@ -14,6 +14,7 @@
   import { fields, type FieldId } from "./fields.svelte";
   import { converting } from "./convert.svelte";
   import ControlNetPanel from "./ControlNetPanel.svelte";
+  import Modal from "./Modal.svelte";
   import PresetPicker from "./PresetPicker.svelte";
   import { togglePreset } from "./presets";
   import {
@@ -31,6 +32,43 @@
 
   let presetsOpen = $state(false);
   let lorasOpen = $state(false);
+  let posesOpen = $state(false);
+  let savedPoses = $state<Pose[]>([]);
+  let linkedPose = $state<Pose | null>(null);
+
+  $effect(() => {
+    const pid = form.draft.pose_id;
+    if (pid === null) {
+      linkedPose = null;
+      return;
+    }
+    let alive = true;
+    void fetchPose(pid)
+      .then((pose) => {
+        if (alive) linkedPose = pose;
+      })
+      .catch(() => {
+        if (alive) linkedPose = null;
+      });
+    return () => {
+      alive = false;
+    };
+  });
+
+  async function openPosePicker() {
+    posesOpen = true;
+    try {
+      savedPoses = await fetchPoses();
+    } catch {
+      savedPoses = [];
+    }
+  }
+
+  function pickSavedPose(pose: Pose) {
+    form.applyPose(pose);
+    linkedPose = pose;
+    posesOpen = false;
+  }
 
   const family = $derived(
     models.list.find((one) => one.id === models.chosen)?.family ?? null,
@@ -203,6 +241,32 @@
         ontriggers={applyLoraTriggers}
         onremove={applyLoraRemove}
       />
+      {#if family === "sdxl" && linkedPose !== null && linkedPose.tags.trim() !== ""}
+        <div class="pose-tags-bar" data-pose-tags>
+          <span class="pose-tags-text">
+            ポーズ補助タグ付与中: <code>{linkedPose.tags}</code>
+          </span>
+          <label class="pose-tags-toggle">
+            <input
+              type="checkbox"
+              checked={!form.draft.apply_pose_tags}
+              onchange={(e) => {
+                form.draft.apply_pose_tags = !(
+                  e.currentTarget as HTMLInputElement
+                ).checked;
+              }}
+            />
+            一時解除
+          </label>
+          <button
+            type="button"
+            class="btn small"
+            onclick={() => form.clearPose()}
+          >
+            紐付け解除
+          </button>
+        </div>
+      {/if}
       <details class="fold" data-fold="negative">
         <summary
           >ネガティブ{#if form.draft.negative.trim() !== ""}<span class="filled"
@@ -222,6 +286,8 @@
         model={models.chosen}
         positive={form.draft.positive}
         negative={form.draft.negative}
+        poseId={family === "sdxl" ? form.draft.pose_id : null}
+        applyPoseTags={form.draft.apply_pose_tags}
       />
     </section>
     {#if family === "sdxl"}
@@ -229,6 +295,7 @@
         <ControlNetPanel
           bind:slots={form.draft.controlnets}
           prefix="gacha-cn"
+          onpickpose={() => void openPosePicker()}
         />
       </section>
     {/if}
@@ -371,6 +438,31 @@
   />
 {/if}
 
+{#if posesOpen}
+  <Modal title="保存済みポーズから選ぶ" onclose={() => (posesOpen = false)}>
+    {#if savedPoses.length === 0}
+      <p class="pose-empty">保存済みポーズはありません。</p>
+    {:else}
+      <ul class="pose-pick-list">
+        {#each savedPoses as pose (pose.id)}
+          <li>
+            <button
+              type="button"
+              class="btn pose-pick-btn"
+              onclick={() => pickSavedPose(pose)}
+            >
+              <span class="pose-pick-name">{pose.name}</span>
+              {#if pose.tags.trim() !== ""}
+                <span class="pose-pick-tags">{pose.tags}</span>
+              {/if}
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </Modal>
+{/if}
+
 <style lang="sass">
   .field
     display: flex
@@ -457,4 +549,54 @@
     margin: 0
     color: var(--c-danger)
     font-size: var(--fs-sm)
+
+  .pose-tags-bar
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: var(--sp-2)
+    padding: var(--sp-2)
+    border: 1px solid var(--c-accent)
+    border-radius: var(--radius-sm)
+    background: var(--c-accent-subtle)
+    font-size: var(--fs-xs)
+
+  .pose-tags-text
+    flex: 1 1 180px
+    color: var(--c-on-surface)
+    overflow-wrap: anywhere
+
+  .pose-tags-toggle
+    display: inline-flex
+    align-items: center
+    gap: var(--sp-1)
+    color: var(--c-on-surface)
+
+  .pose-empty
+    margin: 0
+    color: var(--c-muted)
+    font-size: var(--fs-sm)
+
+  .pose-pick-list
+    list-style: none
+    margin: 0
+    padding: 0
+    display: flex
+    flex-direction: column
+    gap: var(--sp-2)
+
+  .pose-pick-btn
+    width: 100%
+    display: flex
+    flex-direction: column
+    align-items: flex-start
+    gap: 2px
+    text-align: left
+
+  .pose-pick-name
+    font-weight: 600
+
+  .pose-pick-tags
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
 </style>

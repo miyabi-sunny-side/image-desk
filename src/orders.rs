@@ -35,6 +35,10 @@ pub struct ControlNetSlot {
     pub end_percent: f64,
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 /// A gacha as it is asked for.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,6 +62,12 @@ pub struct Asked {
     /// Optional `ControlNet` guidance slots (SDXL only, up to 4).
     #[serde(default)]
     pub controlnets: Vec<ControlNetSlot>,
+    /// Optional saved 3D pose id whose auxiliary tags are appended on SDXL runs.
+    #[serde(default)]
+    pub pose_id: Option<i64>,
+    /// Whether to automatically append the linked pose's auxiliary tags (default `true`).
+    #[serde(default = "default_true")]
+    pub apply_pose_tags: bool,
 }
 
 /// An edit as it is asked for: a model that edits pictures makes `count` finished pictures
@@ -131,6 +141,12 @@ pub struct Img2ImgAsked {
     /// Optional `ControlNet` guidance slots (SDXL only, up to 4).
     #[serde(default)]
     pub controlnets: Vec<ControlNetSlot>,
+    /// Optional saved 3D pose id whose auxiliary tags are appended on SDXL runs.
+    #[serde(default)]
+    pub pose_id: Option<i64>,
+    /// Whether to automatically append the linked pose's auxiliary tags (default `true`).
+    #[serde(default = "default_true")]
+    pub apply_pose_tags: bool,
 }
 
 /// The work of a tool as it is asked for: a tool that does it (an upscale, a cutout) makes one
@@ -1363,6 +1379,8 @@ models:
             count: 3,
             seed: Some(1000),
             controlnets: Vec::new(),
+            pose_id: None,
+            apply_pose_tags: true,
         }
     }
 

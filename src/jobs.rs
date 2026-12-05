@@ -245,6 +245,67 @@ impl Jobs {
         store::control_image_needed(&self.db(), image_id)
     }
 
+    /// Lists saved 3D poses matching `query`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] when the database fails.
+    pub fn list_poses(&self, query: &str) -> Result<Vec<crate::poses::Pose>, Refused> {
+        crate::poses::list(&self.db(), query)
+    }
+
+    /// Gets saved 3D pose `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] when the database fails.
+    pub fn pose(&self, id: i64) -> Result<Option<crate::poses::Pose>, Refused> {
+        crate::poses::get(&self.db(), id)
+    }
+
+    /// Creates a new saved 3D pose.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] on name conflict, missing control image, or database failure.
+    pub fn create_pose(
+        &self,
+        input: &crate::poses::CreatePose,
+    ) -> Result<crate::poses::Pose, Refused> {
+        crate::poses::create(&self.db(), input, now())
+    }
+
+    /// Generates a unique pose name based on `base`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] when the database fails.
+    pub fn unique_pose_name(&self, base: &str) -> Result<String, Refused> {
+        crate::poses::unique_name(&self.db(), base)
+    }
+
+    /// Updates saved 3D pose `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] on not found, name conflict, missing control image, or database failure.
+    pub fn update_pose(
+        &self,
+        id: i64,
+        patch: &crate::poses::UpdatePose,
+    ) -> Result<crate::poses::Pose, Refused> {
+        crate::poses::update(&self.db(), id, patch, now())
+    }
+
+    /// Deletes saved 3D pose `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] or [`Refused::Failed`].
+    pub fn delete_pose(&self, id: i64) -> Result<(), Refused> {
+        crate::poses::delete(&self.db(), id)
+    }
+
     /// Keeps `kept`, a picture handed in with `given` (as [`crate::inbox::checked`] tells it),
     /// in the inbox.
     ///

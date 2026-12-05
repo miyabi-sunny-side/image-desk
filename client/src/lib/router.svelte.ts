@@ -11,7 +11,8 @@ export type Screen =
   | "inbox"
   | "settings"
   | "sets"
-  | "loras";
+  | "loras"
+  | "poses";
 
 export const PATHS: Record<Screen, string> = {
   gacha: "/",
@@ -24,6 +25,7 @@ export const PATHS: Record<Screen, string> = {
   settings: "/settings",
   sets: "/sets",
   loras: "/loras",
+  poses: "/poses",
 };
 
 /** The name of each screen, as the browser's title tells it. */
@@ -38,6 +40,7 @@ export const TITLES: Record<Screen, string> = {
   settings: "設定",
   sets: "プロンプトセット",
   loras: "LoRA",
+  poses: "ポーズ",
 };
 
 /** The screen at `path`: the gachas for any path no other screen has. */

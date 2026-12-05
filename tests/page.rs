@@ -224,7 +224,7 @@ return {
 
 /// What the rail holds, from its head to its foot: the name, the screens in their groups, the
 /// theme and the settings. The menu of a narrow window lists all but the name.
-const RAIL: [&str; 12] = [
+const RAIL: [&str; 13] = [
     "image-desk",
     "ガチャ",
     "加工",
@@ -233,6 +233,7 @@ const RAIL: [&str; 12] = [
     "アルバム",
     "受信箱",
     "キャラクター",
+    "ポーズ",
     "LoRA",
     "プロンプトセット",
     "テーマ",

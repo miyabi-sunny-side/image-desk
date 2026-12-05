@@ -18,7 +18,15 @@
     model,
     positive,
     negative,
-  }: { model: string | null; positive: string; negative: string } = $props();
+    poseId = null,
+    applyPoseTags = true,
+  }: {
+    model: string | null;
+    positive: string;
+    negative: string;
+    poseId?: number | null;
+    applyPoseTags?: boolean;
+  } = $props();
 
   /** How long typing rests before the server is asked again, in milliseconds. */
   const REST = 150;
@@ -27,7 +35,7 @@
   let asked = 0;
 
   $effect(() => {
-    const asking = { model, positive, negative };
+    const asking = { model, positive, negative, poseId, applyPoseTags };
     asked += 1;
     if (
       asking.model === null ||
@@ -40,7 +48,14 @@
     const controller = new AbortController();
     const timer = setTimeout(() => {
       previewPrompts(
-        { model: asking.model as string, positive, negative },
+        {
+          model: asking.model as string,
+          positive,
+          negative,
+          ...(asking.poseId !== null
+            ? { pose_id: asking.poseId, apply_pose_tags: asking.applyPoseTags }
+            : {}),
+        },
         controller.signal,
       )
         .then((read) => {

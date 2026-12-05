@@ -134,6 +134,8 @@ describe("the gacha form", () => {
       count: 12,
       seed: null,
       controlnets: [],
+      pose_id: null,
+      apply_pose_tags: true,
     });
   });
 

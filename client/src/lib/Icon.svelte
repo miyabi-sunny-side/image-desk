@@ -48,6 +48,7 @@
     "circle-pause",
     "tags",
     "maximize",
+    "person-standing",
   ] as const;
 </script>
 
@@ -256,6 +257,11 @@
     <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
     <path d="M3 16v3a2 2 0 0 0 2 2h3" />
     <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+  {:else if name === "person-standing"}
+    <circle cx="12" cy="5" r="1" />
+    <path d="m9 20 3-6 3 6" />
+    <path d="m6 8 6 2 6-2" />
+    <path d="M12 10v4" />
   {:else if name === "star" || name === "star-filled"}
     <polygon
       points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"

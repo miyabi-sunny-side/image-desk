@@ -23,6 +23,10 @@ export interface Draft {
   seed: number | null;
   /** Optional ControlNet guidance slots (SDXL only). */
   controlnets: ControlNetSlot[];
+  /** Linked saved 3D pose id (for SDXL auxiliary tag auto-attachment). */
+  pose_id: number | null;
+  /** Whether to append the linked pose's auxiliary tags on SDXL runs. */
+  apply_pose_tags: boolean;
 }
 
 export type Field =
@@ -41,6 +45,8 @@ export function emptyDraft(): Draft {
     count: COUNT_DEFAULT,
     seed: null,
     controlnets: [],
+    pose_id: null,
+    apply_pose_tags: true,
   };
 }
 
@@ -121,6 +127,8 @@ export function filled(draft: Draft, recipe: Recipe, count: number): Draft {
     count,
     seed: null,
     controlnets: (recipe.controlnets ?? []).map((slot) => ({ ...slot })),
+    pose_id: null,
+    apply_pose_tags: true,
   };
 }
 
@@ -180,6 +188,10 @@ export function check(draft: Draft, model: string | null): Checked {
   if (activeControlnets.length > 0) {
     asked.controlnets = activeControlnets;
   }
+  if (draft.pose_id !== null) {
+    asked.pose_id = draft.pose_id;
+    asked.apply_pose_tags = draft.apply_pose_tags;
+  }
   return { asked };
 }
 
@@ -222,5 +234,8 @@ export function restored(text: string | null): Draft {
     height: number("height"),
     count: number("count"),
     controlnets,
+    pose_id: typeof from.pose_id === "number" ? from.pose_id : null,
+    apply_pose_tags:
+      typeof from.apply_pose_tags === "boolean" ? from.apply_pose_tags : true,
   };
 }

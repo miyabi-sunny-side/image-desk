@@ -228,11 +228,48 @@ async fn add_gacha(
     asked: Result<Json<Asked>, JsonRejection>,
 ) -> Result<(StatusCode, Json<GachaView>), Failure> {
     let Json(asked) = asked.map_err(|rejection| unreadable(&rejection))?;
-    let (recipe, seeds) =
+    let pose_id = asked.pose_id;
+    let apply_pose_tags = asked.apply_pose_tags;
+    let (mut recipe, seeds) =
         orders::gacha(&desk.catalog, asked, random(), &writer(&desk)).map_err(bad)?;
+    apply_pose_tags_to_recipe(&desk, &mut recipe, pose_id, apply_pose_tags)?;
     lacking(&desk, &recipe).await?;
     let view = desk.jobs.add_gacha(&recipe, &seeds)?;
     Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// Appends the referenced pose's auxiliary tags to `recipe.sent.positive` when `recipe` is SDXL
+/// and `apply_pose_tags` is enabled, deduplicating against existing tags.
+fn apply_pose_tags_to_recipe(
+    desk: &Desk,
+    recipe: &mut Recipe,
+    pose_id: Option<i64>,
+    apply_pose_tags: bool,
+) -> Result<(), Failure> {
+    let Some(pid) = pose_id else {
+        return Ok(());
+    };
+    if recipe.family != Some(Family::Sdxl) || !apply_pose_tags {
+        return Ok(());
+    }
+    let pose = desk.jobs.pose(pid)?.ok_or_else(|| {
+        Failure(
+            StatusCode::NOT_FOUND,
+            format!("pose_id: there is no pose {pid}"),
+        )
+    })?;
+    if pose.tags.trim().is_empty() {
+        return Ok(());
+    }
+    let merged = prompt::merge_tags(&recipe.positive, &pose.tags);
+    let rendered = writer(desk)(&merged, Family::Sdxl).map_err(bad)?;
+    recipe.sent.positive = rendered.text;
+    for used in rendered.loras {
+        if !recipe.loras.iter().any(|known| known.name == used.name) {
+            recipe.loras.push(used);
+        }
+    }
+    Ok(())
 }
 
 /// What writes a prompt as a family of models is sent it, refusing a LoRA that cannot be drawn
@@ -410,9 +447,12 @@ async fn add_img2img(
     asked: Result<Json<Img2ImgAsked>, JsonRejection>,
 ) -> Result<(StatusCode, Json<EditView>), Failure> {
     let Json(asked) = asked.map_err(|rejection| unreadable(&rejection))?;
+    let pose_id = asked.pose_id;
+    let apply_pose_tags = asked.apply_pose_tags;
     let size = desk.jobs.size(asked.picture).map_err(as_picture)?;
-    let (recipe, seeds) =
+    let (mut recipe, seeds) =
         orders::img2img(&desk.catalog, asked, random(), &writer(&desk), size).map_err(bad)?;
+    apply_pose_tags_to_recipe(&desk, &mut recipe, pose_id, apply_pose_tags)?;
     lacking(&desk, &recipe).await?;
     let view = desk.jobs.add_edit(&recipe, &seeds)?;
     Ok((StatusCode::CREATED, Json(view)))
@@ -770,6 +810,10 @@ async fn delete_history(State(desk): State<Desk>, Id(id): Id) -> Result<StatusCo
     Ok(StatusCode::NO_CONTENT)
 }
 
+const fn default_apply_pose_tags() -> bool {
+    true
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Written {
@@ -778,6 +822,10 @@ struct Written {
     positive: String,
     #[serde(default)]
     negative: String,
+    #[serde(default)]
+    pose_id: Option<i64>,
+    #[serde(default = "default_apply_pose_tags")]
+    apply_pose_tags: bool,
 }
 
 /// A prompt as it is read and as the model is sent it.
@@ -790,7 +838,7 @@ struct Read {
 }
 
 /// `POST /api/prompts/preview`: how the prompts are read, item by item, and what a model is
-/// sent: `{"model", "positive", "negative"?}`.
+/// sent: `{"model", "positive", "negative"?, "pose_id"?, "apply_pose_tags"?}`.
 async fn preview(
     State(desk): State<Desk>,
     written: Result<Json<Written>, JsonRejection>,
@@ -805,6 +853,16 @@ async fn preview(
     let family = model.family;
     prompt::checked("positive", &written.positive).map_err(bad)?;
     prompt::checked("negative", &written.negative).map_err(bad)?;
+    let effective_positive = if family == Family::Sdxl
+        && written.apply_pose_tags
+        && let Some(pid) = written.pose_id
+        && let Some(pose) = desk.jobs.pose(pid)?
+        && !pose.tags.trim().is_empty()
+    {
+        prompt::merge_tags(&written.positive, &pose.tags)
+    } else {
+        written.positive.clone()
+    };
     let weights = prompt::syntax(family).weights;
     let read = |text: &str| -> Result<Read, Failure> {
         let (items, rendered) = rendered(&desk, text, family)?;
@@ -818,7 +876,7 @@ async fn preview(
         "model": model.id,
         "family": family,
         "weights": weights,
-        "positive": read(&written.positive)?,
+        "positive": read(&effective_positive)?,
         "negative": read(&written.negative)?,
     })))
 }

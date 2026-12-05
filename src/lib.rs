@@ -23,6 +23,8 @@ pub mod models;
 pub mod multipart;
 pub mod orders;
 pub mod picture;
+mod pose_routes;
+pub mod poses;
 pub mod prompt;
 pub mod queue;
 pub mod store;
@@ -87,6 +89,7 @@ pub fn app(desk: Desk) -> Router {
         .route("/info", get(info))
         .route("/models", get(models))
         .merge(api::routes())
+        .merge(pose_routes::routes())
         .merge(flow_routes::routes())
         .merge(album_routes::routes())
         .merge(inbox_routes::routes())

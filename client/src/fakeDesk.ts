@@ -219,9 +219,14 @@ export class FakeDesk {
   loraSearch:
     | ((
         params: URLSearchParams,
+        signal?: AbortSignal | null,
       ) =>
         | LoraSearchResult
-        | { status: number; error: string; needs_key?: boolean })
+        | { status: number; error: string; needs_key?: boolean }
+        | Promise<
+            | LoraSearchResult
+            | { status: number; error: string; needs_key?: boolean }
+          >)
     | null = null;
   /** Recorded `GET /api/loras/search` query strings. */
   loraSearches: string[] = [];
@@ -1234,7 +1239,8 @@ export class FakeDesk {
     id: number,
     searchParams: URLSearchParams,
     body: unknown,
-  ): Response | null {
+    signal?: AbortSignal | null,
+  ): Response | Promise<Response> | null {
     const at = (time: number) => ({ created: time, updated: time });
     const lora = this.loras.find((one) => one.id === id);
     switch (route) {
@@ -1246,17 +1252,25 @@ export class FakeDesk {
       case "GET /api/loras/search": {
         this.loraSearches.push(searchParams.toString());
         if (this.loraSearch !== null) {
-          const out = this.loraSearch(searchParams);
-          if ("status" in out) {
-            return json(
-              {
-                error: out.error,
-                ...(out.needs_key ? { needs_key: true } : {}),
-              },
-              out.status,
-            );
-          }
-          return json(out);
+          const handler = this.loraSearch;
+          const finish = (
+            out:
+              | LoraSearchResult
+              | { status: number; error: string; needs_key?: boolean },
+          ) =>
+            "status" in out
+              ? json(
+                  {
+                    error: out.error,
+                    ...(out.needs_key ? { needs_key: true } : {}),
+                  },
+                  out.status,
+                )
+              : json(out);
+          const result = handler(searchParams, signal);
+          return result instanceof Promise
+            ? result.then(finish)
+            : finish(result);
         }
         const items: LoraSearchModel[] = [];
         return json({
@@ -1723,7 +1737,7 @@ export class FakeDesk {
     if (tags !== null) {
       return tags;
     }
-    const kept = this.#kept(route, id, searchParams, body);
+    const kept = this.#kept(route, id, searchParams, body, init.signal);
     if (kept !== null) {
       return kept;
     }

@@ -652,6 +652,7 @@ struct SearchStub {
     base: String,
     response: std::sync::Arc<std::sync::Mutex<(u16, Vec<u8>)>>,
     files: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    redirects: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
     requests: RecordedRequests,
 }
 
@@ -665,10 +666,15 @@ impl SearchStub {
             String,
             Vec<u8>,
         >::new()));
+        let redirects = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
+            String,
+            String,
+        >::new()));
         let requests: RecordedRequests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (resp_ref, files_ref, reqs_ref) = (
+        let (resp_ref, files_ref, redirects_ref, reqs_ref) = (
             std::sync::Arc::clone(&response),
             std::sync::Arc::clone(&files),
+            std::sync::Arc::clone(&redirects),
             std::sync::Arc::clone(&requests),
         );
         std::thread::spawn(move || {
@@ -695,6 +701,13 @@ impl SearchStub {
                     .lock()
                     .expect("requests")
                     .push((path.clone(), auth));
+                if let Some(target) = redirects_ref.lock().expect("redirects").get(&path).cloned() {
+                    let head = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    continue;
+                }
                 let (status, body) = if path.starts_with("/api/v1/models") {
                     resp_ref.lock().expect("response").clone()
                 } else if let Some(bytes) = files_ref.lock().expect("files").get(&path).cloned() {
@@ -714,6 +727,7 @@ impl SearchStub {
             base,
             response,
             files,
+            redirects,
             requests,
         }
     }
@@ -729,10 +743,20 @@ impl SearchStub {
             .insert(path.to_owned(), body);
     }
 
+    fn set_redirect(&self, path: &str, location: &str) {
+        self.redirects
+            .lock()
+            .expect("redirects")
+            .insert(path.to_owned(), location.to_owned());
+    }
+
     fn requests(&self) -> Vec<(String, Option<String>)> {
         self.requests.lock().expect("requests").clone()
     }
 }
+
+const SAMPLE_SEARCH_SHA256: &str =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn sample_search_answer(base: &str) -> Vec<u8> {
     json!({
@@ -749,6 +773,7 @@ fn sample_search_answer(base: &str) -> Vec<u8> {
                     "files": [{
                         "name": "sample.safetensors", "type": "Model", "primary": true,
                         "sizeKB": 64.0, "metadata": {"format": "SafeTensor"},
+                        "hashes": {"SHA256": SAMPLE_SEARCH_SHA256},
                         "downloadUrl": format!("{base}/files/{ANIMA}")
                     }],
                     "images": [
@@ -762,6 +787,7 @@ fn sample_search_answer(base: &str) -> Vec<u8> {
                     "files": [{
                         "name": "sample2.safetensors", "type": "Model", "primary": true,
                         "sizeKB": 128.0, "metadata": {"format": "SafeTensor"},
+                        "hashes": {"SHA256": SAMPLE_SEARCH_SHA256},
                         "downloadUrl": format!("{base}/files/2999")
                     }],
                     "images": []
@@ -844,27 +870,30 @@ async fn assert_preview_proxy(
     for bad_host in [
         "https://evil.example/a.png",
         "https://user@image.civitai.com/a.png",
+        "https://:secret@image.civitai.com/a.png",
+        "https://:@image.civitai.com/a.png",
     ] {
         let u = reqwest::Url::parse_with_params(
             "http://desk/api/loras/search/preview",
             &[("url", bad_host)],
         )
         .expect("url");
-        let code = http
+        let resp = http
             .get(server.url(&format!("{}?{}", u.path(), u.query().expect("q"))))
             .send()
             .await
-            .expect("send")
-            .status()
-            .as_u16();
-        assert_eq!(code, 400, "{bad_host}");
+            .expect("send");
+        assert_eq!(resp.status().as_u16(), 400, "{bad_host}");
+        let body: Value = resp.json().await.expect("error json");
+        let msg = body["error"].as_str().expect("error string");
+        assert!(msg.contains("許可されていない"), "{bad_host}: {msg}");
     }
     let bad_img = reqwest::Url::parse_with_params(
         "http://desk/api/loras/search/preview",
         &[("url", format!("{base}/images/bad.txt"))],
     )
     .expect("url");
-    let code = http
+    let resp = http
         .get(server.url(&format!(
             "{}?{}",
             bad_img.path(),
@@ -872,10 +901,16 @@ async fn assert_preview_proxy(
         )))
         .send()
         .await
-        .expect("send")
-        .status()
-        .as_u16();
-    assert_eq!(code, 502, "non-image preview should return 502");
+        .expect("send");
+    assert_eq!(
+        resp.status().as_u16(),
+        502,
+        "non-image preview should return 502"
+    );
+    let body: Value = resp.json().await.expect("bad img error json");
+    let msg = body["error"].as_str().expect("error string");
+    assert!(!msg.contains("Failed("), "{msg}");
+    assert!(msg.contains("プレビュー画像"), "{msg}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1010,13 +1045,188 @@ async fn search_maps_upstream_errors_and_rejects_bad_queries() {
     );
 
     stub.set_models(200, b"not-json".to_vec());
+    let resp = http
+        .get(server.url(&search_path))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(resp.status().as_u16(), 502);
+    let body: Value = resp.json().await.expect("json");
+    let msg = body["error"].as_str().expect("error string");
+    assert!(!msg.contains("Failed("), "{msg}");
+}
+
+/// Starts an internal listener that counts any request reaching it.
+fn start_internal_trap() -> (
+    std::net::SocketAddr,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let internal = std::net::TcpListener::bind("127.0.0.1:0").expect("bind internal");
+    let internal_addr = internal.local_addr().expect("internal addr");
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let hits_ref = std::sync::Arc::clone(&hits);
+    std::thread::spawn(move || {
+        for mut stream in internal.incoming().flatten() {
+            hits_ref.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n\x89PNG\r\n\x1a\nno",
+            );
+        }
+    });
+    (internal_addr, hits)
+}
+
+/// Search answer with `null` fields, missing non-primary file fields, and a version missing SHA-256.
+fn null_heavy_search_answer(base: &str) -> Vec<u8> {
+    json!({
+        "items": [{
+            "id": 3001,
+            "name": "Resilient LoRA",
+            "type": "LORA",
+            "creator": null,
+            "stats": {"downloadCount": null},
+            "modelVersions": [
+                {
+                    "id": 4001,
+                    "name": "missing-sha",
+                    "baseModel": "Illustrious",
+                    "trainedWords": null,
+                    "files": [{
+                        "name": "nohash.safetensors",
+                        "type": "Model",
+                        "primary": true,
+                        "sizeKB": 32.0,
+                        "metadata": {"format": "SafeTensor"},
+                        "hashes": null,
+                        "downloadUrl": format!("{base}/files/4001")
+                    }],
+                    "images": null
+                },
+                {
+                    "id": 4002,
+                    "name": "v2-valid",
+                    "baseModel": "Illustrious",
+                    "trainedWords": null,
+                    "files": [
+                        {
+                            "type": "Training Data",
+                            "primary": null,
+                            "metadata": null,
+                            "hashes": null
+                        },
+                        {
+                            "name": "good.safetensors",
+                            "type": "Model",
+                            "primary": true,
+                            "sizeKB": 64.0,
+                            "metadata": {"format": "SafeTensor"},
+                            "hashes": {"SHA256": SAMPLE_SEARCH_SHA256},
+                            "downloadUrl": format!("{base}/files/4002")
+                        }
+                    ],
+                    "images": [
+                        {"url": format!("{base}/images/same-hop"), "nsfwLevel": 1}
+                    ]
+                }
+            ]
+        }],
+        "metadata": null
+    })
+    .to_string()
+    .into_bytes()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preview_proxy_blocks_redirects_to_disallowed_hosts_and_search_survives_null_payloads() {
+    use std::sync::atomic::Ordering;
+
+    let (internal_addr, internal_hits) = start_internal_trap();
+    let stub = SearchStub::start();
+    let base = stub.base.clone();
+    let png = b"\x89PNG\r\n\x1a\nredirected-ok".to_vec();
+    stub.set_file("/images/safe.png", png.clone());
+    stub.set_redirect("/images/same-hop", "/images/safe.png");
+    stub.set_redirect(
+        "/images/ssrf-hop",
+        &format!("http://{internal_addr}/secret.png"),
+    );
+    stub.set_models(200, null_heavy_search_answer(&base));
+
+    let (_home, server, http) = start_with_stub(&stub);
+
+    let resp = http
+        .get(server.url(&search_query_path(&base)))
+        .send()
+        .await
+        .expect("search");
+    assert_eq!(resp.status().as_u16(), 200);
+    let found: Value = resp.json().await.expect("json");
+    let versions = found["items"][0]["versions"].as_array().expect("versions");
     assert_eq!(
-        http.get(server.url(&search_path))
-            .send()
-            .await
-            .expect("send")
-            .status()
-            .as_u16(),
-        502
+        versions.len(),
+        1,
+        "version missing SHA-256 must be filtered"
+    );
+    assert_eq!(versions[0]["version_id"], 4002);
+
+    // Same-origin redirect succeeds through the preview proxy.
+    let preview_url = versions[0]["preview"].as_str().expect("preview url");
+    let ok = http
+        .get(server.url(preview_url))
+        .send()
+        .await
+        .expect("same-hop preview");
+    assert_eq!(ok.status().as_u16(), 200);
+    assert_eq!(ok.bytes().await.expect("bytes").as_ref(), png.as_slice());
+
+    // Redirect to a disallowed host is blocked with 502 and never reaches internal_addr.
+    let ssrf = reqwest::Url::parse_with_params(
+        "http://desk/api/loras/search/preview",
+        &[("url", format!("{base}/images/ssrf-hop"))],
+    )
+    .expect("url");
+    let blocked = http
+        .get(server.url(&format!("{}?{}", ssrf.path(), ssrf.query().expect("q"))))
+        .send()
+        .await
+        .expect("ssrf preview");
+    assert_eq!(blocked.status().as_u16(), 502);
+    let body: Value = blocked.json().await.expect("json");
+    assert_eq!(body["error"], "プレビュー画像の取得に失敗しました。");
+
+    // Installed LoRA preview (/api/loras/{id}/preview) also blocks disallowed redirect targets.
+    let bytes = lora_file(2);
+    stub.set_file(
+        &format!("/api/v1/model-versions/{ANIMA}"),
+        version(&base, ANIMA, "Anima", &bytes),
+    );
+    stub.set_file(&format!("/files/{ANIMA}"), bytes);
+    stub.set_redirect(
+        "/images/b.jpeg",
+        &format!("http://{internal_addr}/secret.png"),
+    );
+    let added = http
+        .post(server.url("/api/loras"))
+        .json(&json!({"source": format!("{base}/models/2001?modelVersionId={ANIMA}")}))
+        .send()
+        .await
+        .expect("add lora");
+    assert_eq!(added.status().as_u16(), 201);
+    let added: Value = added.json().await.expect("added json");
+    let lora_preview = added["preview"]["url"].as_str().expect("lora preview url");
+    let blocked_lora = http
+        .get(server.url(lora_preview))
+        .send()
+        .await
+        .expect("lora preview");
+    assert_eq!(blocked_lora.status().as_u16(), 500);
+
+    assert_eq!(
+        internal_hits.load(Ordering::SeqCst),
+        0,
+        "redirect target must not be contacted"
     );
 }

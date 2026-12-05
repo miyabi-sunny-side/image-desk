@@ -30,10 +30,21 @@ pub const LOGIN: &str = "the publisher asks for a login: give it an API key";
 ///
 /// When the client cannot be made.
 pub fn client() -> Result<reqwest::Client, String> {
+    client_with_redirect(reqwest::redirect::Policy::default())
+}
+
+/// Builds an HTTP client with the desk's standard user agent and timeouts and a custom redirect
+/// `policy`.
+///
+/// # Errors
+///
+/// When the client cannot be made.
+pub fn client_with_redirect(policy: reqwest::redirect::Policy) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_mins(1))
+        .redirect(policy)
         .build()
         .map_err(|error| format!("the HTTP client: {error}"))
 }

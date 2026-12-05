@@ -535,4 +535,278 @@ describe("the LoRAs", () => {
     await fireEvent.click(link);
     await waitFor(() => expect(router.screen).toBe("settings"));
   });
+
+  it("guides users to search in the empty state and flips a search item back to installable when deleted on the same screen", async () => {
+    const desk = new FakeDesk();
+    desk.lora({
+      name: "sea_view",
+      version_id: 2001,
+      state: "ready",
+    });
+    desk.loraSearch = () => ({
+      items: [
+        {
+          model_id: 101,
+          site: "https://civitai.com",
+          name: "Sea View",
+          creator: "alice",
+          downloads: 1000,
+          versions: [
+            {
+              version_id: 2001,
+              name: "v1",
+              base_model: "Illustrious",
+              family: "sdxl",
+              trained_words: ["sea view"],
+              size: 64_000_000,
+              preview: null,
+              // Even though the search snapshot reported "ready", live loras.list is authoritative.
+              installed_state: "ready",
+            },
+          ],
+        },
+      ],
+      next_cursor: null,
+      has_key: false,
+    });
+
+    await opened(desk);
+    await openScreen();
+    await fireEvent.click(screen.getByRole("button", { name: "検索" }));
+
+    const list = await screen.findByRole("list", { name: "検索結果" });
+    const card = list.querySelector<HTMLElement>('[data-search-model="101"]')!;
+    expect(card.textContent).toContain("導入済み");
+    expect(within(card).queryByRole("button", { name: "導入" })).toBeNull();
+
+    // Delete the LoRA on the same screen.
+    await fireEvent.click(
+      within(row("sea_view")).getByRole("button", {
+        name: "「sea_view」を消す",
+      }),
+    );
+    const confirm = await screen.findByRole("dialog", { name: "LoRAを消す" });
+    await fireEvent.click(
+      within(confirm).getByRole("button", { name: "消す" }),
+    );
+    await waitFor(() => expect(rows()).toEqual([]));
+
+    // Empty state guides users to search, and the search card immediately offers "導入" again.
+    expect(
+      screen.getByText(
+        "LoRAはまだありません。上の検索やURL・IDから導入できます",
+      ),
+    ).toBeTruthy();
+    const installButton = await within(card).findByRole("button", {
+      name: "導入",
+    });
+    await fireEvent.click(installButton);
+    await waitFor(() => expect(card.textContent).toContain("取得待ち"));
+  });
+
+  it("uses the previous search snapshot for load-more even after inputs change", async () => {
+    const desk = new FakeDesk();
+    desk.loraSearch = (params) => {
+      if (params.get("cursor") === "page2") {
+        return {
+          items: [
+            {
+              model_id: 202,
+              site: "https://civitai.red",
+              name: "Second Page Style",
+              creator: "bob",
+              downloads: 500,
+              versions: [
+                {
+                  version_id: 3001,
+                  name: "v1",
+                  base_model: "Illustrious",
+                  family: "sdxl",
+                  trained_words: [],
+                  size: 50_000_000,
+                  preview: null,
+                  installed_state: null,
+                },
+              ],
+            },
+          ],
+          next_cursor: null,
+          has_key: false,
+        };
+      }
+      return {
+        items: [
+          {
+            model_id: 101,
+            site: "https://civitai.red",
+            name: "First Page Style",
+            creator: "alice",
+            downloads: 1000,
+            versions: [
+              {
+                version_id: 2001,
+                name: "v1",
+                base_model: "Illustrious",
+                family: "sdxl",
+                trained_words: [],
+                size: 50_000_000,
+                preview: null,
+                installed_state: null,
+              },
+            ],
+          },
+        ],
+        next_cursor: "page2",
+        has_key: false,
+      };
+    };
+
+    await opened(desk);
+    await openScreen();
+
+    await fireEvent.change(screen.getByLabelText("サイト"), {
+      target: { value: "civitai.red" },
+    });
+    await fireEvent.change(screen.getByLabelText("ベースモデル"), {
+      target: { value: "Illustrious" },
+    });
+    await fireEvent.change(screen.getByLabelText("並び順"), {
+      target: { value: "Newest" },
+    });
+    await fireEvent.input(screen.getByLabelText("キーワード"), {
+      target: { value: "lighthouse" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "検索" }));
+
+    const list = await screen.findByRole("list", { name: "検索結果" });
+    expect(list.querySelector('[data-search-model="101"]')).toBeTruthy();
+
+    // Mutate every search control without submitting, then click "もっと見る".
+    await fireEvent.change(screen.getByLabelText("サイト"), {
+      target: { value: "civitai.com" },
+    });
+    await fireEvent.change(screen.getByLabelText("ベースモデル"), {
+      target: { value: "Anima" },
+    });
+    await fireEvent.change(screen.getByLabelText("並び順"), {
+      target: { value: "Highest Rated" },
+    });
+    await fireEvent.input(screen.getByLabelText("キーワード"), {
+      target: { value: "unrelated" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "もっと見る" }));
+
+    await waitFor(() =>
+      expect(
+        list.querySelector('[data-search-model="202"]')?.textContent,
+      ).toContain("Second Page Style"),
+    );
+    const second = new URLSearchParams(desk.loraSearches[1]);
+    expect(second.get("site")).toBe("civitai.red");
+    expect(second.get("base_model")).toBe("Illustrious");
+    expect(second.get("sort")).toBe("Newest");
+    expect(second.get("q")).toBe("lighthouse");
+    expect(second.get("cursor")).toBe("page2");
+  });
+
+  it("aborts an in-flight search or load-more and ignores stale responses when a new search runs", async () => {
+    const desk = new FakeDesk();
+    const pending: Array<{
+      query: string;
+      cursor: string | null;
+      signal: AbortSignal | null | undefined;
+      resolve: (value: import("./lib/api").LoraSearchResult) => void;
+    }> = [];
+
+    desk.loraSearch = (params, signal) =>
+      new Promise((resolve) => {
+        pending.push({
+          query: params.get("q") ?? "",
+          cursor: params.get("cursor"),
+          signal,
+          resolve,
+        });
+      });
+
+    await opened(desk);
+    await openScreen();
+
+    const makeResult = (
+      model_id: number,
+      name: string,
+      next_cursor: string | null = null,
+    ) => ({
+      items: [
+        {
+          model_id,
+          site: "https://civitai.com",
+          name,
+          creator: "alice",
+          downloads: 100,
+          versions: [
+            {
+              version_id: model_id * 10,
+              name: "v1",
+              base_model: "Illustrious",
+              family: "sdxl",
+              trained_words: [],
+              size: 10_000_000,
+              preview: null,
+              installed_state: null,
+            },
+          ],
+        },
+      ],
+      next_cursor,
+      has_key: false,
+    });
+
+    // Launch Search 1 ("first"), then immediately launch Search 2 ("second") before Search 1 finishes.
+    await fireEvent.input(screen.getByLabelText("キーワード"), {
+      target: { value: "first" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "検索" }));
+    await waitFor(() => expect(pending.length).toBe(1));
+
+    await fireEvent.input(screen.getByLabelText("キーワード"), {
+      target: { value: "second" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "検索" }));
+    await waitFor(() => expect(pending.length).toBe(2));
+
+    // Search 1 was aborted by AbortController.
+    expect(pending[0].signal?.aborted).toBe(true);
+    expect(pending[1].signal?.aborted).toBe(false);
+
+    // Resolve Search 2 first, then resolve stale Search 1 late: Search 2 must remain.
+    pending[1].resolve(makeResult(200, "Second Result", "p2"));
+    const list = await screen.findByRole("list", { name: "検索結果" });
+    expect(list.textContent).toContain("Second Result");
+
+    pending[0].resolve(makeResult(100, "Stale First Result", null));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(list.textContent).toContain("Second Result");
+    expect(list.textContent).not.toContain("Stale First Result");
+
+    // Start "もっと見る" (in-flight), then start Search 3 ("third") to cancel load-more.
+    await fireEvent.click(screen.getByRole("button", { name: "もっと見る" }));
+    await waitFor(() => expect(pending.length).toBe(3));
+    expect(pending[2].cursor).toBe("p2");
+
+    await fireEvent.input(screen.getByLabelText("キーワード"), {
+      target: { value: "third" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "検索" }));
+    await waitFor(() => expect(pending.length).toBe(4));
+    expect(pending[2].signal?.aborted).toBe(true);
+
+    pending[3].resolve(makeResult(300, "Third Result", null));
+    await waitFor(() => expect(list.textContent).toContain("Third Result"));
+
+    // Late resolution of aborted load-more must not append stale page-2 items.
+    pending[2].resolve(makeResult(201, "Stale Page 2", null));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(list.textContent).toContain("Third Result");
+    expect(list.textContent).not.toContain("Stale Page 2");
+  });
 });

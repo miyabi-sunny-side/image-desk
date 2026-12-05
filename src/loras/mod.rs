@@ -47,6 +47,9 @@ struct Shared {
     /// Whether the restricted categories are shown.
     on: bool,
     http: reqwest::Client,
+    /// HTTP client for preview images that re-validates every redirect hop against allowed image
+    /// origins.
+    preview_http: reqwest::Client,
     /// The LoRA being fetched, and how many of its bytes are there.
     fetching: Mutex<Option<(i64, u64)>>,
     /// The fetch running is to stop.
@@ -61,6 +64,23 @@ struct Shared {
 const MOST_ANSWER: usize = 8 << 20;
 /// The most bytes of a preview.
 const MOST_PREVIEW: usize = 16 << 20;
+
+/// Maximum redirect hops followed when fetching a preview image.
+const MAX_PREVIEW_REDIRECTS: usize = 5;
+
+/// Redirect policy for preview image fetches: allows only redirects whose target origin is in
+/// `sites.image()`, up to [`MAX_PREVIEW_REDIRECTS`] hops.
+fn preview_redirect_policy(sites: civitai::Sites) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_PREVIEW_REDIRECTS {
+            attempt.error("too many redirects")
+        } else if !sites.image(attempt.url().as_str()) {
+            attempt.error("redirect to disallowed image host")
+        } else {
+            attempt.follow()
+        }
+    })
+}
 
 /// The type of the picture `bytes` are, by how they begin: PNG, JPEG, WebP or GIF.
 fn picture_kind(bytes: &[u8]) -> Option<&'static str> {
@@ -211,16 +231,19 @@ impl Loras {
         on: bool,
     ) -> std::result::Result<Self, String> {
         store::resume_cut(&conn, now()).map_err(|error| format!("the LoRAs: {error:?}"))?;
+        let sites = civitai::Sites::here();
+        let preview_http = fetch::client_with_redirect(preview_redirect_policy(sites.clone()))?;
         Ok(Self {
             shared: Arc::new(Shared {
                 db: Mutex::new(conn),
                 models,
                 on,
                 http: fetch::client()?,
+                preview_http,
                 fetching: Mutex::new(None),
                 stop: AtomicBool::new(false),
                 wake: Notify::new(),
-                sites: civitai::Sites::here(),
+                sites,
             }),
         })
     }
@@ -398,7 +421,7 @@ impl Loras {
         };
         let answer = self
             .shared
-            .http
+            .preview_http
             .get(&image.url)
             .timeout(Duration::from_secs(30))
             .send()
@@ -425,11 +448,16 @@ impl Loras {
             .shared
             .sites
             .search_origin(query.site.as_deref())
-            .map_err(SearchError::Bad)?;
+            .map_err(|_| {
+                SearchError::Bad(
+                    "指定されたサイトは検索できません（civitai.com または civitai.red を指定してください）。"
+                        .to_owned(),
+                )
+            })?;
         let limit = query.limit.unwrap_or(20);
         if !(1..=50).contains(&limit) {
             return Err(SearchError::Bad(
-                "limit: must be between 1 and 50".to_owned(),
+                "取得件数（limit）は 1〜50 の範囲で指定してください。".to_owned(),
             ));
         }
         let sort = query
@@ -439,12 +467,12 @@ impl Loras {
             .filter(|s| !s.is_empty())
             .unwrap_or("Most Downloaded");
         if !matches!(sort, "Most Downloaded" | "Highest Rated" | "Newest") {
-            return Err(SearchError::Bad(format!(
-                "sort: {sort:?} is not supported (Most Downloaded, Highest Rated, or Newest)"
-            )));
+            return Err(SearchError::Bad(
+                "指定された並び順は利用できません。".to_owned(),
+            ));
         }
         let mut url = reqwest::Url::parse(&format!("{origin}/api/v1/models"))
-            .map_err(|error| SearchError::Bad(format!("site: {error}")))?;
+            .map_err(|_| SearchError::Bad("検索先 URL を組み立てられませんでした。".to_owned()))?;
         {
             let mut pairs = url.query_pairs_mut();
             pairs.append_pair("types", "LORA");
@@ -502,10 +530,11 @@ impl Loras {
             request = request.bearer_auth(key);
         }
         let answer = request.send().await.map_err(|error| {
-            SearchError::Upstream(format!(
-                "Civitai との通信に失敗しました（{}）。",
-                crate::whole(&error.without_url())
-            ))
+            tracing::warn!(
+                error = %crate::whole(&error.without_url()),
+                "Civitai search request failed"
+            );
+            SearchError::Upstream("Civitai との通信に失敗しました。".to_owned())
         })?;
         let status = answer.status();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -531,14 +560,14 @@ impl Loras {
         let bytes = read_most(answer, MOST_ANSWER, "the search")
             .await
             .map_err(|error| {
-                SearchError::Upstream(format!(
-                    "Civitai の応答を読み込めませんでした（{error:?}）。"
-                ))
+                tracing::warn!(?error, "failed to read Civitai search response");
+                SearchError::Upstream("Civitai の応答を読み込めませんでした。".to_owned())
             })?;
         let text = String::from_utf8(bytes)
             .map_err(|_| SearchError::Upstream("Civitai の応答が不正な形式でした。".to_owned()))?;
         let mut page = civitai::parse_search(&text, &origin, &self.shared.sites, self.shared.on)
-            .map_err(|_| {
+            .map_err(|error| {
+                tracing::warn!(%error, "failed to parse Civitai search response");
                 SearchError::Upstream("Civitai の応答を解析できませんでした。".to_owned())
             })?;
         let installed: std::collections::HashMap<u64, State> = store::list(&self.db())
@@ -582,33 +611,38 @@ impl Loras {
     ) -> std::result::Result<(String, Vec<u8>), SearchError> {
         if !self.shared.sites.image(url) {
             return Err(SearchError::Bad(
-                "url: not an allowed Civitai image host".to_owned(),
+                "許可されていない画像 URL です。".to_owned(),
             ));
         }
         let answer = self
             .shared
-            .http
+            .preview_http
             .get(url)
             .timeout(Duration::from_secs(30))
             .send()
             .await
             .map_err(|error| {
-                SearchError::Upstream(format!(
-                    "the preview: {}",
-                    crate::whole(&error.without_url())
-                ))
+                tracing::warn!(
+                    error = %crate::whole(&error.without_url()),
+                    "Civitai preview fetch failed"
+                );
+                SearchError::Upstream("プレビュー画像の取得に失敗しました。".to_owned())
             })?;
         if !answer.status().is_success() {
             return Err(SearchError::Upstream(format!(
-                "the preview: HTTP {}",
-                answer.status()
+                "プレビュー画像の取得に失敗しました（HTTP {}）。",
+                answer.status().as_u16()
             )));
         }
         let bytes = read_most(answer, MOST_PREVIEW, "the preview")
             .await
-            .map_err(|error| SearchError::Upstream(format!("the preview: {error:?}")))?;
-        let kind = picture_kind(&bytes)
-            .ok_or_else(|| SearchError::Upstream("the preview is no picture".to_owned()))?;
+            .map_err(|error| {
+                tracing::warn!(?error, "failed to read Civitai preview response");
+                SearchError::Upstream("プレビュー画像を読み込めませんでした。".to_owned())
+            })?;
+        let kind = picture_kind(&bytes).ok_or_else(|| {
+            SearchError::Upstream("プレビュー画像が対応していない形式でした。".to_owned())
+        })?;
         Ok((kind.to_owned(), bytes))
     }
 
@@ -1210,5 +1244,129 @@ mod tests {
         assert_eq!(picture_kind(b"GIF89a"), Some("image/gif"));
         assert_eq!(picture_kind(b"<html>not a picture</html>"), None);
         assert_eq!(picture_kind(b"\0\0\0\x18ftypmp42"), None, "a video");
+    }
+
+    /// Spawns a disallowed internal listener and an allowed stand-in server with redirect routes.
+    fn start_preview_redirect_fixture() -> (String, Arc<std::sync::atomic::AtomicUsize>, Vec<u8>) {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+
+        let evil = TcpListener::bind("127.0.0.1:0").unwrap();
+        let evil_addr = evil.local_addr().unwrap();
+        let evil_hits = Arc::new(AtomicUsize::new(0));
+        let evil_hits_ref = Arc::clone(&evil_hits);
+        std::thread::spawn(move || {
+            for mut stream in evil.incoming().flatten() {
+                evil_hits_ref.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\n\x89PNG\r\n\x1a\n",
+                );
+            }
+        });
+
+        let allowed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let allowed_base = format!("http://{}", allowed.local_addr().unwrap());
+        let evil_url = format!("http://{evil_addr}/secret.png");
+        let png = b"\x89PNG\r\n\x1a\nok".to_vec();
+        let png_ref = png.clone();
+        std::thread::spawn(move || {
+            for mut stream in allowed.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() {
+                    continue;
+                }
+                let path = line.split_whitespace().nth(1).unwrap_or("/");
+                let redirect = |loc: &str| {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                };
+                match path {
+                    "/to-evil" => {
+                        let _ = stream.write_all(redirect(&evil_url).as_bytes());
+                    }
+                    "/to-userinfo" => {
+                        let _ = stream.write_all(
+                            redirect("https://:secret@image.civitai.com/a.png").as_bytes(),
+                        );
+                    }
+                    "/to-same" => {
+                        let _ = stream.write_all(redirect("/ok.png").as_bytes());
+                    }
+                    "/ok.png" => {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            png_ref.len()
+                        );
+                        let _ = stream.write_all(&png_ref);
+                    }
+                    _ => {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                }
+            }
+        });
+        (allowed_base, evil_hits, png)
+    }
+
+    #[tokio::test]
+    async fn preview_redirect_policy_blocks_disallowed_hosts_and_follows_allowed_hops() {
+        let (allowed_base, evil_hits, png) = start_preview_redirect_fixture();
+        let sites = civitai::Sites::civitai().and(&allowed_base);
+        let preview_http = fetch::client_with_redirect(preview_redirect_policy(sites.clone()))
+            .expect("preview client");
+        let loras = Loras {
+            shared: Arc::new(Shared {
+                db: Mutex::new(crate::db::memory()),
+                models: None,
+                on: false,
+                http: fetch::client().unwrap(),
+                preview_http,
+                fetching: Mutex::new(None),
+                stop: AtomicBool::new(false),
+                wake: Notify::new(),
+                sites,
+            }),
+        };
+
+        let (kind, body) = loras
+            .search_preview(&format!("{allowed_base}/to-same"))
+            .await
+            .expect("same-origin redirect should be followed");
+        assert_eq!(kind, "image/png");
+        assert_eq!(body, png);
+
+        for blocked in [
+            format!("{allowed_base}/to-evil"),
+            format!("{allowed_base}/to-userinfo"),
+        ] {
+            let err = loras
+                .search_preview(&blocked)
+                .await
+                .expect_err("disallowed redirect must fail");
+            assert!(
+                matches!(err, SearchError::Upstream(ref msg) if msg == "プレビュー画像の取得に失敗しました。"),
+                "{blocked}: {err:?}"
+            );
+        }
+        assert_eq!(
+            evil_hits.load(Ordering::SeqCst),
+            0,
+            "disallowed redirect target must never be contacted"
+        );
+
+        let err = loras
+            .search_preview("https://:secret@image.civitai.com/a.png")
+            .await
+            .expect_err("password-only userinfo must be rejected");
+        assert!(
+            matches!(err, SearchError::Bad(ref msg) if msg == "許可されていない画像 URL です。"),
+            "{err:?}"
+        );
     }
 }

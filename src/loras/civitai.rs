@@ -85,10 +85,22 @@ impl Sites {
 }
 
 /// The origin of `url` (`https://civitai.com`, the port only when one is written), in lower
-/// case; none for an address with a user, or of no web.
-fn origin(url: &str) -> Option<String> {
-    let url = reqwest::Url::parse(url).ok()?;
-    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() {
+/// case; none for an address with userinfo, or of no web.
+fn origin(raw: &str) -> Option<String> {
+    let authority = raw
+        .split_once("://")?
+        .1
+        .split(['/', '\\', '?', '#'])
+        .next()
+        .unwrap_or("");
+    if authority.contains('@') {
+        return None;
+    }
+    let url = reqwest::Url::parse(raw).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return None;
     }
     let host = url.host_str()?.to_lowercase();
@@ -222,6 +234,83 @@ pub struct Version {
     pub images: Vec<Image>,
 }
 
+/// Deserializes a value, treating JSON `null` as `T::default()`.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// Selects and validates the installable SafeTensors file of a version.
+fn installable_file(files: &[ToldFile], sites: &Sites) -> Result<Download, String> {
+    let safetensors = |file: &&ToldFile| {
+        file.kind.as_deref() == Some("Model")
+            && file.metadata.format.as_deref() == Some("SafeTensor")
+    };
+    let file = files
+        .iter()
+        .filter(safetensors)
+        .find(|file| file.primary)
+        .or_else(|| files.iter().find(safetensors))
+        .ok_or("the version has no SafeTensors file")?;
+    let sha256 = file
+        .hashes
+        .get("SHA256")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_lowercase)
+        .filter(|sum| sum.len() == 64 && sum.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or("its file has no SHA-256 to check it by")?;
+    let url = file
+        .download_url
+        .as_deref()
+        .filter(|url| sites.site(url).is_some())
+        .ok_or("its file is not at Civitai")?;
+    let size_kb = file
+        .size_kb
+        .filter(|kb| kb.is_finite() && *kb >= 0.0)
+        .ok_or("its file has no size")?;
+    // Civitai tells the size in KiB, of whole bytes
+    let size: u64 = format!("{:.0}", size_kb * 1024.0)
+        .parse()
+        .map_err(|_| "its file has no size".to_owned())?;
+    if size > MOST_FILE {
+        return Err(format!(
+            "its file is {size} bytes, and a LoRA is {} GiB at most",
+            MOST_FILE >> 30
+        ));
+    }
+    Ok(Download {
+        name: file.name.clone().unwrap_or_default(),
+        url: url.to_owned(),
+        sha256,
+        size,
+    })
+}
+
+/// Cleans trained words by trimming whitespace and dropping empty or null entries.
+fn parse_trained_words(words: Vec<Option<String>>) -> Vec<String> {
+    words
+        .into_iter()
+        .flatten()
+        .map(|word| word.trim().to_owned())
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// Filters Civitai images to allowed image hosts with a known maturity level.
+fn parse_images(images: Vec<ToldImage>, sites: &Sites) -> Vec<Image> {
+    images
+        .into_iter()
+        .filter_map(|image| {
+            let url = image.url?;
+            let level = image.level?;
+            sites.image(&url).then_some(Image { url, level })
+        })
+        .collect()
+}
+
 /// The version `text` (the answer of `/api/v1/model-versions/<id>`) tells of.
 ///
 /// # Errors
@@ -231,64 +320,16 @@ pub fn version(text: &str, sites: &Sites) -> Result<Version, String> {
     let told: Told = serde_json::from_str(text)
         .map_err(|error| format!("the version is not of the form Civitai answers: {error}"))?;
     lora(&told.model.kind)?;
-    let safetensors = |file: &&ToldFile| {
-        file.kind == "Model" && file.metadata.format.as_deref() == Some("SafeTensor")
-    };
-    let file = told
-        .files
-        .iter()
-        .filter(safetensors)
-        .find(|file| file.primary)
-        .or_else(|| told.files.iter().find(safetensors))
-        .ok_or("the version has no SafeTensors file")?;
-    let sha256 = file
-        .hashes
-        .get("SHA256")
-        .map(|sum| sum.to_lowercase())
-        .filter(|sum| sum.len() == 64 && sum.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .ok_or("its file has no SHA-256 to check it by")?;
-    if sites.site(&file.download_url).is_none() {
-        return Err("its file is not at Civitai".to_owned());
-    }
-    // Civitai tells the size in KiB, of whole bytes
-    let size: u64 = format!("{:.0}", file.size_kb * 1024.0)
-        .parse()
-        .map_err(|_| "its file has no size".to_owned())?;
-    if size > MOST_FILE {
-        return Err(format!(
-            "its file is {size} bytes, and a LoRA is {} GiB at most",
-            MOST_FILE >> 30
-        ));
-    }
+    let file = installable_file(&told.files, sites)?;
     Ok(Version {
         model: told.model_id,
         id: told.id,
         title: told.model.name,
         name: told.name,
         base_model: told.base_model,
-        trained_words: told
-            .trained_words
-            .iter()
-            .map(|word| word.trim().to_owned())
-            .filter(|word| !word.is_empty())
-            .collect(),
-        file: Download {
-            name: file.name.clone(),
-            url: file.download_url.clone(),
-            sha256,
-            size,
-        },
-        images: told
-            .images
-            .into_iter()
-            .filter(|image| sites.image(&image.url))
-            .filter_map(|image| {
-                image.level.map(|level| Image {
-                    url: image.url,
-                    level,
-                })
-            })
-            .collect(),
+        trained_words: parse_trained_words(told.trained_words),
+        file,
+        images: parse_images(told.images, sites),
     })
 }
 
@@ -307,14 +348,16 @@ struct Told {
     id: u64,
     #[serde(rename = "modelId")]
     model_id: u64,
+    #[serde(default, deserialize_with = "null_as_default")]
     name: String,
-    #[serde(rename = "baseModel")]
+    #[serde(rename = "baseModel", default, deserialize_with = "null_as_default")]
     base_model: String,
-    #[serde(rename = "trainedWords", default)]
-    trained_words: Vec<String>,
+    #[serde(rename = "trainedWords", default, deserialize_with = "null_as_default")]
+    trained_words: Vec<Option<String>>,
     model: ToldModel,
+    #[serde(default, deserialize_with = "null_as_default")]
     files: Vec<ToldFile>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     images: Vec<ToldImage>,
 }
 
@@ -327,19 +370,20 @@ struct ToldModel {
 
 #[derive(Deserialize)]
 struct ToldFile {
-    name: String,
-    #[serde(rename = "type")]
-    kind: String,
-    #[serde(rename = "sizeKB")]
-    size_kb: f64,
     #[serde(default)]
+    name: Option<String>,
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(rename = "sizeKB", default)]
+    size_kb: Option<f64>,
+    #[serde(default, deserialize_with = "null_as_default")]
     primary: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     metadata: ToldFormat,
-    #[serde(default)]
-    hashes: std::collections::HashMap<String, String>,
-    #[serde(rename = "downloadUrl")]
-    download_url: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    hashes: std::collections::HashMap<String, serde_json::Value>,
+    #[serde(rename = "downloadUrl", default)]
+    download_url: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -350,8 +394,9 @@ struct ToldFormat {
 
 #[derive(Deserialize)]
 struct ToldImage {
-    url: String,
-    #[serde(rename = "nsfwLevel")]
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(rename = "nsfwLevel", default)]
     level: Option<u32>,
 }
 
@@ -415,9 +460,9 @@ pub struct SearchPage {
 
 #[derive(Deserialize)]
 struct ToldSearch {
-    #[serde(default)]
-    items: Vec<ToldSearchModel>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
+    items: Vec<serde_json::Value>,
+    #[serde(default, deserialize_with = "null_as_default")]
     metadata: ToldMetadata,
 }
 
@@ -430,15 +475,20 @@ struct ToldMetadata {
 #[derive(Deserialize)]
 struct ToldSearchModel {
     id: u64,
+    #[serde(default, deserialize_with = "null_as_default")]
     name: String,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", default, deserialize_with = "null_as_default")]
     kind: String,
     #[serde(default)]
     creator: Option<ToldCreator>,
     #[serde(default)]
     stats: Option<ToldStats>,
-    #[serde(rename = "modelVersions", default)]
-    versions: Vec<ToldSearchVersion>,
+    #[serde(
+        rename = "modelVersions",
+        default,
+        deserialize_with = "null_as_default"
+    )]
+    versions: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -447,24 +497,29 @@ struct ToldCreator {
     username: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct ToldStats {
-    #[serde(rename = "downloadCount", default)]
+    #[serde(
+        rename = "downloadCount",
+        default,
+        deserialize_with = "null_as_default"
+    )]
     download_count: u64,
 }
 
 #[derive(Deserialize)]
 struct ToldSearchVersion {
     id: u64,
+    #[serde(default, deserialize_with = "null_as_default")]
     name: String,
     #[serde(rename = "baseModel", default)]
     base_model: Option<String>,
-    #[serde(rename = "trainedWords", default)]
-    trained_words: Vec<String>,
-    #[serde(default)]
-    files: Vec<ToldFile>,
-    #[serde(default)]
-    images: Vec<ToldImage>,
+    #[serde(rename = "trainedWords", default, deserialize_with = "null_as_default")]
+    trained_words: Vec<Option<String>>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    files: Vec<serde_json::Value>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    images: Vec<serde_json::Value>,
 }
 
 fn parse_search_version(
@@ -472,43 +527,26 @@ fn parse_search_version(
     sites: &Sites,
     restricted_on: bool,
 ) -> Option<SearchVersion> {
-    let safetensors = |file: &&ToldFile| {
-        file.kind == "Model" && file.metadata.format.as_deref() == Some("SafeTensor")
-    };
-    let file = ver
+    let files: Vec<ToldFile> = ver
         .files
-        .iter()
-        .filter(safetensors)
-        .find(|file| file.primary)
-        .or_else(|| ver.files.iter().find(safetensors))?;
-    let bytes: u64 = format!("{:.0}", file.size_kb * 1024.0).parse().ok()?;
-    if bytes > MOST_FILE {
-        return None;
-    }
-    let images: Vec<Image> = ver
+        .into_iter()
+        .filter_map(|raw| serde_json::from_value::<ToldFile>(raw).ok())
+        .collect();
+    let file = installable_file(&files, sites).ok()?;
+    let raw_images: Vec<ToldImage> = ver
         .images
         .into_iter()
-        .filter(|image| sites.image(&image.url))
-        .filter_map(|image| {
-            image.level.map(|level| Image {
-                url: image.url,
-                level,
-            })
-        })
+        .filter_map(|raw| serde_json::from_value::<ToldImage>(raw).ok())
         .collect();
+    let images = parse_images(raw_images, sites);
     let base_model = ver.base_model.unwrap_or_default();
     Some(SearchVersion {
         version_id: ver.id,
         name: ver.name,
         family: family_of(&base_model),
         base_model,
-        trained_words: ver
-            .trained_words
-            .iter()
-            .map(|word| word.trim().to_owned())
-            .filter(|word| !word.is_empty())
-            .collect(),
-        size: bytes,
+        trained_words: parse_trained_words(ver.trained_words),
+        size: file.size,
         preview: preview(&images, restricted_on).map(|image| image.url.clone()),
         installed_state: None,
     })
@@ -516,8 +554,10 @@ fn parse_search_version(
 
 /// Parses a `/api/v1/models` search response from Civitai.
 ///
-/// Excludes non-LoRA models, versions without an installable `SafeTensor` file (<= 4 GiB), and
-/// models left with no installable versions. Preview images are filtered by `sites.image` and
+/// Excludes non-LoRA models, versions without an installable `SafeTensor` file (with a 64-hex
+/// SHA-256 on an allowed Civitai site and <= 4 GiB), and models left with no installable
+/// versions. Malformed individual items, versions, files, or images are skipped so one bad
+/// record does not fail the entire page. Preview images are filtered by `sites.image` and
 /// age restriction (`restricted_on`).
 ///
 /// # Errors
@@ -538,13 +578,17 @@ pub fn parse_search(
         _ => None,
     };
     let mut items = Vec::new();
-    for model in told.items {
+    for raw_model in told.items {
+        let Ok(model) = serde_json::from_value::<ToldSearchModel>(raw_model) else {
+            continue;
+        };
         if lora(&model.kind).is_err() {
             continue;
         }
         let versions: Vec<SearchVersion> = model
             .versions
             .into_iter()
+            .filter_map(|raw_ver| serde_json::from_value::<ToldSearchVersion>(raw_ver).ok())
             .filter_map(|ver| parse_search_version(ver, sites, restricted_on))
             .collect();
         if versions.is_empty() {
@@ -644,16 +688,17 @@ pub fn takes_key(url: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(url) else {
         return false;
     };
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
     let ours = |host: &str, site: &str| {
         host == site
             || host
                 .strip_suffix(site)
                 .is_some_and(|before| before.ends_with('.'))
     };
-    url.scheme() == "https"
-        && url
-            .host_str()
-            .is_some_and(|host| ours(host, "civitai.com") || ours(host, "civitai.red"))
+    url.host_str()
+        .is_some_and(|host| ours(host, "civitai.com") || ours(host, "civitai.red"))
 }
 
 #[cfg(test)]
@@ -730,6 +775,8 @@ mod tests {
             "https://evil.example/models/5",
             "https://192.168.1.10/models/5",
             "https://user@civitai.com.evil.example/models/5",
+            "https://:secret@civitai.com/models/5",
+            "https://:@civitai.com/models/5",
         ] {
             let told = asked_at(elsewhere, None).unwrap_err();
             assert!(told.contains("civitai.com"), "{elsewhere}: {told}");
@@ -967,6 +1014,8 @@ mod tests {
             "https://b2.example/civitai.com",
             "https://example.com/?civitai.com",
             "http://127.0.0.1:8080/x",
+            "https://user@civitai.com/x",
+            "https://:secret@civitai.com/x",
             "civitai.com",
         ] {
             assert!(!takes_key(url), "{url}");
@@ -991,16 +1040,31 @@ mod tests {
             "evil.example",
             "http://civitai.com",
             "user@civitai.com",
+            ":secret@civitai.com",
+            "https://:secret@civitai.com",
+            "https://:@civitai.com",
             "http://127.0.0.1:8080",
         ] {
             assert!(sites.search_origin(Some(bad)).is_err(), "{bad}");
         }
+        for bad_img in [
+            "https://:secret@image.civitai.com/a.png",
+            "https://:@image.civitai.com/a.png",
+            "https://user:secret@image.civitai.com/a.png",
+            "https://user@image.civitai.com/a.png",
+            "http://image.civitai.com/a.png",
+        ] {
+            assert!(!sites.image(bad_img), "{bad_img}");
+        }
+        assert!(sites.image("https://image.civitai.com/x/safe.jpeg"));
         let with_stand_in = Sites::civitai().and("http://127.0.0.1:8080");
         assert_eq!(
             with_stand_in.search_origin(Some("http://127.0.0.1:8080")),
             Ok("http://127.0.0.1:8080".into())
         );
     }
+
+    const SAMPLE_SHA256: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     fn sample_search_json() -> serde_json::Value {
         serde_json::json!({
@@ -1020,6 +1084,7 @@ mod tests {
                             "files": [{
                                 "name": "a.safetensors", "type": "Model", "sizeKB": 100.0,
                                 "primary": true, "metadata": {"format": "SafeTensor"},
+                                "hashes": {"SHA256": SAMPLE_SHA256},
                                 "downloadUrl": "https://civitai.com/api/download/models/201"
                             }],
                             "images": [
@@ -1035,6 +1100,7 @@ mod tests {
                             "files": [{
                                 "name": "b.pt", "type": "Model", "sizeKB": 10.0,
                                 "primary": true, "metadata": {"format": "PickleTensor"},
+                                "hashes": {"SHA256": SAMPLE_SHA256},
                                 "downloadUrl": "https://civitai.com/api/download/models/202"
                             }]
                         },
@@ -1046,6 +1112,7 @@ mod tests {
                                 "name": "big.safetensors", "type": "Model",
                                 "sizeKB": 5.0 * 1024.0 * 1024.0, "primary": true,
                                 "metadata": {"format": "SafeTensor"},
+                                "hashes": {"SHA256": SAMPLE_SHA256},
                                 "downloadUrl": "https://civitai.com/api/download/models/203"
                             }]
                         }
@@ -1060,6 +1127,7 @@ mod tests {
                         "files": [{
                             "name": "c.safetensors", "type": "Model", "sizeKB": 10.0,
                             "primary": true, "metadata": {"format": "SafeTensor"},
+                            "hashes": {"SHA256": SAMPLE_SHA256},
                             "downloadUrl": "https://civitai.com/api/download/models/301"
                         }]
                     }]
@@ -1095,5 +1163,168 @@ mod tests {
             Some("https://image.civitai.com/x/nsfw.jpeg")
         );
         assert!(parse_search("not-json", CIVITAI, &sites, false).is_err());
+    }
+
+    #[test]
+    fn parse_search_tolerates_null_fields_and_missing_non_primary_file_fields() {
+        let payload = serde_json::json!({
+            "items": [
+                {
+                    "id": "malformed-item-should-be-skipped",
+                    "type": "LORA"
+                },
+                {
+                    "id": 500,
+                    "name": "Null Heavy LoRA",
+                    "type": "LORA",
+                    "creator": null,
+                    "stats": {"downloadCount": null},
+                    "modelVersions": [
+                        {
+                            "id": 501,
+                            "name": "v1",
+                            "baseModel": "Illustrious",
+                            "trainedWords": null,
+                            "files": [
+                                {
+                                    "type": "Training Data",
+                                    "primary": null,
+                                    "metadata": null,
+                                    "hashes": null
+                                },
+                                {
+                                    "name": "good.safetensors",
+                                    "type": "Model",
+                                    "sizeKB": 50.0,
+                                    "primary": true,
+                                    "metadata": {"format": "SafeTensor"},
+                                    "hashes": {"SHA256": SAMPLE_SHA256, "AutoV2": null},
+                                    "downloadUrl": "https://civitai.com/api/download/models/501"
+                                }
+                            ],
+                            "images": null
+                        },
+                        {
+                            "id": 502,
+                            "name": "null-files",
+                            "baseModel": "Anima",
+                            "trainedWords": ["word", null, " "],
+                            "files": null,
+                            "images": [{"url": null, "nsfwLevel": 1}]
+                        }
+                    ]
+                },
+                {
+                    "id": 503,
+                    "name": "Null Versions",
+                    "type": "LORA",
+                    "modelVersions": null
+                }
+            ],
+            "metadata": null
+        });
+        let parsed = parse_search(&payload.to_string(), CIVITAI, &Sites::civitai(), false).unwrap();
+        assert_eq!(parsed.next_cursor, None);
+        assert_eq!(parsed.items.len(), 1);
+        assert_eq!(parsed.items[0].model_id, 500);
+        assert_eq!(parsed.items[0].creator, "");
+        assert_eq!(parsed.items[0].downloads, 0);
+        assert_eq!(parsed.items[0].versions.len(), 1);
+        assert_eq!(parsed.items[0].versions[0].version_id, 501);
+        assert!(parsed.items[0].versions[0].trained_words.is_empty());
+        assert_eq!(parsed.items[0].versions[0].preview, None);
+    }
+
+    #[test]
+    fn parse_search_excludes_versions_missing_sha256_or_on_disallowed_download_host() {
+        let payload = serde_json::json!({
+            "items": [
+                {
+                    "id": 600,
+                    "name": "Mixed Installability",
+                    "type": "LORA",
+                    "modelVersions": [
+                        {
+                            "id": 601,
+                            "name": "no-sha256",
+                            "baseModel": "Illustrious",
+                            "files": [{
+                                "name": "a.safetensors",
+                                "type": "Model",
+                                "sizeKB": 10.0,
+                                "primary": true,
+                                "metadata": {"format": "SafeTensor"},
+                                "hashes": {},
+                                "downloadUrl": "https://civitai.com/api/download/models/601"
+                            }]
+                        },
+                        {
+                            "id": 602,
+                            "name": "short-sha256",
+                            "baseModel": "Illustrious",
+                            "files": [{
+                                "name": "b.safetensors",
+                                "type": "Model",
+                                "sizeKB": 10.0,
+                                "primary": true,
+                                "metadata": {"format": "SafeTensor"},
+                                "hashes": {"SHA256": "deadbeef"},
+                                "downloadUrl": "https://civitai.com/api/download/models/602"
+                            }]
+                        },
+                        {
+                            "id": 603,
+                            "name": "bad-host",
+                            "baseModel": "Illustrious",
+                            "files": [{
+                                "name": "c.safetensors",
+                                "type": "Model",
+                                "sizeKB": 10.0,
+                                "primary": true,
+                                "metadata": {"format": "SafeTensor"},
+                                "hashes": {"SHA256": SAMPLE_SHA256},
+                                "downloadUrl": "https://evil.example/api/download/models/603"
+                            }]
+                        },
+                        {
+                            "id": 604,
+                            "name": "password-userinfo-host",
+                            "baseModel": "Illustrious",
+                            "files": [{
+                                "name": "d.safetensors",
+                                "type": "Model",
+                                "sizeKB": 10.0,
+                                "primary": true,
+                                "metadata": {"format": "SafeTensor"},
+                                "hashes": {"SHA256": SAMPLE_SHA256},
+                                "downloadUrl": "https://:secret@civitai.com/api/download/models/604"
+                            }]
+                        },
+                        {
+                            "id": 605,
+                            "name": "installable",
+                            "baseModel": "Anima",
+                            "files": [{
+                                "name": "e.safetensors",
+                                "type": "Model",
+                                "sizeKB": 10.0,
+                                "primary": true,
+                                "metadata": {"format": "SafeTensor"},
+                                "hashes": {"SHA256": SAMPLE_SHA256.to_uppercase()},
+                                "downloadUrl": "https://civitai.com/api/download/models/605"
+                            }]
+                        }
+                    ]
+                }
+            ]
+        });
+        let parsed = parse_search(&payload.to_string(), CIVITAI, &Sites::civitai(), false).unwrap();
+        assert_eq!(parsed.items.len(), 1);
+        let ids: Vec<u64> = parsed.items[0]
+            .versions
+            .iter()
+            .map(|ver| ver.version_id)
+            .collect();
+        assert_eq!(ids, vec![605]);
     }
 }

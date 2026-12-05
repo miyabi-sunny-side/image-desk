@@ -128,5 +128,11 @@ export class Loras {
   }
 }
 
+/** Formats a byte count into a human-readable megabyte label. */
+export function megabytes(bytes: number): string {
+  const value = bytes / 1_000_000;
+  return `${value < 10 ? value.toFixed(1) : Math.round(value)} MB`;
+}
+
 /** The LoRAs of the page. */
 export const loras = new Loras();

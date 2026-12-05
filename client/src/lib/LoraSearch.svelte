@@ -7,7 +7,7 @@
     type LoraSearchVersion,
     type LoraState,
   } from "./api";
-  import { loras } from "./loras.svelte";
+  import { loras, megabytes } from "./loras.svelte";
   import { familyLabel } from "./models.svelte";
   import { go } from "./router.svelte";
 
@@ -30,8 +30,16 @@
   let baseModel = $state("");
   let sort = $state("Most Downloaded");
 
+  interface SearchSnapshot {
+    site: string;
+    q: string;
+    base_model: string;
+    sort: string;
+  }
+
   let items = $state<LoraSearchModel[]>([]);
   let nextCursor = $state<string | null>(null);
+  let activeSnapshot = $state<SearchSnapshot | null>(null);
   let searched = $state(false);
   let searching = $state(false);
   let loadingMore = $state(false);
@@ -39,10 +47,20 @@
   let needsKey = $state(false);
   let installError = $state<string | null>(null);
 
+  let activeController: AbortController | null = null;
+  let searchGeneration = 0;
+
   /** Selected version_id per model_id. */
   let chosen = $state<Record<number, number>>({});
   /** In-flight install requests keyed by version_id. */
   let installing = $state<Record<number, boolean>>({});
+
+  $effect(() => {
+    return () => {
+      activeController?.abort();
+      activeController = null;
+    };
+  });
 
   function currentVersion(model: LoraSearchModel): LoraSearchVersion {
     const id = chosen[model.model_id];
@@ -52,8 +70,13 @@
   }
 
   function effectiveState(ver: LoraSearchVersion): LoraState | null {
-    const live = loras.list.find((one) => one.version_id === ver.version_id);
-    return live?.state ?? ver.installed_state;
+    if (loras.state === "ready") {
+      return (
+        loras.list.find((one) => one.version_id === ver.version_id)?.state ??
+        null
+      );
+    }
+    return ver.installed_state;
   }
 
   function stateLabel(state: LoraState): string {
@@ -71,31 +94,35 @@
     }
   }
 
-  function megabytes(bytes: number): string {
-    const value = bytes / 1_000_000;
-    return `${value < 10 ? value.toFixed(1) : Math.round(value)} MB`;
-  }
+  async function runSearch(cursor: string | null, snapshot: SearchSnapshot) {
+    activeController?.abort();
+    const controller = new AbortController();
+    activeController = controller;
+    const gen = ++searchGeneration;
 
-  async function runSearch(cursor: string | null) {
-    if (cursor === null) {
-      searching = true;
-    } else {
-      loadingMore = true;
-    }
+    searching = cursor === null;
+    loadingMore = cursor !== null;
     error = null;
     needsKey = false;
     installError = null;
     try {
-      const result = await searchLoras({
-        site,
-        q: query,
-        base_model: baseModel,
-        sort,
-        cursor: cursor ?? undefined,
-      });
+      const result = await searchLoras(
+        {
+          site: snapshot.site,
+          q: snapshot.q,
+          base_model: snapshot.base_model,
+          sort: snapshot.sort,
+          cursor: cursor ?? undefined,
+        },
+        controller.signal,
+      );
+      if (gen !== searchGeneration || controller.signal.aborted) {
+        return;
+      }
       if (cursor === null) {
         items = result.items;
         chosen = {};
+        activeSnapshot = snapshot;
       } else {
         const seen = new Set(items.map((one) => one.model_id));
         items = [
@@ -106,6 +133,9 @@
       nextCursor = result.next_cursor;
       searched = true;
     } catch (caught) {
+      if (gen !== searchGeneration || controller.signal.aborted) {
+        return;
+      }
       if (caught instanceof Refused) {
         error = caught.message;
         needsKey =
@@ -114,17 +144,40 @@
         error = caught instanceof Error ? caught.message : String(caught);
       }
     } finally {
-      searching = false;
-      loadingMore = false;
+      if (gen === searchGeneration) {
+        searching = false;
+        loadingMore = false;
+        if (activeController === controller) {
+          activeController = null;
+        }
+      }
     }
   }
 
   function onsubmit(event: SubmitEvent) {
     event.preventDefault();
-    if (searching || loadingMore || !loras.installs) {
+    if (!loras.installs) {
       return;
     }
-    void runSearch(null);
+    void runSearch(null, {
+      site,
+      q: query,
+      base_model: baseModel,
+      sort,
+    });
+  }
+
+  function loadMore() {
+    if (
+      !loras.installs ||
+      searching ||
+      loadingMore ||
+      nextCursor === null ||
+      activeSnapshot === null
+    ) {
+      return;
+    }
+    void runSearch(nextCursor, activeSnapshot);
   }
 
   async function install(model: LoraSearchModel, ver: LoraSearchVersion) {
@@ -204,7 +257,7 @@
         <button
           class="btn primary"
           type="submit"
-          disabled={!loras.installs || searching}
+          disabled={!loras.installs}
           aria-busy={searching}
         >
           {#if searching}<span class="spinner" aria-hidden="true"
@@ -306,9 +359,9 @@
         <button
           class="btn"
           type="button"
-          disabled={loadingMore}
+          disabled={!loras.installs || searching || loadingMore}
           aria-busy={loadingMore}
-          onclick={() => void runSearch(nextCursor)}
+          onclick={loadMore}
         >
           {#if loadingMore}<span class="spinner" aria-hidden="true"
             ></span>{/if}もっと見る
@@ -363,6 +416,9 @@
     background: var(--c-input)
     color: var(--c-on-surface)
     font: inherit
+
+    &:focus-visible
+      border-color: var(--c-accent)
 
     &:disabled
       opacity: 0.5

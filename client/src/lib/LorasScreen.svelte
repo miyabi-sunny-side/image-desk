@@ -9,7 +9,7 @@
   import Icon from "./Icon.svelte";
   import LoraEditor from "./LoraEditor.svelte";
   import LoraSearch from "./LoraSearch.svelte";
-  import { loras } from "./loras.svelte";
+  import { loras, megabytes } from "./loras.svelte";
   import { FAMILIES, familyLabel } from "./models.svelte";
 
   let title = $state<HTMLElement | undefined>();
@@ -114,7 +114,8 @@
     const next = shown[Math.min(index, shown.length - 1)];
     settle(
       next === undefined
-        ? document.getElementById("lora-source")
+        ? (document.getElementById("lora-search-q") ??
+            document.getElementById("lora-source"))
         : editOf(next.id),
     );
   }
@@ -123,12 +124,6 @@
     editing = null;
     await tick();
     settle(editOf(lora.id));
-  }
-
-  /** How big `bytes` is, in the unit people read it in. */
-  function megabytes(bytes: number): string {
-    const value = bytes / 1_000_000;
-    return `${value < 10 ? value.toFixed(1) : Math.round(value)} MB`;
   }
 
   /** Where the fetch of `lora` is, in words. */
@@ -276,7 +271,7 @@
     {:else if shown.length === 0}
       <p class="msg">
         {loras.list.length === 0
-          ? "LoRAはまだありません。CivitaiのURLかモデルIDから導入できます"
+          ? "LoRAはまだありません。上の検索やURL・IDから導入できます"
           : "この系統のLoRAはありません"}
       </p>
     {:else}
@@ -450,6 +445,9 @@
     background: var(--c-input)
     color: var(--c-on-surface)
     font: inherit
+
+    &:focus-visible
+      border-color: var(--c-accent)
 
     &:disabled
       opacity: 0.5

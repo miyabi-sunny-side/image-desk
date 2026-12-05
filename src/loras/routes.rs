@@ -48,11 +48,11 @@ impl IntoResponse for SearchError {
             Self::Upstream(error) => {
                 (StatusCode::BAD_GATEWAY, Json(json!({ "error": error }))).into_response()
             }
-            Self::Internal(error) => {
-                tracing::error!(%error, "the LoRA search failed");
+            Self::Internal(detail) => {
+                tracing::error!(%detail, "the LoRA search failed");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": error })),
+                    Json(json!({ "error": "サーバー内部でエラーが発生しました。" })),
                 )
                     .into_response()
             }

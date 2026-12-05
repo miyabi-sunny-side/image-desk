@@ -828,6 +828,9 @@ select.compact
   font: inherit
   font-size: var(--fs-sm)
 
+  &:focus-visible
+    border-color: var(--c-accent)
+
 // The grids of pictures (DESIGN.md, 絵の並び). How large they are shown is chosen for all of
 // them (thumbs.svelte.ts): a least width of a cell, and how many of them a row holds at least
 // where the column is narrow. The candidates of a gacha lie in columns that share the row, each

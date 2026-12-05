@@ -74,6 +74,35 @@ describe("presets helpers", () => {
     expect(removed).toBe("1girl");
   });
 
+  it("matches and removes presets containing LoRAs even after LoRA strength changes", () => {
+    const body = "<lora:hero_char:0.8>, 1girl, red hair";
+    const inserted = apply("", togglePreset("", body));
+    expect(inserted).toBe(body);
+
+    // After user adjusts LoRA strength (or changes case / omits strength)
+    const adjusted = "<lora:HERO_CHAR:0.6>, 1girl, red hair";
+    expect(hasPreset(adjusted, body)).toBe(true);
+    expect(hasPreset("<lora:hero_char>, 1girl, red hair", body)).toBe(true);
+    expect(appendPreset(adjusted, body)).toBeNull();
+
+    // Missing tags are appended without duplicating the LoRA
+    expect(
+      apply(
+        "sky, <lora:hero_char:0.6>",
+        appendPreset("sky, <lora:hero_char:0.6>", body),
+      ),
+    ).toBe("sky, <lora:hero_char:0.6>, 1girl, red hair");
+
+    // Removing the preset removes the strength-changed LoRA as well
+    expect(apply(adjusted, togglePreset(adjusted, body))).toBe("");
+    expect(
+      apply(
+        `sky, ${adjusted}, smile`,
+        togglePreset(`sky, ${adjusted}, smile`, body),
+      ),
+    ).toBe("sky, smile");
+  });
+
   it("selects character text according to model family with fallback", () => {
     const char = {
       tags: "1girl, red hair",

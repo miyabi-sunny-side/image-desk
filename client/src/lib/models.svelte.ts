@@ -16,13 +16,46 @@ export interface Group {
   models: Model[];
 }
 
-/** The families in the order they are offered, with the names their makers use. */
-export const FAMILIES: [string, string][] = [
-  ["sdxl", "SDXL"],
-  ["anima", "Anima"],
-  ["krea2", "Krea 2"],
-  ["moss-image", "MOSS-Image"],
+/** Known model families, matching backend `prompt::syntax` and LoRA eligibility. */
+interface FamilyInfo {
+  id: string;
+  label: string;
+  /** Whether models of this family draw gachas and accept LoRAs. */
+  loras: boolean;
+  /** Whether the family is prompted in natural language words rather than Danbooru tags. */
+  words: boolean;
+}
+
+const KNOWN_FAMILIES: readonly FamilyInfo[] = [
+  { id: "sdxl", label: "SDXL", loras: true, words: false },
+  { id: "anima", label: "Anima", loras: true, words: false },
+  { id: "krea2", label: "Krea 2", loras: true, words: true },
+  { id: "moss-image", label: "MOSS-Image", loras: true, words: false },
+  { id: "minimax-h3-image", label: "H3-Image", loras: false, words: true },
+  { id: "p-h3-image", label: "P-Image", loras: false, words: true },
+  { id: "qwen-image-2.1", label: "Qwen-Image 2.1", loras: false, words: true },
 ];
+
+/** The families in the order they are offered, with the names their makers use. */
+export const FAMILIES: [string, string][] = KNOWN_FAMILIES.filter(
+  (one) => one.loras,
+).map((one) => [one.id, one.label]);
+
+/** Whether models of `family` accept LoRAs. */
+export function supportsLoras(family: string | null): boolean {
+  return (
+    family !== null &&
+    KNOWN_FAMILIES.some((one) => one.id === family && one.loras)
+  );
+}
+
+/** Whether models of `family` are prompted in natural language words rather than Danbooru tags. */
+export function isWordsFamily(family: string | null): boolean {
+  return (
+    family !== null &&
+    KNOWN_FAMILIES.some((one) => one.id === family && one.words)
+  );
+}
 
 /** The family of the model chosen, if one is. */
 export function chosenFamily(): string | null {
@@ -31,19 +64,9 @@ export function chosenFamily(): string | null {
   );
 }
 
-/** The families of the models that edit pictures, by the names their makers use. */
-const EDIT_FAMILIES: [string, string][] = [
-  ["minimax-h3-image", "H3-Image"],
-  ["p-h3-image", "P-Image"],
-  ["qwen-image-2.1", "Qwen-Image 2.1"],
-];
-
 /** The name the makers of `family` use. */
 export function familyLabel(family: string): string {
-  return (
-    [...FAMILIES, ...EDIT_FAMILIES].find(([name]) => name === family)?.[1] ??
-    family
-  );
+  return KNOWN_FAMILIES.find((one) => one.id === family)?.label ?? family;
 }
 
 /** `wanted` while it can be drawn with, else the first model that can be; null if none can. */

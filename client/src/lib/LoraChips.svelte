@@ -1,10 +1,18 @@
 <script lang="ts">
   // Applied LoRA chips shown between the positive prompt and SentPreview. Renders nothing when
   // no LoRAs are referenced in the prompt so empty forms keep their exact vertical budget.
+  import { tick } from "svelte";
+
   import type { Lora } from "./api";
   import Icon from "./Icon.svelte";
   import { loras } from "./loras.svelte";
-  import { names, parseLoras, tagOf, type ParsedLora } from "./prompting";
+  import {
+    loraTriggers,
+    names,
+    parseLoras,
+    tagOf,
+    type ParsedLora,
+  } from "./prompting";
 
   let {
     prompt,
@@ -12,24 +20,30 @@
     onstrength,
     ontriggers,
     onremove,
+    onemptyfocus,
   }: {
     prompt: string;
     family?: string | null;
     onstrength: (name: string, strength: number) => void;
     ontriggers: (words: readonly string[]) => void;
     onremove: (name: string, words: readonly string[]) => void;
+    /** Focus fallback called after removing the last remaining chip. */
+    onemptyfocus?: () => void;
   } = $props();
+
+  let listEl = $state<HTMLUListElement | undefined>();
 
   interface Chip {
     entry: ParsedLora;
     info: Lora | undefined;
     strength: number;
     problem: string | null;
+    triggers: string[];
     missingTriggers: string[];
   }
 
   function problemOf(
-    entry: ParsedLora,
+    entries: readonly ParsedLora[],
     info: Lora | undefined,
     currentFamily: string | null,
   ): string | null {
@@ -46,12 +60,20 @@
       return "別の系統";
     }
     if (
-      entry.strength !== null &&
-      (entry.strength < -5 || entry.strength > 5)
+      entries.some((entry) => {
+        const strength = entry.strength ?? info.strength;
+        return strength < -5 || strength > 5;
+      })
     ) {
       return "強度が−5〜5の外";
     }
     return null;
+  }
+
+  function clampStrength(value: number): number {
+    const clamped = Math.min(Math.max(value, -5), 5);
+    const rounded = Math.round(clamped * 10) / 10;
+    return Object.is(rounded, -0) ? 0 : rounded;
   }
 
   const chips = $derived.by((): Chip[] => {
@@ -60,24 +82,31 @@
       return [];
     }
     const present = names(prompt);
-    const seen = new Set<string>();
-    const result: Chip[] = [];
+    const grouped = new Map<string, ParsedLora[]>();
     for (const entry of parsed) {
       const key = entry.name.toLowerCase();
-      if (seen.has(key)) {
-        continue;
+      const list = grouped.get(key);
+      if (list === undefined) {
+        grouped.set(key, [entry]);
+      } else {
+        list.push(entry);
       }
-      seen.add(key);
+    }
+    const result: Chip[] = [];
+    for (const [key, entries] of grouped) {
+      const entry = entries[0];
       const info = loras.list.find((one) => one.name.toLowerCase() === key);
       const strength = entry.strength ?? info?.strength ?? 1;
-      const missingTriggers = (info?.trained_words ?? []).filter(
+      const triggers = info === undefined ? [] : loraTriggers(info);
+      const missingTriggers = triggers.filter(
         (word) => word.trim() !== "" && !present.has(tagOf(word)),
       );
       result.push({
         entry,
         info,
         strength,
-        problem: problemOf(entry, info, family),
+        problem: problemOf(entries, info, family),
+        triggers,
         missingTriggers,
       });
     }
@@ -85,23 +114,45 @@
   });
 
   function step(chip: Chip, delta: number) {
-    const next = Math.round((chip.strength + delta) * 10) / 10;
-    onstrength(chip.entry.name, next);
+    onstrength(chip.entry.name, clampStrength(chip.strength + delta));
   }
 
   function onNumberChange(chip: Chip, event: Event) {
-    const raw = (event.currentTarget as HTMLInputElement).value.trim();
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed)) {
+    const input = event.currentTarget as HTMLInputElement;
+    const raw = input.value.trim();
+    if (raw === "") {
+      input.value = String(chip.strength);
       return;
     }
-    onstrength(chip.entry.name, parsed);
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) {
+      input.value = String(chip.strength);
+      return;
+    }
+    const next = clampStrength(parsed);
+    input.value = String(next);
+    onstrength(chip.entry.name, next);
+  }
+
+  async function removeChip(chip: Chip, index: number) {
+    onremove(chip.entry.name, chip.triggers);
+    await tick();
+    const buttons = listEl?.querySelectorAll<HTMLElement>(
+      "[data-lora-chip] .remove",
+    );
+    if (buttons !== undefined && buttons.length > 0) {
+      buttons[Math.min(index, buttons.length - 1)]?.focus({
+        preventScroll: true,
+      });
+    } else {
+      onemptyfocus?.();
+    }
   }
 </script>
 
 {#if chips.length > 0}
-  <ul class="lora-chips" aria-label="適用中の LoRA">
-    {#each chips as chip (chip.entry.name.toLowerCase())}
+  <ul class="lora-chips" aria-label="適用中の LoRA" bind:this={listEl}>
+    {#each chips as chip, index (chip.entry.name.toLowerCase())}
       <li
         class="chip"
         class:warn={chip.problem !== null}
@@ -119,8 +170,7 @@
             type="button"
             aria-label="{chip.entry.name} を外す"
             title="外す"
-            onclick={() =>
-              onremove(chip.entry.name, chip.info?.trained_words ?? [])}
+            onclick={() => void removeChip(chip, index)}
           >
             <Icon name="x" />
           </button>

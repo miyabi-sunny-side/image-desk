@@ -6,7 +6,7 @@
   import Modal from "./Modal.svelte";
   import { familyLabel } from "./models.svelte";
   import { matchesQuery } from "./presets";
-  import { parseLoras } from "./prompting";
+  import { lorasIn } from "./prompting";
   import { go } from "./router.svelte";
   import Segments from "./Segments.svelte";
 
@@ -34,9 +34,7 @@
     { value: "all", label: "すべて" },
   ];
 
-  const appliedNames = $derived(
-    new Set(parseLoras(prompt).map((one) => one.name.toLowerCase())),
-  );
+  const appliedNames = $derived(lorasIn(prompt));
 
   const visible = $derived(
     loras.list.filter((lora) => {
@@ -105,20 +103,10 @@
     {#if loras.list.length === 0}
       <div class="empty">
         <p class="state">導入済みの LoRA はまだありません。</p>
-        <div class="empty-actions">
-          <button class="btn" type="button" onclick={openLorasScreen}>
-            LoRA 画面で導入する
-          </button>
-        </div>
       </div>
     {:else if visible.length === 0 && query.trim() === ""}
       <div class="empty">
         <p class="state">この系統の LoRA はまだありません。</p>
-        <div class="empty-actions">
-          <button class="btn" type="button" onclick={openLorasScreen}>
-            LoRA 画面で導入する
-          </button>
-        </div>
       </div>
     {:else if visible.length === 0}
       <p class="state">一致する LoRA はありません</p>
@@ -147,7 +135,7 @@
               {#if lora.trained_words.length > 0}
                 <p class="triggers">{lora.trained_words.join(", ")}</p>
               {/if}
-              {#if !applied && reason !== null}
+              {#if reason !== null}
                 <p class="reason">{reason}</p>
               {/if}
             </div>
@@ -215,11 +203,6 @@
     flex-direction: column
     gap: var(--sp-3)
     padding: var(--sp-3) 0
-
-  .empty-actions
-    display: flex
-    flex-wrap: wrap
-    gap: var(--sp-2)
 
   .list
     margin: 0

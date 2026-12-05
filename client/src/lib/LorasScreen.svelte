@@ -106,18 +106,24 @@
     );
   }
 
+  /** Visible focus target when the last LoRA row is removed, avoiding closed `<details>` inputs. */
+  function emptyFallbackFocus(): HTMLElement | null {
+    const search = document.getElementById(
+      "lora-search-q",
+    ) as HTMLInputElement | null;
+    if (search !== null && !search.disabled) {
+      return search;
+    }
+    return document.getElementById("lora-family") ?? title ?? null;
+  }
+
   async function remove(lora: Lora) {
     removing = null;
     const index = shown.findIndex((one) => one.id === lora.id);
     await act(() => loras.remove(lora.id));
     await tick();
     const next = shown[Math.min(index, shown.length - 1)];
-    settle(
-      next === undefined
-        ? (document.getElementById("lora-search-q") ??
-            document.getElementById("lora-source"))
-        : editOf(next.id),
-    );
+    settle(next === undefined ? emptyFallbackFocus() : editOf(next.id));
   }
 
   async function edited(lora: Lora) {

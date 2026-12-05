@@ -342,18 +342,17 @@ export interface Item {
   text: string;
 }
 
-/** The items of `text` between its separators (unescaped commas and line breaks), trimmed; the
- * blank ones are left out. */
+/** The items of `text` between its separators (unescaped commas, line breaks, and top-level
+ * `<lora:...>` items), trimmed; the blank ones are left out. */
 export function items(text: string): Item[] {
-  const escaped = escapes(text);
+  const written = toWritten(text);
   const found: Item[] = [];
   let from = 0;
-  for (let at = 0; at <= text.length; at += 1) {
-    if (at < text.length && !separates(text, escaped, at)) {
-      continue;
-    }
-    let start = from;
-    let end = at;
+  let depth = 0;
+
+  const pushSlice = (rawStart: number, rawEnd: number) => {
+    let start = rawStart;
+    let end = rawEnd;
     while (start < end && /\s/.test(text[start])) {
       start += 1;
     }
@@ -363,8 +362,42 @@ export function items(text: string): Item[] {
     if (end > start) {
       found.push({ start, end, text: text.slice(start, end) });
     }
-    from = at + 1;
+  };
+
+  for (let at = 0; at < written.length;) {
+    const { ch, escaped } = written[at];
+    if (!escaped && (ch === "," || ch === "\n")) {
+      pushSlice(from, written[at].from);
+      from = written[at].to;
+      depth = 0;
+      at += 1;
+      continue;
+    }
+    if (!escaped && ch === "(") {
+      depth += 1;
+      at += 1;
+      continue;
+    }
+    if (!escaped && ch === ")") {
+      depth = Math.max(depth - 1, 0);
+      at += 1;
+      continue;
+    }
+    if (!escaped && depth === 0 && ch === "<") {
+      const lora = loraAt(written, at, written.length);
+      if (lora !== null) {
+        pushSlice(from, written[at].from);
+        const start = written[at].from;
+        const end = written[lora.end].to;
+        found.push({ start, end, text: text.slice(start, end) });
+        from = end;
+        at = lora.end + 1;
+        continue;
+      }
+    }
+    at += 1;
   }
+  pushSlice(from, text.length);
   return found;
 }
 
@@ -383,12 +416,21 @@ export function tagOf(text: string): string {
     const given = explicit(inner, local, 0, inner.length - 1);
     inner = inner.slice(1, given === null ? -1 : given.colon).trim();
   }
-  return inner.replace(/\\(.)/g, "$1").toLowerCase().replace(/\s+/g, "_");
+  return inner
+    .replace(/\\([(),\\])/g, "$1")
+    .toLowerCase()
+    .replace(/\s+/g, "_");
 }
 
-/** The tags the items of `text` name. */
+/** The tags the non-LoRA items of `text` name. */
 export function names(text: string): Set<string> {
-  return new Set(items(text).map((item) => tagOf(item.text)));
+  const found = new Set<string>();
+  for (const raw of parseRaw(text)) {
+    if (raw.lora === null) {
+      found.add(raw.text.toLowerCase().replace(/\s+/g, "_"));
+    }
+  }
+  return found;
 }
 
 /** The edit that adds `insert` as an item of its own at `caret` of `text`: where an item begins,
@@ -438,35 +480,312 @@ export function removed(text: string, name: string): Edit | null {
   return item === undefined ? null : cut(text, item.start, item.end);
 }
 
-/** How a LoRA is written as an item: `<lora:name>` or `<lora:name:strength>`. */
-const LORA = /^<lora:([^:>]+)(?::([^>]*))?>$/i;
+/** Maximum bracket depth that weighs items, matching backend `prompt::DEEPEST`. */
+const DEEPEST = 32;
+const LORA_OPENING = "<lora:";
+
+interface WrittenChar {
+  ch: string;
+  escaped: boolean;
+  from: number;
+  to: number;
+}
+
+interface RawItem {
+  text: string;
+  weight: number;
+  lora: ParsedLora | null;
+}
+
+function toWritten(text: string): WrittenChar[] {
+  const out: WrittenChar[] = [];
+  for (let i = 0; i < text.length;) {
+    if (
+      text[i] === "\\" &&
+      i + 1 < text.length &&
+      ESCAPABLE.includes(text[i + 1])
+    ) {
+      out.push({ ch: text[i + 1], escaped: true, from: i, to: i + 2 });
+      i += 2;
+    } else {
+      out.push({ ch: text[i], escaped: false, from: i, to: i + 1 });
+      i += 1;
+    }
+  }
+  return out;
+}
+
+function closingsOf(written: readonly WrittenChar[]): (number | null)[] {
+  const closings = new Array<number | null>(written.length).fill(null);
+  const open: number[] = [];
+  for (let at = 0; at < written.length; at += 1) {
+    const { ch, escaped } = written[at];
+    if (!escaped && ch === "(") {
+      open.push(at);
+    } else if (!escaped && ch === ")" && open.length > 0) {
+      closings[open.pop() as number] = at;
+    }
+  }
+  return closings;
+}
+
+/** Parses a number written with digits and a decimal point alone, matching `prompt::number_of`. */
+function numberOf(text: string): number | null {
+  const trimmed = text.trim();
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(trimmed)) {
+    return null;
+  }
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? value : null;
+}
+
+function explicitWritten(
+  written: readonly WrittenChar[],
+  start: number,
+  end: number,
+): { weight: number; colon: number } | null {
+  let depth = 0;
+  let colon = -1;
+  for (let at = start; at < end; at += 1) {
+    const { ch, escaped } = written[at];
+    if (!escaped && ch === "(") {
+      depth += 1;
+    } else if (!escaped && ch === ")") {
+      depth = Math.max(depth - 1, 0);
+    } else if (!escaped && ch === ":" && depth === 0) {
+      colon = at;
+    }
+  }
+  if (colon < 0) {
+    return null;
+  }
+  let number = "";
+  for (let at = colon + 1; at < end; at += 1) {
+    number += written[at].ch;
+  }
+  const weight = numberOf(number);
+  return weight === null ? null : { weight, colon: colon - start };
+}
+
+function blankUntilSeparator(
+  written: readonly WrittenChar[],
+  start: number,
+  end: number,
+): boolean {
+  for (let at = start; at < end; at += 1) {
+    const { ch, escaped } = written[at];
+    if (!escaped && (ch === "," || ch === "\n")) {
+      break;
+    }
+    if (escaped || !/\s/.test(ch)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Parses `<lora:name[:strength]>` starting at `open` within `written[..limit]`, matching
+ * backend `prompt::lora_at`. */
+function loraAt(
+  written: readonly WrittenChar[],
+  open: number,
+  limit: number,
+): { name: string; strength: number | null; end: number } | null {
+  if (open + LORA_OPENING.length > limit) {
+    return null;
+  }
+  let begins = "";
+  for (let i = 0; i < LORA_OPENING.length; i += 1) {
+    begins += written[open + i].ch.toLowerCase();
+  }
+  if (begins !== LORA_OPENING) {
+    return null;
+  }
+  const from = open + LORA_OPENING.length;
+  let end = -1;
+  for (let i = from; i < limit; i += 1) {
+    const { ch, escaped } = written[i];
+    if (!escaped && (ch === ">" || ch === "<" || ch === "," || ch === "\n")) {
+      end = i;
+      break;
+    }
+  }
+  if (end < 0 || written[end].ch !== ">") {
+    return null;
+  }
+  let inside = "";
+  for (let i = from; i < end; i += 1) {
+    inside += written[i].ch;
+  }
+  const lastColon = inside.lastIndexOf(":");
+  let rawName = inside;
+  let strength: number | null = null;
+  if (lastColon >= 0) {
+    const parsed = numberOf(inside.slice(lastColon + 1));
+    if (parsed !== null) {
+      rawName = inside.slice(0, lastColon);
+      strength = parsed;
+    }
+  }
+  const name = rawName.trim();
+  if (name === "" || /\s/.test(name)) {
+    return null;
+  }
+  return { name, strength, end };
+}
+
+function walkRaw(
+  written: readonly WrittenChar[],
+  closings: readonly (number | null)[],
+  start: number,
+  end: number,
+  weight: number,
+  depth: number,
+  out: RawItem[],
+): void {
+  let item = "";
+  let filled = false;
+  let at = start;
+  const finish = () => {
+    const trimmed = item.trim();
+    if (trimmed !== "") {
+      out.push({ text: trimmed, weight, lora: null });
+    }
+    item = "";
+    filled = false;
+  };
+  while (at < end) {
+    const { ch, escaped } = written[at];
+    if (escaped) {
+      item += ch;
+      filled = true;
+      at += 1;
+      continue;
+    }
+    if (ch === "," || ch === "\n") {
+      finish();
+      at += 1;
+      continue;
+    }
+    if (ch === "<") {
+      const found = loraAt(written, at, end);
+      if (found !== null) {
+        finish();
+        let text = "";
+        for (let i = at; i <= found.end; i += 1) {
+          text += written[i].ch;
+        }
+        out.push({
+          text,
+          weight,
+          lora: {
+            name: found.name,
+            strength: found.strength,
+            start: written[at].from,
+            end: written[found.end].to,
+          },
+        });
+        at = found.end + 1;
+        continue;
+      }
+    }
+    if (ch === "(") {
+      const close = depth < DEEPEST ? closings[at] : null;
+      if (close !== null && close < end) {
+        const given = explicitWritten(written, at + 1, close);
+        if (given !== null) {
+          finish();
+          walkRaw(
+            written,
+            closings,
+            at + 1,
+            at + 1 + given.colon,
+            given.weight,
+            depth + 1,
+            out,
+          );
+          at = close + 1;
+          continue;
+        }
+        if (!filled && blankUntilSeparator(written, close + 1, end)) {
+          walkRaw(
+            written,
+            closings,
+            at + 1,
+            close,
+            weight * 1.1,
+            depth + 1,
+            out,
+          );
+          at = close + 1;
+          continue;
+        }
+      }
+      item += "(";
+      filled = true;
+      at += 1;
+      continue;
+    }
+    item += ch;
+    if (!/\s/.test(ch)) {
+      filled = true;
+    }
+    at += 1;
+  }
+  finish();
+}
+
+function parseRaw(text: string): RawItem[] {
+  const written = toWritten(text);
+  const closings = closingsOf(written);
+  const out: RawItem[] = [];
+  walkRaw(written, closings, 0, written.length, 1, 0, out);
+  return out;
+}
+
+/** Escapes `text` so it parses as a single unweighted non-LoRA item, matching `prompt::quote`. */
+export function quoteItem(text: string): string {
+  const parsed = parseRaw(text);
+  if (
+    parsed.length === 1 &&
+    parsed[0].lora === null &&
+    parsed[0].weight === 1 &&
+    parsed[0].text === text
+  ) {
+    return text;
+  }
+  return text.replace(/[(),\\]/g, "\\$&");
+}
+
+/** Extracts the server-quoted trigger items from a LoRA's `insert` string. */
+export function loraTriggers(lora: { insert: string }): string[] {
+  const all = items(lora.insert);
+  if (all.length === 0) {
+    return [];
+  }
+  const start = loraOf(all[0].text) !== null ? 1 : 0;
+  return all.slice(start).map((item) => item.text);
+}
 
 /** The LoRA an item written as `text` names, and the strength written, if one is. */
 export function loraOf(
   text: string,
 ): { name: string; strength: number | null } | null {
-  const found = LORA.exec(text.trim());
-  if (found === null) {
+  const trimmed = text.trim();
+  if (trimmed === "") {
     return null;
   }
-  const written = found[2]?.trim() ?? "";
-  const strength = written === "" ? Number.NaN : Number(written);
-  return {
-    name: found[1],
-    strength: Number.isFinite(strength) ? strength : null,
-  };
+  const written = toWritten(trimmed);
+  const found = loraAt(written, 0, written.length);
+  if (found === null || found.end !== written.length - 1) {
+    return null;
+  }
+  return { name: found.name, strength: found.strength };
 }
 
-/** The names of the LoRAs the items of `text` name. */
+/** The lowercased names of the LoRAs referenced in `text`. */
 export function lorasIn(text: string): Set<string> {
-  const found = new Set<string>();
-  for (const item of items(text)) {
-    const lora = loraOf(item.text);
-    if (lora !== null) {
-      found.add(lora.name);
-    }
-  }
-  return found;
+  return new Set(parseLoras(text).map((lora) => lora.name.toLowerCase()));
 }
 
 /** How far the strength of a LoRA goes either way. */
@@ -481,11 +800,10 @@ function restrengthed(
   steps: number,
   strengthOf: (name: string) => number,
 ): Edit | undefined {
-  const item = items(text).find(
+  const lora = parseLoras(text).find(
     (one) => one.start <= caret && caret <= one.end,
   );
-  const lora = item === undefined ? null : loraOf(item.text);
-  if (item === undefined || lora === null) {
+  if (lora === undefined) {
     return undefined;
   }
   const from = lora.strength ?? strengthOf(lora.name);
@@ -494,34 +812,99 @@ function restrengthed(
   const head = `<lora:${lora.name}`;
   const insert = `${head}:${written(strength)}>`;
   return {
-    from: item.start,
-    to: item.end,
+    from: lora.start,
+    to: lora.end,
     insert,
     caret:
-      caret - item.start <= head.length ? caret : item.start + insert.length,
+      caret - lora.start <= head.length ? caret : lora.start + insert.length,
   };
 }
 
-/** The edit that takes the LoRA `name` out of `text`, with the trained `words` it was put in
- * with while they follow it as they were written; null where no item names it. */
+/** Removes one parsed LoRA span from `text`, taking matching following trigger words when the
+ * LoRA stands as a comma/newline-separated item, or collapsing inline spaces when comma-less. */
+function removeSingleLora(
+  text: string,
+  target: ParsedLora,
+  words: readonly string[],
+): Edit {
+  const escaped = escapes(text);
+  let before = target.start;
+  while (
+    before > 0 &&
+    (text[before - 1] === " " || text[before - 1] === "\t")
+  ) {
+    before -= 1;
+  }
+  let after = target.end;
+  while (after < text.length && (text[after] === " " || text[after] === "\t")) {
+    after += 1;
+  }
+  const atItemStart = before === 0 || separates(text, escaped, before - 1);
+  const atItemEnd = after === text.length || separates(text, escaped, after);
+  if (atItemStart && atItemEnd) {
+    const all = items(text);
+    const at = all.findIndex(
+      (one) => one.start === target.start && one.end === target.end,
+    );
+    const followed =
+      at >= 0 &&
+      words.length > 0 &&
+      words.every((word, index) => all[at + 1 + index]?.text === word);
+    const lastEnd = followed ? all[at + words.length].end : target.end;
+    return cut(text, target.start, lastEnd);
+  }
+  let from = target.start;
+  let to = target.end;
+  const hasBeforeSpace = before < target.start;
+  const hasAfterSpace = after > target.end;
+  if (hasBeforeSpace && hasAfterSpace) {
+    // Collapse surrounding spaces to a single space.
+    to = after;
+  } else if (atItemStart && hasAfterSpace) {
+    to = after;
+  } else if (atItemEnd && hasBeforeSpace) {
+    from = before;
+  }
+  return { from, to, insert: "", caret: from };
+}
+
+/** The edit that takes every occurrence of LoRA `name` out of `text`, with the trained `words`
+ * it was put in with while they follow it as they were written; null where no item names it. */
 export function removedLora(
   text: string,
   name: string,
   words: readonly string[],
 ): Edit | null {
-  const all = items(text);
   const needle = name.toLowerCase();
-  const at = all.findIndex(
-    (one) => loraOf(one.text)?.name.toLowerCase() === needle,
+  const matches = parseLoras(text).filter(
+    (one) => one.name.toLowerCase() === needle,
   );
-  if (at < 0) {
+  if (matches.length === 0) {
     return null;
   }
-  const followed =
-    words.length > 0 &&
-    words.every((word, index) => all[at + 1 + index]?.text === word);
-  const last = all[followed ? at + words.length : at];
-  return cut(text, all[at].start, last.end);
+  if (matches.length === 1) {
+    return removeSingleLora(text, matches[0], words);
+  }
+  let next = text;
+  let caret = 0;
+  for (let i = matches.length - 1; i >= 0; i -= 1) {
+    const current = parseLoras(next).filter(
+      (one) => one.name.toLowerCase() === needle,
+    );
+    const target = current[i] ?? current[current.length - 1];
+    if (target === undefined) {
+      break;
+    }
+    const edit = removeSingleLora(next, target, words);
+    next = next.slice(0, edit.from) + edit.insert + next.slice(edit.to);
+    caret = edit.caret;
+  }
+  return {
+    from: 0,
+    to: text.length,
+    insert: next,
+    caret: Math.min(caret, next.length),
+  };
 }
 
 /** The edit that takes what lies from `start` to `end` of `text` out, with the comma after it,
@@ -574,18 +957,13 @@ export interface ParsedLora {
   end: number;
 }
 
-/** Parses every `<lora:name[:strength]>` item in `text`, preserving order and spans. */
+/** Parses every `<lora:name[:strength]>` in `text` using the same rules as backend `prompt::parse`,
+ * preserving order and character spans. */
 export function parseLoras(text: string): ParsedLora[] {
   const found: ParsedLora[] = [];
-  for (const item of items(text)) {
-    const lora = loraOf(item.text);
-    if (lora !== null) {
-      found.push({
-        name: lora.name,
-        strength: lora.strength,
-        start: item.start,
-        end: item.end,
-      });
+  for (const raw of parseRaw(text)) {
+    if (raw.lora !== null) {
+      found.push(raw.lora);
     }
   }
   return found;

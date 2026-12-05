@@ -466,6 +466,8 @@
     prompt={edit.draft.prompt}
     family={model?.family ?? null}
     mode="edit"
+    inputs={edit.draft.inputs}
+    note={edit.note}
     onapply={applyPreset}
     onbringCharacter={(character) =>
       edit.bring(

@@ -28,7 +28,7 @@
   import { chosenFamily, familyLabel } from "./models.svelte";
   import {
     added,
-    items,
+    loraTriggers,
     lorasIn,
     names,
     removed,
@@ -253,10 +253,8 @@
     if (field === null) {
       return;
     }
-    const words = items(lora.insert)
-      .slice(1)
-      .map((item) => item.text);
-    const edit = heldLoras.has(lora.name)
+    const words = loraTriggers(lora);
+    const edit = heldLoras.has(lora.name.toLowerCase())
       ? removedLora(field.value, lora.name, words)
       : added(field.value, field.selectionStart, lora.insert);
     if (edit !== null) {
@@ -612,11 +610,11 @@
                 type="button"
                 data-word={index}
                 tabindex={index === cursor ? 0 : -1}
-                aria-pressed={heldLoras.has(lora.name)}
+                aria-pressed={heldLoras.has(lora.name.toLowerCase())}
                 onclick={() => toggleLora(lora, index)}
               >
                 <span class="mark" aria-hidden="true"
-                  >{#if heldLoras.has(lora.name)}<Icon
+                  >{#if heldLoras.has(lora.name.toLowerCase())}<Icon
                       name="check"
                     />{/if}</span
                 >

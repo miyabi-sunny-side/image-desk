@@ -30,6 +30,7 @@ import type {
   TagStatus,
   TagValues,
 } from "./lib/api";
+import { quoteItem } from "./lib/prompting";
 
 export const MODELS: Model[] = [
   {
@@ -129,9 +130,10 @@ function aborted(): Error {
 
 /** What a prompt is written with when `lora` is chosen, as the server writes it. */
 function written(lora: Lora): string {
-  return [`<lora:${lora.name}:${lora.strength}>`, ...lora.trained_words].join(
-    ", ",
-  );
+  return [
+    `<lora:${lora.name}:${lora.strength}>`,
+    ...lora.trained_words.map((word) => quoteItem(word)),
+  ].join(", ");
 }
 
 /** The romaji of the readings of the stand-in's tags. */

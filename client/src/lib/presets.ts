@@ -1,6 +1,16 @@
 // Pure helpers for prompt presets and character text selection.
 import type { SetCategory } from "./api";
-import { items, names, removed, tagOf, type Edit } from "./prompting";
+import { isWordsFamily } from "./models.svelte";
+import {
+  items,
+  loraOf,
+  lorasIn,
+  names,
+  removed,
+  removedLora,
+  tagOf,
+  type Edit,
+} from "./prompting";
 
 export type PresetTab = "all" | SetCategory;
 
@@ -18,20 +28,24 @@ export const PICKER_TABS: readonly { value: PresetTab; label: string }[] = [
   ...SET_CATEGORIES,
 ];
 
+/** Tabs that have built-in starter presets in backend `tags::presets::PRESETS`. */
+const SEEDABLE_TABS: ReadonlySet<PresetTab> = new Set([
+  "all",
+  "composition",
+  "pose",
+  "style",
+]);
+
+/** Whether built-in starter presets exist for `tab`. */
+export function hasBuiltInPresets(tab: PresetTab): boolean {
+  return SEEDABLE_TABS.has(tab);
+}
+
 export function categoryLabel(category: SetCategory): string {
   return (
     SET_CATEGORIES.find((one) => one.value === category)?.label ?? "その他"
   );
 }
-
-/** Families prompted in natural language words rather than Danbooru tags, matching backend
- * `prompt::syntax`. */
-const WORDS_FAMILIES = new Set([
-  "krea2",
-  "minimax-h3-image",
-  "p-h3-image",
-  "qwen-image-2.1",
-]);
 
 /** Text to insert for a character given the selected model family, matching `characters::insert`. */
 export function characterPrompt(
@@ -40,26 +54,39 @@ export function characterPrompt(
 ): string {
   const tags = character.tags.trim();
   const description = character.description.trim();
-  const words = family !== null && WORDS_FAMILIES.has(family);
+  const words = isWordsFamily(family);
   const [first, other] = words ? [description, tags] : [tags, description];
   return first !== "" ? first : other;
 }
 
-/** Whether every item in `body` is already present in `text`. */
+/** Whether every item in `body` is already present in `text`. LoRA items match by name
+ * case-insensitively regardless of strength. */
 export function hasPreset(text: string, body: string): boolean {
   const wanted = items(body);
   if (wanted.length === 0) {
     return false;
   }
-  const present = names(text);
-  return wanted.every((item) => present.has(tagOf(item.text)));
+  const presentTags = names(text);
+  const presentLoras = lorasIn(text);
+  return wanted.every((item) => {
+    const lora = loraOf(item.text);
+    return lora !== null
+      ? presentLoras.has(lora.name.toLowerCase())
+      : presentTags.has(tagOf(item.text));
+  });
 }
 
 /** Appends items from `body` not already present in `text`, without duplicate commas. */
 export function appendPreset(text: string, body: string): Edit | null {
-  const present = names(text);
+  const presentTags = names(text);
+  const presentLoras = lorasIn(text);
   const missing = items(body)
-    .filter((item) => !present.has(tagOf(item.text)))
+    .filter((item) => {
+      const lora = loraOf(item.text);
+      return lora !== null
+        ? !presentLoras.has(lora.name.toLowerCase())
+        : !presentTags.has(tagOf(item.text));
+    })
     .map((item) => item.text);
   if (missing.length === 0) {
     return null;
@@ -87,7 +114,8 @@ export function appendPreset(text: string, body: string): Edit | null {
   };
 }
 
-/** Removes all items of `body` from `text` in a single atomic edit. */
+/** Removes all items of `body` from `text` in a single atomic edit. LoRA items are removed by
+ * name regardless of strength. */
 export function removePreset(text: string, body: string): Edit | null {
   const wanted = items(body);
   if (wanted.length === 0) {
@@ -96,7 +124,11 @@ export function removePreset(text: string, body: string): Edit | null {
   let next = text;
   let changed = false;
   for (const item of wanted) {
-    const edit = removed(next, tagOf(item.text));
+    const lora = loraOf(item.text);
+    const edit =
+      lora !== null
+        ? removedLora(next, lora.name, [])
+        : removed(next, tagOf(item.text));
     if (edit !== null) {
       next = next.slice(0, edit.from) + edit.insert + next.slice(edit.to);
       changed = true;

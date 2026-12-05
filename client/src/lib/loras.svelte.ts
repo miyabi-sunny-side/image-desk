@@ -54,9 +54,13 @@ export class Loras {
     );
   }
 
-  /** The strength a LoRA of `name` is drawn at when none is written. */
+  /** The strength a LoRA of `name` is drawn at when none is written (case-insensitive). */
   strengthOf(name: string): number {
-    return this.list.find((lora) => lora.name === name)?.strength ?? 1;
+    const needle = name.toLowerCase();
+    return (
+      this.list.find((lora) => lora.name.toLowerCase() === needle)?.strength ??
+      1
+    );
   }
 
   start(): void {

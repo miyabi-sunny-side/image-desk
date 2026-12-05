@@ -7,8 +7,10 @@ import {
   kept,
   items,
   loraOf,
+  loraTriggers,
   lorasIn,
   parseLoras,
+  quoteItem,
   removedLora,
   setLoraStrength,
   names,
@@ -383,6 +385,108 @@ describe("the LoRAs of a prompt", () => {
       { name: "soft_light", strength: null, start: 28, end: 45 },
       { name: "neg", strength: -1.5, start: 47, end: 62 },
     ]);
+  });
+
+  it("matches backend prompt::lora_at / walk rules for comma-less, whitespace, and colon-containing forms", () => {
+    // Comma-less and adjacent LoRAs
+    expect(parseLoras("red hair <lora:a:0.5> smile")).toEqual([
+      { name: "a", strength: 0.5, start: 9, end: 21 },
+    ]);
+    expect(parseLoras("<lora:a><lora:b:-0.5>")).toEqual([
+      { name: "a", strength: null, start: 0, end: 8 },
+      { name: "b", strength: -0.5, start: 8, end: 21 },
+    ]);
+    expect(parseLoras("(<lora:a:0.7>:1.3)")).toEqual([
+      { name: "a", strength: 0.7, start: 1, end: 13 },
+    ]);
+    // Last-colon rule: non-numeric suffix stays part of the name
+    expect(parseLoras("<lora:re:zero>")).toEqual([
+      { name: "re:zero", strength: null, start: 0, end: 14 },
+    ]);
+    expect(parseLoras("<lora:re:zero:0.8>")).toEqual([
+      { name: "re:zero", strength: 0.8, start: 0, end: 18 },
+    ]);
+    expect(parseLoras("<lora:sea:abc>")).toEqual([
+      { name: "sea:abc", strength: null, start: 0, end: 14 },
+    ]);
+    expect(parseLoras("<lora:sea:1e2>")).toEqual([
+      { name: "sea:1e2", strength: null, start: 0, end: 14 },
+    ]);
+    expect(parseLoras("<lora: sea : 0.8 >")).toEqual([
+      { name: "sea", strength: 0.8, start: 0, end: 18 },
+    ]);
+    // Malformed / whitespace-containing forms are ignored
+    for (const bad of [
+      "<lora:>",
+      "<lora:a b>",
+      "<lora:a b:0.8>",
+      "<lora:foo:a b>",
+      "<lora:a",
+      "<lyco:a:1>",
+      "a <b> c",
+      "<lora::1>",
+    ]) {
+      expect(parseLoras(bad), bad).toEqual([]);
+      expect(loraOf(bad), bad).toBeNull();
+    }
+    // lorasIn is case-insensitive and handles comma-less LoRAs
+    expect(lorasIn("red hair <LORA:Sea_View:0.8> <lora:Soft_Light>")).toEqual(
+      new Set(["sea_view", "soft_light"]),
+    );
+  });
+
+  it("removes comma-less and duplicate LoRAs cleanly", () => {
+    const take = (text: string, name: string, words: string[] = []) => {
+      const edit = removedLora(text, name, words);
+      return edit === null
+        ? null
+        : text.slice(0, edit.from) + edit.insert + text.slice(edit.to);
+    };
+    expect(take("red hair <lora:a:0.5> smile", "a")).toBe("red hair smile");
+    expect(take("<lora:a:0.5> smile", "a")).toBe("smile");
+    expect(take("red hair <lora:a:0.5>", "a")).toBe("red hair");
+    expect(take("red hair <lora:a:0.5>, smile", "a")).toBe("red hair, smile");
+    expect(take("red hair, <lora:a:0.5> smile", "a")).toBe("red hair, smile");
+    expect(take("<lora:a:0.5><lora:b:0.5>", "a")).toBe("<lora:b:0.5>");
+    // Duplicate occurrences (case-insensitive) are all removed
+    expect(
+      take(
+        "1girl, <lora:sea_view:0.8>, soft light, <LORA:SEA_VIEW:1.2>, sky",
+        "sea_view",
+        ["soft light"],
+      ),
+    ).toBe("1girl, sky");
+    expect(take("<lora:sea_view:0.8>, <lora:sea_view:9.0>", "sea_view")).toBe(
+      "",
+    );
+  });
+
+  it("handles escaped compound triggers containing commas and parentheses without duplication", () => {
+    const insert = [
+      "<lora:my_lora:0.8>",
+      quoteItem("1girl, red hair"),
+      quoteItem("(glowing eyes)"),
+      quoteItem("akagi (kancolle)"),
+    ].join(", ");
+    expect(insert).toBe(
+      "<lora:my_lora:0.8>, 1girl\\, red hair, \\(glowing eyes\\), akagi (kancolle)",
+    );
+    const triggers = loraTriggers({ insert });
+    expect(triggers).toEqual([
+      "1girl\\, red hair",
+      "\\(glowing eyes\\)",
+      "akagi (kancolle)",
+    ]);
+    const once = upsertLora("", "my_lora", 0.8, triggers);
+    expect(once).toBe(insert);
+    // Re-inserting triggers does not duplicate any of them
+    expect(insertTriggers(once, triggers)).toBe(once);
+    // Removing the LoRA takes its escaped triggers out cleanly
+    const edit = removedLora(once, "my_lora", triggers);
+    expect(edit).not.toBeNull();
+    expect(
+      once.slice(0, edit!.from) + edit!.insert + once.slice(edit!.to),
+    ).toBe("");
   });
 
   it("sets LoRA strength clamped to [-5.0, 5.0] formatted to 1 decimal place", () => {

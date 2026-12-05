@@ -234,6 +234,33 @@ describe("the LoRAs", () => {
     );
     await waitFor(() => expect(rows()).toEqual([]));
     expect(desk.loras).toEqual([]);
+    // Deleting the last LoRA moves focus to the visible search input (not hidden #lora-source)
+    await waitFor(() =>
+      expect(document.activeElement?.id).toBe("lora-search-q"),
+    );
+  });
+
+  it("moves focus to a visible control when deleting the last LoRA with installs disabled and resolves strengthOf case-insensitively", async () => {
+    const desk = new FakeDesk();
+    desk.installs = false;
+    desk.lora({ name: "Sea_View", family: "sdxl", strength: 0.65 });
+    await opened(desk);
+    await openScreen();
+
+    expect(loras.strengthOf("sea_view")).toBe(0.65);
+    expect(loras.strengthOf("SEA_VIEW")).toBe(0.65);
+
+    await fireEvent.click(
+      within(row("Sea_View")).getByRole("button", {
+        name: "「Sea_View」を消す",
+      }),
+    );
+    const confirm = await screen.findByRole("dialog", { name: "LoRAを消す" });
+    await fireEvent.click(
+      within(confirm).getByRole("button", { name: "消す" }),
+    );
+    await waitFor(() => expect(rows()).toEqual([]));
+    await waitFor(() => expect(document.activeElement?.id).toBe("lora-family"));
   });
 
   it("keep the place of the install where no folder of models is set, and tell why", async () => {

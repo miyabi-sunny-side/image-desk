@@ -1,6 +1,8 @@
 <script lang="ts">
   // Preset picker modal: browse and search prompt sets and characters by category, toggling
   // multiple items into the active prompt without closing until the user is done.
+  import { tick } from "svelte";
+
   import {
     fetchCharacters,
     fetchSets,
@@ -14,6 +16,7 @@
     PICKER_TABS,
     categoryLabel,
     characterPrompt,
+    hasBuiltInPresets,
     hasPreset,
     matchesQuery,
     type PresetTab,
@@ -25,6 +28,8 @@
     prompt,
     family = null,
     mode = "gacha",
+    inputs,
+    note = null,
     onapply,
     onbringCharacter,
     onclose,
@@ -34,6 +39,10 @@
     /** Model family for selecting character tags vs. description. */
     family?: string | null;
     mode?: "gacha" | "edit";
+    /** Picture IDs already in the edit inputs, when in edit mode. */
+    inputs?: readonly number[];
+    /** Status note from the host edit form (for example, picture limit messages). */
+    note?: string | null;
     /** Toggles `body` in the target prompt field via `write()`. */
     onapply: (body: string) => void;
     /** Brings a character's reference pictures into the edit inputs. */
@@ -49,6 +58,8 @@
   let withPictures = $state(true);
   let seeding = $state(false);
   let seedError = $state<string | null>(null);
+  let broughtIds = $state<number[]>([]);
+  let appliedFeedback = $state<string | null>(null);
 
   async function load() {
     reading = "loading";
@@ -128,14 +139,35 @@
     }
   }
 
+  const inputSet = $derived(inputs === undefined ? null : new Set(inputs));
+  const feedback = $derived(note ?? appliedFeedback);
+
+  function picturesApplied(character: Character): boolean {
+    if (character.pictures.length === 0) {
+      return false;
+    }
+    if (inputSet !== null) {
+      return character.pictures.every((picture) => inputSet.has(picture.id));
+    }
+    return broughtIds.includes(character.id);
+  }
+
   function openSetsScreen() {
     onclose();
     go("sets");
   }
 
-  function toggleCharacter(character: Character) {
+  function openCharactersScreen() {
+    onclose();
+    go("characters");
+  }
+
+  async function toggleCharacter(character: Character, event: MouseEvent) {
+    const trigger = event.currentTarget as HTMLButtonElement | null;
     const body = characterPrompt(character, family);
     const already = body !== "" && hasPreset(prompt, body);
+    const picturesOnly =
+      body === "" && mode === "edit" && character.pictures.length > 0;
     if (body !== "") {
       onapply(body);
     }
@@ -146,15 +178,35 @@
       character.pictures.length > 0
     ) {
       onbringCharacter?.(character);
+      if (!broughtIds.includes(character.id)) {
+        broughtIds = [...broughtIds, character.id];
+      }
+      if (picturesOnly) {
+        appliedFeedback = `「${character.name}」の参照画像を入力へ入れました`;
+      }
+    }
+    if (picturesOnly) {
+      await tick();
+      if (trigger?.disabled && document.activeElement === document.body) {
+        document
+          .getElementById("preset-search")
+          ?.focus({ preventScroll: true });
+      }
     }
   }
 </script>
 
 <Modal title="プリセット" size="wide" {onclose}>
   {#snippet footer()}
-    <button class="btn" type="button" onclick={openSetsScreen}>
-      プロンプトセット画面を開く
-    </button>
+    {#if tab === "character"}
+      <button class="btn" type="button" onclick={openCharactersScreen}>
+        キャラクター画面を開く
+      </button>
+    {:else}
+      <button class="btn" type="button" onclick={openSetsScreen}>
+        プロンプトセット画面を開く
+      </button>
+    {/if}
     <button class="btn primary" type="button" onclick={onclose}>完了</button>
   {/snippet}
 
@@ -191,6 +243,9 @@
     {#if seedError !== null}
       <p class="error" role="alert">取り込めませんでした: {seedError}</p>
     {/if}
+    {#if feedback !== null}
+      <p class="feedback" role="status">{feedback}</p>
+    {/if}
 
     {#if reading === "loading"}
       <p class="state" role="status">
@@ -206,26 +261,27 @@
     {:else if categoryEmpty}
       <div class="empty">
         <p class="state">
-          {sets.length === 0
-            ? "プリセットはまだありません。"
-            : "このカテゴリのプリセットはまだありません。"}
+          {tab === "character"
+            ? "キャラクターはまだありません。"
+            : sets.length === 0
+              ? "プリセットはまだありません。"
+              : "このカテゴリのプリセットはまだありません。"}
         </p>
-        <div class="empty-actions">
-          <button
-            class="btn"
-            type="button"
-            data-seed-presets
-            disabled={seeding}
-            aria-busy={seeding}
-            onclick={() => void importDefaults()}
-          >
-            {#if seeding}<span class="spinner" aria-hidden="true"
-              ></span>{/if}定番プリセットを取り込む
-          </button>
-          <button class="btn" type="button" onclick={openSetsScreen}>
-            プロンプトセット画面を開く
-          </button>
-        </div>
+        {#if hasBuiltInPresets(tab)}
+          <div class="empty-actions">
+            <button
+              class="btn"
+              type="button"
+              data-seed-presets
+              disabled={seeding}
+              aria-busy={seeding}
+              onclick={() => void importDefaults()}
+            >
+              {#if seeding}<span class="spinner" aria-hidden="true"
+                ></span>{/if}定番プリセットを取り込む
+            </button>
+          </div>
+        {/if}
       </div>
     {:else if searchEmpty}
       <p class="state">一致するプリセットはありません</p>
@@ -234,9 +290,11 @@
         {#each visibleCharacters as character (character.id)}
           {@const body = characterPrompt(character, family)}
           {@const inserted = body !== "" && hasPreset(prompt, body)}
+          {@const picturesOnly =
+            body === "" && mode === "edit" && character.pictures.length > 0}
+          {@const imagesAdded = picturesOnly && picturesApplied(character)}
           {@const first = character.pictures[0]}
-          {@const canInsert =
-            body !== "" || (mode === "edit" && character.pictures.length > 0)}
+          {@const canInsert = body !== "" || (picturesOnly && withPictures)}
           <li class="row" data-preset-character={character.id}>
             {#if first === undefined}
               <span class="thumb none" aria-hidden="true"></span>
@@ -268,11 +326,15 @@
             <button
               class="btn compact toggle"
               type="button"
-              aria-pressed={inserted}
-              disabled={!canInsert}
-              onclick={() => toggleCharacter(character)}
+              aria-pressed={picturesOnly ? undefined : inserted}
+              disabled={!canInsert || imagesAdded}
+              onclick={(event) => void toggleCharacter(character, event)}
             >
-              {inserted ? "解除" : "挿入"}
+              {#if picturesOnly}
+                {imagesAdded ? "追加済み" : "画像を入れる"}
+              {:else}
+                {inserted ? "解除" : "挿入"}
+              {/if}
             </button>
           </li>
         {/each}
@@ -363,6 +425,11 @@
   .error
     margin: 0
     color: var(--c-danger)
+    font-size: var(--fs-sm)
+
+  .feedback
+    margin: 0
+    color: var(--c-accent-text)
     font-size: var(--fs-sm)
 
   .empty

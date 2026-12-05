@@ -227,26 +227,192 @@ describe("PresetPicker", () => {
     expect(edit.draft.inputs).toEqual([101, 102]);
   });
 
-  it("offers seeding default presets and opening the sets screen from empty state", async () => {
+  it("offers seeding default presets and opening the sets screen from empty state without duplicate navigation buttons", async () => {
     const desk = new FakeDesk();
     await opened(desk);
     await screen.findByRole("combobox", { name: "モデル" });
 
     await fireEvent.click(screen.getByRole("button", { name: "プリセット" }));
     const dialog = await screen.findByRole("dialog", { name: "プリセット" });
-    const seedBtn = await within(dialog).findByRole("button", {
+    await within(dialog).findByRole("button", {
       name: "定番プリセットを取り込む",
     });
-    await fireEvent.click(seedBtn);
+    // Single navigation button in footer (not duplicated in empty state)
+    expect(
+      within(dialog).getAllByRole("button", {
+        name: "プロンプトセット画面を開く",
+      }),
+    ).toHaveLength(1);
+
+    // "その他" tab has no built-in presets -> no seed button
+    await fireEvent.click(within(dialog).getByRole("tab", { name: "その他" }));
+    expect(
+      within(dialog).queryByRole("button", {
+        name: "定番プリセットを取り込む",
+      }),
+    ).toBeNull();
+
+    // "キャラ" tab has no built-in presets -> no seed button, offers navigation to /characters
+    await fireEvent.click(within(dialog).getByRole("tab", { name: "キャラ" }));
+    expect(
+      within(dialog).queryByRole("button", {
+        name: "定番プリセットを取り込む",
+      }),
+    ).toBeNull();
+    expect(
+      within(dialog).getByRole("button", {
+        name: "キャラクター画面を開く",
+      }),
+    ).toBeTruthy();
+
+    // Switch back to "すべて" and import defaults
+    await fireEvent.click(within(dialog).getByRole("tab", { name: "すべて" }));
+    await fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: "定番プリセットを取り込む",
+      }),
+    );
     await within(dialog).findByText("バストアップ");
     expect(desk.sets.length).toBeGreaterThan(0);
 
-    // Footer link opens sets screen
+    // Clicking character screen link from "キャラ" tab navigates to /characters
+    await fireEvent.click(within(dialog).getByRole("tab", { name: "キャラ" }));
     await fireEvent.click(
       within(dialog).getByRole("button", {
+        name: "キャラクター画面を開く",
+      }),
+    );
+    await waitFor(() => expect(router.screen).toBe("characters"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Footer link on non-character tab opens sets screen
+    go("gacha");
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "プリセット" }),
+    );
+    const dialog2 = await screen.findByRole("dialog", { name: "プリセット" });
+    await fireEvent.click(
+      within(dialog2).getByRole("button", {
         name: "プロンプトセット画面を開く",
       }),
     );
     await waitFor(() => expect(router.screen).toBe("sets"));
+  });
+
+  it("matches character presets containing LoRAs even after the LoRA strength is changed", async () => {
+    const desk = new FakeDesk();
+    desk.characters = [
+      {
+        id: 30,
+        name: "LoRAキャラ",
+        reading: "ろーらきゃら",
+        memo: "",
+        tags: "<lora:hero_char:0.8>, 1girl, red hair",
+        description: "",
+        pictures: [],
+        created: 1,
+        updated: 1,
+      },
+    ];
+    await opened(desk);
+    await screen.findByRole("combobox", { name: "モデル" });
+
+    await fireEvent.click(screen.getByRole("button", { name: "プリセット" }));
+    let dialog = await screen.findByRole("dialog", { name: "プリセット" });
+    await within(dialog).findByText("LoRAキャラ");
+    const charRow = dialog.querySelector('[data-preset-character="30"]')!;
+    await fireEvent.click(
+      within(charRow as HTMLElement).getByRole("button", { name: "挿入" }),
+    );
+    expect(promptField().value).toBe("<lora:hero_char:0.8>, 1girl, red hair");
+    await fireEvent.click(within(dialog).getByRole("button", { name: "完了" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // Change the LoRA strength in the prompt
+    const area = promptField();
+    area.value = "<lora:hero_char:0.6>, 1girl, red hair";
+    await fireEvent.input(area, { inputType: "insertFromPaste" });
+
+    // Reopen PresetPicker: character is still recognized as inserted and can be removed cleanly
+    await fireEvent.click(screen.getByRole("button", { name: "プリセット" }));
+    dialog = await screen.findByRole("dialog", { name: "プリセット" });
+    await within(dialog).findByText("LoRAキャラ");
+    const charRow2 = dialog.querySelector('[data-preset-character="30"]')!;
+    const toggleBtn = within(charRow2 as HTMLElement).getByRole("button", {
+      name: "解除",
+    });
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
+    await fireEvent.click(toggleBtn);
+    expect(promptField().value).toBe("");
+  });
+
+  it("provides clear state and feedback for reference-image-only characters in EditForm", async () => {
+    const desk = new FakeDesk();
+    desk.characters = [
+      {
+        id: 40,
+        name: "参照のみキャラ",
+        reading: "さんしょうのみ",
+        memo: "",
+        tags: "",
+        description: "",
+        pictures: [
+          {
+            id: 201,
+            role: "正面",
+            width: 512,
+            height: 512,
+            picture: "/api/finals/201/picture",
+            small: "/api/finals/201/small",
+          },
+        ],
+        created: 1,
+        updated: 1,
+      },
+    ];
+    go("edit");
+    await opened(desk);
+    await screen.findByLabelText("指示");
+
+    await fireEvent.click(screen.getByRole("button", { name: "プリセット" }));
+    const dialog = await screen.findByRole("dialog", { name: "プリセット" });
+    await within(dialog).findByText("参照のみキャラ");
+
+    const charRow = dialog.querySelector(
+      '[data-preset-character="40"]',
+    ) as HTMLElement;
+    const checkbox = within(dialog).getByLabelText(
+      "参照画像も入力へ入れる",
+    ) as HTMLInputElement;
+
+    // Unchecking "参照画像も入力へ入れる" disables the button instead of silently no-oping
+    await fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(false);
+    expect(
+      (
+        within(charRow).getByRole("button", {
+          name: "画像を入れる",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+
+    // Re-checking enables applying reference pictures and shows clear status feedback
+    await fireEvent.click(checkbox);
+    const applyBtn = within(charRow).getByRole("button", {
+      name: "画像を入れる",
+    }) as HTMLButtonElement;
+    expect(applyBtn.disabled).toBe(false);
+    applyBtn.focus();
+    await fireEvent.click(applyBtn);
+
+    expect(edit.draft.inputs).toEqual([201]);
+    expect(within(dialog).getByRole("status").textContent).toContain(
+      "「参照のみキャラ」の参照画像を入力へ入れました",
+    );
+    const doneBtn = within(charRow).getByRole("button", {
+      name: "追加済み",
+    }) as HTMLButtonElement;
+    expect(doneBtn.disabled).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
   });
 });

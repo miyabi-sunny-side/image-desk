@@ -10,7 +10,7 @@
   import LoraChips from "./LoraChips.svelte";
   import LoraPicker from "./LoraPicker.svelte";
   import ModelPicker from "./ModelPicker.svelte";
-  import { models } from "./models.svelte";
+  import { models, supportsLoras } from "./models.svelte";
   import { fields, type FieldId } from "./fields.svelte";
   import { converting } from "./convert.svelte";
   import ControlNetPanel from "./ControlNetPanel.svelte";
@@ -19,7 +19,8 @@
   import { togglePreset } from "./presets";
   import {
     insertTriggers,
-    parseLoras,
+    loraTriggers,
+    lorasIn,
     removedLora,
     setLoraStrength,
     upsertLora,
@@ -27,8 +28,6 @@
   import PromptField from "./PromptField.svelte";
   import PromptTools from "./PromptTools.svelte";
   import SentPreview from "./SentPreview.svelte";
-
-  const LORA_FAMILIES = new Set(["sdxl", "anima", "krea2", "moss-image"]);
 
   let presetsOpen = $state(false);
   let lorasOpen = $state(false);
@@ -73,8 +72,8 @@
   const family = $derived(
     models.list.find((one) => one.id === models.chosen)?.family ?? null,
   );
-  const supportsLora = $derived(family !== null && LORA_FAMILIES.has(family));
-  const loraCount = $derived(parseLoras(form.draft.positive).length);
+  const supportsLora = $derived(supportsLoras(family));
+  const loraCount = $derived(lorasIn(form.draft.positive).size);
 
   function rewritePositive(next: string) {
     const field = fields.element("positive");
@@ -97,11 +96,15 @@
       return;
     }
     rewritePositive(
-      upsertLora(field.value, lora.name, lora.strength, lora.trained_words),
+      upsertLora(field.value, lora.name, lora.strength, loraTriggers(lora)),
     );
   }
 
-  function applyLoraRemove(name: string, words: readonly string[]) {
+  function applyLoraRemove(
+    name: string,
+    words: readonly string[],
+    restoreActive = true,
+  ) {
     const field = fields.element("positive");
     if (field === null) {
       return;
@@ -112,7 +115,7 @@
     }
     const active = document.activeElement as HTMLElement | null;
     write(field, edit);
-    if (active?.isConnected === true) {
+    if (restoreActive && active?.isConnected === true) {
       active.focus({ preventScroll: true });
     }
   }
@@ -239,7 +242,9 @@
         {family}
         onstrength={applyLoraStrength}
         ontriggers={applyLoraTriggers}
-        onremove={applyLoraRemove}
+        onremove={(name, words) => applyLoraRemove(name, words, false)}
+        onemptyfocus={() =>
+          fields.element("positive")?.focus({ preventScroll: true })}
       />
       {#if family === "sdxl" && linkedPose !== null && linkedPose.tags.trim() !== ""}
         <div class="pose-tags-bar" data-pose-tags>
@@ -433,7 +438,7 @@
     prompt={form.draft.positive}
     {family}
     onadd={applyLoraAdd}
-    onremove={(lora) => applyLoraRemove(lora.name, lora.trained_words)}
+    onremove={(lora) => applyLoraRemove(lora.name, loraTriggers(lora))}
     onclose={closeLoras}
   />
 {/if}

@@ -242,7 +242,10 @@
               <span class="negative">ネガティブ: {entry.negative}</span>
             {/if}
             <span class="about">
-              {modelName(entry.model)}・{entry.width}×{entry.height}・{when(
+              {#if entry.masked === false}差分{#if entry.strength !== undefined}（denoise
+                  {entry.strength}）{/if}・{/if}{modelName(
+                entry.model,
+              )}・{entry.width}×{entry.height}・{when(
                 entry.last_used,
                 now,
               )}・{entry.uses}回

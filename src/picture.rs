@@ -301,12 +301,30 @@ pub const MOST_SIDE: u32 = 8192;
 /// The most pixels of a picture the user brings.
 pub const MOST_PIXELS: u64 = 40_000_000;
 
+/// A normalized PNG picture without a WebP thumbnail (used for `ControlNet` guidance images).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Normalized {
+    pub png: Vec<u8>,
+    pub size: (u32, u32),
+}
+
 /// A picture the user brought, as it is kept: a PNG, its small picture, and its size.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Imported {
     pub png: Vec<u8>,
     pub small: Vec<u8>,
     pub size: (u32, u32),
+}
+
+/// Validates and normalizes `bytes` (PNG, JPEG, or WebP) into a clean PNG with its dimensions,
+/// without generating a WebP thumbnail.
+///
+/// # Errors
+///
+/// Tells why it is not kept: it is of another kind, broken, or larger than [`MOST_SIDE`] or
+/// [`MOST_PIXELS`].
+pub fn normalized(bytes: &[u8]) -> Result<Normalized, String> {
+    normalized_within(bytes, MOST_SIDE, MOST_PIXELS)
 }
 
 /// `bytes`, a picture the user brought, as it is kept: a PNG as it is, a JPEG or a WebP made a
@@ -322,6 +340,17 @@ pub fn imported(bytes: &[u8]) -> Result<Imported, String> {
 
 /// As [`imported`], with sides of at most `most_side` pixels and at most `most_pixels`.
 fn imported_within(bytes: &[u8], most_side: u32, most_pixels: u64) -> Result<Imported, String> {
+    let norm = normalized_within(bytes, most_side, most_pixels)?;
+    let small = small(&norm.png)?;
+    Ok(Imported {
+        png: norm.png,
+        small,
+        size: norm.size,
+    })
+}
+
+/// As [`normalized`], with sides of at most `most_side` pixels and at most `most_pixels`.
+fn normalized_within(bytes: &[u8], most_side: u32, most_pixels: u64) -> Result<Normalized, String> {
     let within = |(width, height): (u32, u32)| {
         if width.max(height) > most_side {
             Err(format!(
@@ -376,10 +405,8 @@ fn imported_within(bytes: &[u8], most_side: u32, most_pixels: u64) -> Result<Imp
     } else {
         return Err("the picture is no PNG, JPEG or WebP".into());
     };
-    // made of the whole picture: a broken one is refused here
-    let small = small(&png)?;
     let size = png_size(&png).ok_or("the PNG is broken: it tells no size")?;
-    Ok(Imported { png, small, size })
+    Ok(Normalized { png, size })
 }
 
 /// The PNG `png` (of a size already checked) written anew with its pixels as they are: of the
@@ -1401,5 +1428,17 @@ mod tests {
             let brought = imported(&given).unwrap();
             assert_eq!(kept(&brought.png), kept(&given));
         }
+    }
+
+    #[test]
+    fn normalized_strips_metadata_and_rejects_broken_images_without_webp_thumbnail() {
+        let plain = png(12, 8, 3);
+        let norm = normalized(&plain).unwrap();
+        assert_eq!(norm.size, (12, 8));
+        assert_eq!(kept(&norm.png), kept(&plain));
+
+        assert!(normalized(b"not an image").is_err());
+        assert!(normalized(&plain[..12]).is_err());
+        assert!(normalized_within(&plain, 8, MOST_PIXELS).is_err());
     }
 }

@@ -736,6 +736,12 @@ export interface HistoryEntry {
   last_used: number;
   gacha: number | null;
   picture: { kind: string; id: number; url: string } | null;
+  /** Denoise / inpaint strength when linked to a strength-based SDXL order. */
+  strength?: number;
+  /** Whether a strength-based order used an inpaint mask (`false` = img2img). */
+  masked?: boolean;
+  /** ControlNet slots used by the linked order, while it is still present. */
+  controlnets?: ControlNetSlot[];
 }
 
 /** How many entries of the history a search reads at a time. */
@@ -1024,6 +1030,11 @@ export async function uploadControlImage(file: Blob): Promise<ControlImage> {
 /** URL of a stored ControlNet guidance image. */
 export function controlImageUrl(id: number): string {
   return `/api/control-images/${id}`;
+}
+
+/** Deletes an unreferenced ControlNet guidance image (`DELETE /api/control-images/{id}`). */
+export async function deleteControlImage(id: number): Promise<void> {
+  await request<null>(`/api/control-images/${id}`, { method: "DELETE" });
 }
 
 /** A saved 3D pose (or externally imported ControlNet pose map set). */

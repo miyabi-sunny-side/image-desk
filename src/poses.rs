@@ -424,7 +424,9 @@ pub fn validate_pose_json(doc: &Value) -> Result<(), String> {
 /// # Errors
 ///
 /// Explains why the ZIP archive or an entry was rejected.
-pub fn extract_zip_images(bytes: &[u8]) -> Result<Vec<(String, crate::picture::Imported)>, String> {
+pub fn extract_zip_images(
+    bytes: &[u8],
+) -> Result<Vec<(String, crate::picture::Normalized)>, String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| format!("zip: invalid archive: {error}"))?;
     if archive.len() > ZIP_ENTRIES_MAX {
@@ -467,9 +469,9 @@ pub fn extract_zip_images(bytes: &[u8]) -> Result<Vec<(String, crate::picture::I
         if total > ZIP_UNCOMPRESSED_MAX {
             return Err("zip: uncompressed size exceeds 64 MiB limit".into());
         }
-        let imported = crate::picture::imported(&buf)
+        let normalized = crate::picture::normalized(&buf)
             .map_err(|error| format!("zip: `{raw_name}` is not a valid image: {error}"))?;
-        out.push((raw_name, imported));
+        out.push((raw_name, normalized));
     }
     if out.is_empty() {
         return Err("zip: archive contains no images".into());

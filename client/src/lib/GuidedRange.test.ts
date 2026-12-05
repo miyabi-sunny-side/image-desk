@@ -84,5 +84,9 @@ describe("GuidedRange", () => {
     });
     expect(screen.getByText("0.80")).toBeTruthy();
     expect(screen.getByText("推奨外")).toBeTruthy();
+    expect(input.classList.contains("warn")).toBe(true);
+    expect(input.style.getPropertyValue("--track-bg")).toContain(
+      "var(--c-warn)",
+    );
   });
 });

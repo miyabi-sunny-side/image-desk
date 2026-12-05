@@ -42,7 +42,7 @@
   import { viewport } from "./lib/viewport.svelte";
   import { action, editable, suppresses } from "./lib/keys";
   import KeysModal from "./lib/KeysModal.svelte";
-  import { models } from "./lib/models.svelte";
+  import { editsPictures, models } from "./lib/models.svelte";
   import { fields } from "./lib/fields.svelte";
   import { panels } from "./lib/panels.svelte";
   import TagBrowser from "./lib/TagBrowser.svelte";
@@ -51,7 +51,9 @@
   import SetsScreen from "./lib/SetsScreen.svelte";
   import LorasScreen from "./lib/LorasScreen.svelte";
   import EditForm from "./lib/EditForm.svelte";
-  import Img2ImgDialog from "./lib/Img2ImgDialog.svelte";
+  import Img2ImgDialog, {
+    type Img2ImgInitial,
+  } from "./lib/Img2ImgDialog.svelte";
   import InpaintDialog from "./lib/InpaintDialog.svelte";
   import ShelfScreen from "./lib/ShelfScreen.svelte";
   import { edit } from "./lib/edit.svelte";
@@ -258,10 +260,12 @@
   let beforeInpaint: { region: Region; id: number } | HTMLElement | null = null;
   /** The picture being redrawn with SDXL img2img, while the dialog is open. */
   let img2imgPicture = $state<Final | null>(null);
+  /** Optional prefill values when reopening img2img from prompt history. */
+  let img2imgInitial = $state<Img2ImgInitial | undefined>(undefined);
   /** Where focus returns once the img2img dialog closes. */
   let beforeImg2Img: { region: Region; id: number } | HTMLElement | null = null;
 
-  async function openImg2Img(target: Final | number) {
+  async function openImg2Img(target: Final | number, initial?: Img2ImgInitial) {
     const opener =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
@@ -281,11 +285,13 @@
     } else {
       beforeImg2Img = opener;
     }
+    img2imgInitial = initial;
     img2imgPicture = final;
   }
 
   function closeImg2Img() {
     img2imgPicture = null;
+    img2imgInitial = undefined;
     const to = beforeImg2Img;
     beforeImg2Img = null;
     if (to instanceof HTMLElement) {
@@ -1039,6 +1045,55 @@
   async function recall(entry: HistoryEntry, whole: boolean) {
     panels.history = false;
     beforeHistory = null;
+    const entryModel = models.list.find((one) => one.id === entry.model);
+    const isImg2Img =
+      entry.masked === false ||
+      (entry.kind === "edit" &&
+        entry.masked !== true &&
+        entryModel !== undefined &&
+        !editsPictures(entryModel));
+    if (isImg2Img) {
+      const sourceId = entry.inputs?.[0];
+      if (sourceId !== undefined) {
+        const source =
+          feed.finals.find((one) => one.id === sourceId) ??
+          (await fetchFinal(sourceId).catch(() => null));
+        if (source !== null && source.state === "done") {
+          img2imgPicture = null;
+          await tick();
+          await openImg2Img(source, {
+            model: entry.model,
+            positive: entry.positive,
+            negative: entry.negative,
+            denoise: entry.strength,
+            width: entry.width,
+            height: entry.height,
+            count: Math.min(16, Math.max(1, entry.count)),
+            controlnets: entry.controlnets,
+          });
+          return;
+        }
+      }
+      // Source picture is gone or absent: restore into GachaForm with SDXL settings intact,
+      // never into EditForm (which drops negative prompt, SDXL model, and dimensions).
+      if (router.screen !== "gacha") {
+        go("gacha");
+      }
+      panels.showSide(true);
+      await tick();
+      form.recall(entry, true);
+      return;
+    }
+    // Masked inpaint history entries also belong to SDXL, never EditForm.
+    if (entry.masked === true) {
+      if (router.screen !== "gacha") {
+        go("gacha");
+      }
+      panels.showSide(true);
+      await tick();
+      form.recall(entry, whole);
+      return;
+    }
     // an edit comes back on the edits, a gacha's prompts on the gachas
     const to = entry.kind === "edit" ? "edit" : "gacha";
     if (router.screen !== to) {
@@ -1309,7 +1364,11 @@
 {/if}
 
 {#if img2imgPicture !== null}
-  <Img2ImgDialog picture={img2imgPicture} onclose={closeImg2Img} />
+  <Img2ImgDialog
+    picture={img2imgPicture}
+    initial={img2imgInitial}
+    onclose={closeImg2Img}
+  />
 {/if}
 
 {#if panels.saving !== null}

@@ -32,6 +32,22 @@ pub const UPLOADS: &str = "image-desk";
 /// is taken out of the history all the same.
 const ENDING: Duration = Duration::from_mins(5);
 
+/// Ratio divergence threshold above which a `ControlNet` image's aspect ratio is considered
+/// significantly mismatched with the target output size (25% difference).
+pub const CONTROL_ASPECT_THRESHOLD: f64 = 1.25;
+
+/// Whether a control image of `image_size` has an aspect ratio that diverges from `target_size`
+/// by more than [`CONTROL_ASPECT_THRESHOLD`] (in which case ComfyUI's center-crop cuts off edges).
+#[must_use]
+pub fn control_aspect_mismatch(image_size: (u32, u32), target_size: (u32, u32)) -> bool {
+    if image_size.0 == 0 || image_size.1 == 0 || target_size.0 == 0 || target_size.1 == 0 {
+        return false;
+    }
+    let img = f64::from(image_size.0) / f64::from(image_size.1);
+    let out = f64::from(target_size.0) / f64::from(target_size.1);
+    (img / out).max(out / img) > CONTROL_ASPECT_THRESHOLD
+}
+
 /// The name a picture `png` is uploaded by: the SHA-256 of its PNG and the number of the
 /// database of the desk (`instance`), so that a desk that writes over what it uploaded never
 /// writes over what another desk on the same `ComfyUI` uploaded.
@@ -272,37 +288,7 @@ impl Worker {
             .iter()
             .filter_map(|lora| Some((installed.name(&lora.file)?.to_owned(), lora.strength)))
             .collect();
-        let mut controlnets = Vec::with_capacity(recipe.controlnets.len());
-        for slot in &recipe.controlnets {
-            let cn = self.catalog.controlnet(&slot.controlnet).ok_or_else(|| {
-                Step::Fail(format!(
-                    "there is no controlnet `{}` in the catalogs any more",
-                    slot.controlnet
-                ))
-            })?;
-            let path = cn.file().ok_or_else(|| {
-                Step::Fail(format!("controlnet `{}` has no file", slot.controlnet))
-            })?;
-            let file = installed
-                .name(path)
-                .ok_or_else(|| Step::Fail(format!("ComfyUI does not have {path}")))?
-                .to_owned();
-            let png = self.jobs.control_image(slot.image_id).map_err(|error| {
-                Step::Fail(format!(
-                    "control image {} cannot be read: {error:?}",
-                    slot.image_id
-                ))
-            })?;
-            let image_name = self.upload(&png, memory).await?;
-            controlnets.push(graph::ControlInput {
-                file,
-                union_type: cn.kind.union_type(slot.mode),
-                image_name,
-                strength: slot.strength,
-                start_percent: slot.start_percent,
-                end_percent: slot.end_percent,
-            });
-        }
+        let controlnets = self.prepare_controlnets(job, &installed, memory).await?;
         let order = Order {
             positive: &recipe.sent.positive,
             negative: &recipe.sent.negative,
@@ -330,6 +316,60 @@ impl Worker {
         graph.map_err(Step::Fail)
     }
 
+    async fn prepare_controlnets(
+        &self,
+        job: &Job,
+        installed: &Installed,
+        memory: &mut Memory,
+    ) -> Result<Vec<graph::ControlInput>, Step> {
+        let recipe = &job.recipe;
+        let mut controlnets = Vec::with_capacity(recipe.controlnets.len());
+        for slot in &recipe.controlnets {
+            let cn = self.catalog.controlnet(&slot.controlnet).ok_or_else(|| {
+                Step::Fail(format!(
+                    "there is no controlnet `{}` in the catalogs any more",
+                    slot.controlnet
+                ))
+            })?;
+            let path = cn.file().ok_or_else(|| {
+                Step::Fail(format!("controlnet `{}` has no file", slot.controlnet))
+            })?;
+            let file = installed
+                .name(path)
+                .ok_or_else(|| Step::Fail(format!("ComfyUI does not have {path}")))?
+                .to_owned();
+            let png = self.jobs.control_image(slot.image_id).map_err(|error| {
+                Step::Fail(format!(
+                    "control image {} cannot be read: {error:?}",
+                    slot.image_id
+                ))
+            })?;
+            if let Some(size) = picture::png_size(&png)
+                && control_aspect_mismatch(size, (recipe.settings.width, recipe.settings.height))
+            {
+                tracing::warn!(
+                    job = job.id,
+                    control_image = slot.image_id,
+                    image_width = size.0,
+                    image_height = size.1,
+                    target_width = recipe.settings.width,
+                    target_height = recipe.settings.height,
+                    "control image aspect ratio differs significantly from output size; ComfyUI will center-crop"
+                );
+            }
+            let image_name = self.upload(&png, memory).await?;
+            controlnets.push(graph::ControlInput {
+                file,
+                union_type: cn.kind.union_type(slot.mode),
+                image_name,
+                strength: slot.strength,
+                start_percent: slot.start_percent,
+                end_percent: slot.end_percent,
+            });
+        }
+        Ok(controlnets)
+    }
+
     async fn strength_graph(
         &self,
         job: &Job,
@@ -344,11 +384,11 @@ impl Worker {
             .first()
             .ok_or_else(|| Step::Fail("an edit of no picture".into()))?;
         let listed = |path: &str| installed.name(path).map(str::to_owned);
-        if let Some(mask) = self
-            .jobs
-            .mask_if_any(job.order)
-            .map_err(|error| Step::Fail(format!("the mask cannot be read: {error:?}")))?
-        {
+        if job.recipe.masked == Some(true) {
+            let mask = self
+                .jobs
+                .mask(job.order)
+                .map_err(|error| Step::Fail(format!("the mask cannot be read: {error:?}")))?;
             let mask = self.upload(&mask, memory).await?;
             Ok(graph::inpaint(
                 &self.catalog,
@@ -573,13 +613,16 @@ impl Worker {
                 Some((upload_name(instance, &png), UploadSource::Input(*id)))
             })
             .collect();
-        if job.recipe.strength.is_some()
+        if job.recipe.masked == Some(true)
             && let Ok(mask) = self.jobs.mask(job.order)
         {
             uploads.push((upload_name(instance, &mask), UploadSource::Mask));
         }
+        let mut seen_controls = std::collections::HashSet::new();
         for slot in &job.recipe.controlnets {
-            if let Ok(png) = self.jobs.control_image(slot.image_id) {
+            if seen_controls.insert(slot.image_id)
+                && let Ok(png) = self.jobs.control_image(slot.image_id)
+            {
                 uploads.push((
                     upload_name(instance, &png),
                     UploadSource::ControlImage(slot.image_id),
@@ -626,8 +669,7 @@ impl Worker {
     /// Keeps `bytes`, the picture `ComfyUI` showed for `job`, as a small WebP, and a finished
     /// picture as the PNG it is beside it.
     fn keep(&self, job: &Job, bytes: &[u8]) {
-        let has_mask = job.recipe.strength.is_some()
-            && matches!(self.jobs.mask_if_any(job.order), Ok(Some(_)));
+        let has_mask = job.recipe.masked == Some(true);
         let kept = match (has_mask, job.recipe.tool) {
             // an inpaint keeps what its mask does not paint as it was, to the bit
             (true, _) => self.kept_outside(job, bytes),
@@ -817,9 +859,9 @@ impl Worker {
             }
             let preview_image = if let Some(first) = pics.first()
                 && let Ok(Some(bytes)) = self.comfyui.picture(first).await
-                && let Ok(imported) = picture::imported(&bytes)
+                && let Ok(normalized) = picture::normalized(&bytes)
             {
-                self.jobs.add_control_image(&imported).ok().map(|c| c.id)
+                self.jobs.add_control_image(&normalized).ok().map(|c| c.id)
             } else {
                 None
             };
@@ -1899,5 +1941,16 @@ tools:
                 "uploaded input image cleaned up after cancellation"
             );
         }
+    }
+
+    #[test]
+    fn control_aspect_mismatch_flags_divergent_ratios_and_allows_close_ones() {
+        assert!(!control_aspect_mismatch((1024, 1024), (1024, 1024)));
+        assert!(!control_aspect_mismatch((832, 1216), (1024, 1536)));
+        assert!(!control_aspect_mismatch((0, 1024), (1024, 1024)));
+        // 1:1 vs 2:3 -> ratio diff 1.5 > 1.25
+        assert!(control_aspect_mismatch((1024, 1024), (832, 1216)));
+        // 16:9 vs 2:3 -> ratio diff ~2.6 > 1.25
+        assert!(control_aspect_mismatch((1344, 768), (832, 1216)));
     }
 }

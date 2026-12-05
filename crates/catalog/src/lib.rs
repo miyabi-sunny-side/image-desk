@@ -161,17 +161,17 @@ pub enum ControlNetType {
 }
 
 impl ControlNetType {
-    /// The exact `type` input string of ComfyUI's `SetUnionControlNetType` node.
+    /// The exact `type` input string of ComfyUI's `SetUnionControlNetType` node
+    /// (`UNION_CONTROLNET_TYPES` in `comfy_extras/nodes_controlnet.py`).
     #[must_use]
     pub const fn union_name(self) -> &'static str {
         match self {
             Self::Openpose => "openpose",
             Self::Depth => "depth",
-            Self::Normal => "normalbae",
-            Self::Canny => "canny",
-            Self::Lineart => "lineart",
+            Self::Normal => "normal",
+            Self::Canny | Self::Lineart => "canny/lineart/anime_lineart/mlsd",
             Self::Tile => "tile",
-            Self::Softedge => "hed/pidi/softedge",
+            Self::Softedge => "hed/pidi/scribble/ted",
         }
     }
 }
@@ -1877,11 +1877,20 @@ models:
         assert_eq!(folders(Role::ControlNet), &["controlnet"]);
         assert_eq!(ControlNetType::Openpose.union_name(), "openpose");
         assert_eq!(ControlNetType::Depth.union_name(), "depth");
-        assert_eq!(ControlNetType::Normal.union_name(), "normalbae");
-        assert_eq!(ControlNetType::Canny.union_name(), "canny");
-        assert_eq!(ControlNetType::Lineart.union_name(), "lineart");
+        assert_eq!(ControlNetType::Normal.union_name(), "normal");
+        assert_eq!(
+            ControlNetType::Canny.union_name(),
+            "canny/lineart/anime_lineart/mlsd"
+        );
+        assert_eq!(
+            ControlNetType::Lineart.union_name(),
+            "canny/lineart/anime_lineart/mlsd"
+        );
         assert_eq!(ControlNetType::Tile.union_name(), "tile");
-        assert_eq!(ControlNetType::Softedge.union_name(), "hed/pidi/softedge");
+        assert_eq!(
+            ControlNetType::Softedge.union_name(),
+            "hed/pidi/scribble/ted"
+        );
 
         let yaml = format!(
             "\
@@ -1924,7 +1933,19 @@ controlnets:
         assert!(union.kind.supports(ControlNetType::Depth));
         assert_eq!(
             union.kind.union_type(ControlNetType::Normal),
-            Some("normalbae")
+            Some("normal")
+        );
+        assert_eq!(
+            union.kind.union_type(ControlNetType::Canny),
+            Some("canny/lineart/anime_lineart/mlsd")
+        );
+        assert_eq!(
+            union.kind.union_type(ControlNetType::Lineart),
+            Some("canny/lineart/anime_lineart/mlsd")
+        );
+        assert_eq!(
+            union.kind.union_type(ControlNetType::Softedge),
+            Some("hed/pidi/scribble/ted")
         );
         let single = catalog.controlnet("noobai-openpose").unwrap();
         assert_eq!(single.kind.kind_name(), "single");

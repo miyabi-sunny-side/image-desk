@@ -68,7 +68,7 @@
     {value}
     {disabled}
     class:warn={outOfRange}
-    style:background={trackBackground}
+    style:--track-bg={trackBackground}
     {oninput}
   />
   <div class="sub">
@@ -120,17 +120,76 @@
 
   input[type="range"]
     width: 100%
-    height: 8px
-    margin: var(--sp-1) 0
-    border: 1px solid var(--c-border-strong)
-    border-radius: var(--radius-full)
+    height: 28px
+    margin: 0
+    padding: 0
+    border: none
+    background: transparent
     appearance: none
-    accent-color: var(--c-accent)
+    -webkit-appearance: none
     cursor: pointer
 
+    &::-webkit-slider-runnable-track
+      height: 8px
+      border: 1px solid var(--c-border-strong)
+      border-radius: var(--radius-full)
+      background: var(--track-bg)
+
+    &::-moz-range-track
+      height: 8px
+      border: 1px solid var(--c-border-strong)
+      border-radius: var(--radius-full)
+      background: var(--track-bg)
+
+    &::-webkit-slider-thumb
+      -webkit-appearance: none
+      appearance: none
+      width: 20px
+      height: 20px
+      margin-top: -7px
+      border: 2px solid var(--c-surface-raised)
+      border-radius: 50%
+      background: var(--c-accent)
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25)
+
+    &::-moz-range-thumb
+      width: 20px
+      height: 20px
+      border: 2px solid var(--c-surface-raised)
+      border-radius: 50%
+      background: var(--c-accent)
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25)
+
     &.warn
-      border-color: var(--c-warn)
-      accent-color: var(--c-warn)
+      &::-webkit-slider-runnable-track
+        border-color: var(--c-warn)
+
+      &::-moz-range-track
+        border-color: var(--c-warn)
+
+      &::-webkit-slider-thumb
+        background: var(--c-warn)
+
+      &::-moz-range-thumb
+        background: var(--c-warn)
+
+    &:focus-visible
+      outline: none
+
+      &::-webkit-slider-thumb
+        outline: 2px solid var(--c-accent)
+        outline-offset: 2px
+
+      &::-moz-range-thumb
+        outline: 2px solid var(--c-accent)
+        outline-offset: 2px
+
+    &.warn:focus-visible
+      &::-webkit-slider-thumb
+        outline-color: var(--c-warn)
+
+      &::-moz-range-thumb
+        outline-color: var(--c-warn)
 
     &:disabled
       opacity: 0.5

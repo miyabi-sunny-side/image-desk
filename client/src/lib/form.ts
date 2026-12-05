@@ -30,7 +30,7 @@ export interface Draft {
 }
 
 export type Field =
-  "model" | "positive" | "width" | "height" | "count" | "seed";
+  "model" | "positive" | "width" | "height" | "count" | "seed" | "controlnets";
 
 export type Checked =
   { asked: Asked } | { errors: Partial<Record<Field, string>> };
@@ -145,7 +145,11 @@ function side(value: number | null): boolean {
 }
 
 /** What `draft` asks for with the model `model`, or what of it cannot be drawn, by field. */
-export function check(draft: Draft, model: string | null): Checked {
+export function check(
+  draft: Draft,
+  model: string | null,
+  family?: string | null,
+): Checked {
   const errors: Partial<Record<Field, string>> = {};
   if (model === null) {
     errors.model = "使えるモデルがありません";
@@ -168,6 +172,16 @@ export function check(draft: Draft, model: string | null): Checked {
   if (draft.seed !== null && !whole(draft.seed, 0, seedMax)) {
     errors.seed = `seed は 0〜${seedMax} の整数にしてください`;
   }
+  const checksControlnets = family === undefined || family === "sdxl";
+  if (
+    checksControlnets &&
+    draft.controlnets.some(
+      (slot) => slot.image_id <= 0 || slot.controlnet === "",
+    )
+  ) {
+    errors.controlnets =
+      "制御画像が未選択の ControlNet スロットがあります（画像を選ぶかスロットを削除してください）";
+  }
   if (Object.keys(errors).length > 0) {
     return { errors };
   }
@@ -182,13 +196,15 @@ export function check(draft: Draft, model: string | null): Checked {
   if (draft.seed !== null) {
     asked.seed = draft.seed;
   }
-  const activeControlnets = draft.controlnets.filter(
-    (slot) => slot.image_id > 0 && slot.controlnet !== "",
-  );
+  const activeControlnets = checksControlnets
+    ? draft.controlnets.filter(
+        (slot) => slot.image_id > 0 && slot.controlnet !== "",
+      )
+    : [];
   if (activeControlnets.length > 0) {
     asked.controlnets = activeControlnets;
   }
-  if (draft.pose_id !== null) {
+  if (checksControlnets && draft.pose_id !== null) {
     asked.pose_id = draft.pose_id;
     asked.apply_pose_tags = draft.apply_pose_tags;
   }

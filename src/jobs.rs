@@ -29,6 +29,10 @@ use crate::picture;
 use crate::queue::{self, Kind, State};
 use crate::store::{self, EditView, FinalView, GachaView, Job, Made, Refused};
 
+/// Age threshold (24 hours in ms) after which unreferenced uploaded `control_images` are swept
+/// on startup.
+const CONTROL_IMAGE_ORPHAN_AGE_MS: i64 = 24 * 60 * 60 * 1000;
+
 /// The folder of the state directory the pictures are kept in.
 pub const PICTURES: &str = image_desk_paths::in_state::PICTURES;
 
@@ -148,7 +152,7 @@ impl Jobs {
         }
         // a page that read the jobs before a restart reads them again
         let (revision, _) = watch::channel(now().cast_unsigned());
-        Ok(Self {
+        let jobs = Self {
             shared: Arc::new(Shared {
                 db: Mutex::new(conn),
                 pictures: pictures.to_owned(),
@@ -159,7 +163,21 @@ impl Jobs {
                 closing: AtomicBool::new(false),
                 holds: Mutex::new(holds),
             }),
-        })
+        };
+        let cutoff = now().saturating_sub(CONTROL_IMAGE_ORPHAN_AGE_MS);
+        match jobs.gc_control_images(Some(cutoff)) {
+            Ok(pruned) if !pruned.is_empty() => {
+                tracing::info!(
+                    count = pruned.len(),
+                    "pruned stale unreferenced control images"
+                );
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(?error, "stale control images could not be pruned");
+            }
+        }
+        Ok(jobs)
     }
 
     fn db(&self) -> MutexGuard<'_, Connection> {
@@ -223,14 +241,15 @@ impl Jobs {
             .join(id.to_string())
     }
 
-    /// Stores a `ControlNet` guidance image (normalized PNG, deduplicated by SHA-256).
+    /// Stores a `ControlNet` guidance image (normalized PNG without thumbnail, deduplicated by
+    /// SHA-256).
     ///
     /// # Errors
     ///
     /// [`Refused::Failed`] when writing to disk or the database fails.
     pub fn add_control_image(
         &self,
-        kept: &picture::Imported,
+        kept: &picture::Normalized,
     ) -> Result<store::ControlImage, Refused> {
         use sha2::Digest as _;
         let sha256 = crate::fetch::hex(&sha2::Sha256::digest(&kept.png));
@@ -242,6 +261,43 @@ impl Jobs {
                 .map_err(|error| Refused::Failed(format!("{}: {error}", path.display())))?;
         }
         Ok(image)
+    }
+
+    /// Removes PNG files on disk for deleted `control_images` IDs.
+    fn remove_control_image_files(&self, ids: &[i64]) {
+        for &id in ids {
+            let path = self.control_image_path(id);
+            if let Err(error) = std::fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(path = %path.display(), %error, "a pruned control image file stayed");
+            }
+        }
+    }
+
+    /// Deletes an unreferenced control image `id` from the database and disk.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] when missing, [`Refused::Conflict`] when still referenced by an order
+    /// or pose, or [`Refused::Failed`] when the database fails.
+    pub fn delete_control_image(&self, id: i64) -> Result<(), Refused> {
+        store::delete_control_image(&self.db(), id)?;
+        self.remove_control_image_files(&[id]);
+        Ok(())
+    }
+
+    /// Prunes unreferenced `control_images` (neither referenced by any order nor any saved pose),
+    /// optionally restricting to entries created before `older_than` (Unix ms), and removes their
+    /// PNG files from disk.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] when the database fails.
+    pub fn gc_control_images(&self, older_than: Option<i64>) -> Result<Vec<i64>, Refused> {
+        let pruned = store::prune_control_images(&self.db(), None, older_than)?;
+        self.remove_control_image_files(&pruned);
+        Ok(pruned)
     }
 
     /// Reads the PNG bytes of control image `id`.
@@ -306,7 +362,7 @@ impl Jobs {
         crate::poses::unique_name(&self.db(), base)
     }
 
-    /// Updates saved 3D pose `id`.
+    /// Updates saved 3D pose `id`, pruning any replaced control images no longer referenced.
     ///
     /// # Errors
     ///
@@ -316,16 +372,55 @@ impl Jobs {
         id: i64,
         patch: &crate::poses::UpdatePose,
     ) -> Result<crate::poses::Pose, Refused> {
-        crate::poses::update(&self.db(), id, patch, now())
+        let (pose, pruned) = {
+            let db = self.db();
+            let before: Vec<i64> = crate::poses::get(&db, id)?
+                .map(|p| {
+                    [
+                        p.openpose_image,
+                        p.depth_image,
+                        p.normal_image,
+                        p.preview_image,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+                })
+                .unwrap_or_default();
+            let pose = crate::poses::update(&db, id, patch, now())?;
+            let pruned = store::prune_control_images(&db, Some(&before), None)?;
+            (pose, pruned)
+        };
+        self.remove_control_image_files(&pruned);
+        Ok(pose)
     }
 
-    /// Deletes saved 3D pose `id`.
+    /// Deletes saved 3D pose `id`, pruning any control images it alone referenced.
     ///
     /// # Errors
     ///
     /// [`Refused::NotFound`] or [`Refused::Failed`].
     pub fn delete_pose(&self, id: i64) -> Result<(), Refused> {
-        crate::poses::delete(&self.db(), id)
+        let pruned = {
+            let db = self.db();
+            let before: Vec<i64> = crate::poses::get(&db, id)?
+                .map(|p| {
+                    [
+                        p.openpose_image,
+                        p.depth_image,
+                        p.normal_image,
+                        p.preview_image,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+                })
+                .unwrap_or_default();
+            crate::poses::delete(&db, id)?;
+            store::prune_control_images(&db, Some(&before), None)?
+        };
+        self.remove_control_image_files(&pruned);
+        Ok(())
     }
 
     /// Keeps `kept`, a picture handed in with `given` (as [`crate::inbox::checked`] tells it),
@@ -623,15 +718,6 @@ impl Jobs {
             .ok_or_else(|| Refused::NotFound(format!("edit {order} has no mask")))
     }
 
-    /// The mask of `order`, or `None` when the order is not masked (e.g. img2img).
-    ///
-    /// # Errors
-    ///
-    /// When the database fails.
-    pub fn mask_if_any(&self, order: i64) -> Result<Option<Vec<u8>>, Refused> {
-        store::mask(&self.db(), order)
-    }
-
     /// Edit `id`.
     ///
     /// # Errors
@@ -758,9 +844,9 @@ impl Jobs {
                     )));
                 }
             }
-            let deleted = store::delete(&mut db, &ids)?;
+            let deleted = store::delete_with_pruned(&mut db, &ids)?;
             let mut failed = Vec::new();
-            for (id, _) in deleted {
+            for (id, _) in deleted.jobs {
                 for size in [Size::Small, Size::Whole] {
                     let path = self.path(id, size);
                     match std::fs::remove_file(&path) {
@@ -771,6 +857,7 @@ impl Jobs {
                     }
                 }
             }
+            self.remove_control_image_files(&deleted.control_images);
             if failed.is_empty() {
                 Ok(())
             } else {
@@ -1847,4 +1934,177 @@ fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let part = path.with_extension("part");
     std::fs::write(&part, bytes)?;
     std::fs::rename(&part, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orders::{ControlNetSlot, Prompts};
+    use image_desk_catalog::{ControlNetType, Family, Gacha, Settings};
+
+    fn sample_png(rgb: [u8; 3]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, 8, 8);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        let pixels: Vec<u8> = (0..64).flat_map(|_| rgb).collect();
+        writer.write_image_data(&pixels).unwrap();
+        writer.finish().unwrap();
+        out
+    }
+
+    fn sdxl_recipe(image_id: i64) -> Recipe {
+        Recipe {
+            model: "xl-one".into(),
+            family: Some(Family::Sdxl),
+            positive: "1girl".into(),
+            negative: String::new(),
+            sent: Prompts {
+                positive: "1girl".into(),
+                negative: String::new(),
+            },
+            loras: Vec::new(),
+            settings: Settings {
+                width: 1024,
+                height: 1024,
+                steps: 20,
+                cfg: 5.0,
+                sampler: "euler".into(),
+                scheduler: "normal".into(),
+            },
+            gacha: Some(Gacha { cut: 0.3 }),
+            inputs: Vec::new(),
+            strength: None,
+            masked: None,
+            tool: None,
+            controlnets: vec![ControlNetSlot {
+                controlnet: "sdxl-union".into(),
+                mode: ControlNetType::Openpose,
+                image_id,
+                strength: 0.9,
+                start_percent: 0.0,
+                end_percent: 0.8,
+            }],
+        }
+    }
+
+    #[test]
+    fn control_images_gc_prunes_unreferenced_on_order_and_pose_delete_and_cutoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = Jobs::new(crate::db::memory(), &dir.path().join("pictures")).unwrap();
+
+        let img_a = jobs
+            .add_control_image(&picture::normalized(&sample_png([255, 0, 0])).unwrap())
+            .unwrap();
+        let img_b = jobs
+            .add_control_image(&picture::normalized(&sample_png([0, 255, 0])).unwrap())
+            .unwrap();
+        let img_c = jobs
+            .add_control_image(&picture::normalized(&sample_png([0, 0, 255])).unwrap())
+            .unwrap();
+
+        let path_a = jobs.control_image_path(img_a.id);
+        let path_b = jobs.control_image_path(img_b.id);
+        let path_c = jobs.control_image_path(img_c.id);
+        assert!(path_a.exists() && path_b.exists() && path_c.exists());
+
+        // Reference img_a in a gacha and img_b in a pose; leave img_c unreferenced.
+        let gacha = jobs.add_gacha(&sdxl_recipe(img_a.id), &[1]).unwrap();
+        let pose = jobs
+            .create_pose(&crate::poses::CreatePose {
+                name: "Pose A".into(),
+                reading: String::new(),
+                pose_json: None,
+                tags: String::new(),
+                openpose_image: Some(img_b.id),
+                depth_image: None,
+                normal_image: None,
+                preview_image: None,
+            })
+            .unwrap();
+
+        // Deleting referenced images directly returns Conflict.
+        assert!(matches!(
+            jobs.delete_control_image(img_a.id),
+            Err(Refused::Conflict(_))
+        ));
+        assert!(matches!(
+            jobs.delete_control_image(img_b.id),
+            Err(Refused::Conflict(_))
+        ));
+
+        // Deleting gacha prunes img_a (sole reference) while keeping img_b (pose) and img_c (unrelated fresh upload).
+        jobs.delete(Kind::Draft, gacha.id).unwrap();
+        assert!(!path_a.exists(), "img_a file removed on order delete");
+        assert!(matches!(
+            jobs.control_image(img_a.id),
+            Err(Refused::NotFound(_))
+        ));
+        assert!(path_b.exists(), "pose-referenced img_b stays");
+        assert!(
+            path_c.exists(),
+            "unrelated unreferenced img_c not touched by targeted delete"
+        );
+
+        // Replacing pose's openpose_image with img_c prunes img_b!
+        jobs.update_pose(
+            pose.id,
+            &crate::poses::UpdatePose {
+                name: None,
+                reading: None,
+                pose_json: None,
+                tags: None,
+                openpose_image: Some(Some(img_c.id)),
+                depth_image: None,
+                normal_image: None,
+                preview_image: None,
+            },
+        )
+        .unwrap();
+        assert!(
+            !path_b.exists(),
+            "replaced img_b file pruned on pose update"
+        );
+        assert!(matches!(
+            jobs.control_image(img_b.id),
+            Err(Refused::NotFound(_))
+        ));
+        assert!(path_c.exists(), "newly linked img_c kept");
+
+        // Deleting the pose prunes img_c!
+        jobs.delete_pose(pose.id).unwrap();
+        assert!(!path_c.exists(), "img_c file pruned on pose delete");
+        assert!(matches!(
+            jobs.control_image(img_c.id),
+            Err(Refused::NotFound(_))
+        ));
+
+        // Age-based GC sweeps stale unreferenced images while sparing recent ones.
+        let stale = jobs
+            .add_control_image(&picture::normalized(&sample_png([10, 20, 30])).unwrap())
+            .unwrap();
+        let fresh = jobs
+            .add_control_image(&picture::normalized(&sample_png([40, 50, 60])).unwrap())
+            .unwrap();
+        jobs.with_db(|conn| {
+            conn.execute(
+                "UPDATE control_images SET created = 1000 WHERE id = ?1",
+                [stale.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let pruned = jobs.gc_control_images(Some(now() - 10_000)).unwrap();
+        assert_eq!(pruned, vec![stale.id]);
+        assert!(!jobs.control_image_path(stale.id).exists());
+        assert!(jobs.control_image_path(fresh.id).exists());
+        // Direct delete removes unreferenced fresh image.
+        jobs.delete_control_image(fresh.id).unwrap();
+        assert!(!jobs.control_image_path(fresh.id).exists());
+        assert!(matches!(
+            jobs.delete_control_image(fresh.id),
+            Err(Refused::NotFound(_))
+        ));
+    }
 }

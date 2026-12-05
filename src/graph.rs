@@ -199,6 +199,13 @@ fn user_loras(
 }
 
 /// Chains `ControlNet` slots onto `(positive, negative)` conditioning in slot order.
+///
+/// Multiple slots referencing the same `ControlNet` file share a single `ControlNetLoader` node
+/// and only branch `SetUnionControlNetType`, preventing duplicate VRAM/RAM loads.
+///
+/// Control images are passed directly to `ControlNetApplyAdvanced`; when a control image's
+/// dimensions differ from the target latent size, ComfyUI resizes with center-cropping
+/// (`common_upscale(..., "center")`) to preserve proportions without stretching.
 fn apply_controlnets(
     nodes: &mut Nodes,
     controlnets: &[ControlInput],
@@ -206,14 +213,21 @@ fn apply_controlnets(
     mut negative: Value,
     vae: &Value,
 ) -> (Value, Value) {
+    let mut loaders: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
     for (idx, cn) in controlnets.iter().enumerate() {
         let i = idx + 1;
-        let load_id = format!("cn-load-{i}");
-        nodes.add(
-            &load_id,
-            "ControlNetLoader",
-            json!({"control_net_name": cn.file}),
-        );
+        let load_id = loaders
+            .entry(cn.file.as_str())
+            .or_insert_with(|| {
+                let id = format!("cn-load-{i}");
+                nodes.add(
+                    &id,
+                    "ControlNetLoader",
+                    json!({"control_net_name": cn.file}),
+                );
+                id
+            })
+            .clone();
         let cn_ref = if let Some(union_type) = cn.union_type {
             let type_id = format!("cn-type-{i}");
             nodes.add(
@@ -3082,6 +3096,144 @@ tools:
         )
         .unwrap();
         assert_stacked_controlnets(&i2i);
+    }
+
+    #[test]
+    fn controlnet_all_seven_union_types() {
+        use image_desk_catalog::ControlNetType;
+
+        let catalog = catalog();
+        let sdxl = catalog
+            .models
+            .iter()
+            .find(|model| model.family == Family::Sdxl)
+            .expect("sdxl model in sample catalog");
+        let settings = sdxl.recommended.clone();
+
+        // All 7 union modes emit exact ComfyUI UNION_CONTROLNET_TYPES strings.
+        let expected_types = [
+            (ControlNetType::Openpose, "openpose"),
+            (ControlNetType::Depth, "depth"),
+            (ControlNetType::Normal, "normal"),
+            (ControlNetType::Canny, "canny/lineart/anime_lineart/mlsd"),
+            (ControlNetType::Lineart, "canny/lineart/anime_lineart/mlsd"),
+            (ControlNetType::Tile, "tile"),
+            (ControlNetType::Softedge, "hed/pidi/scribble/ted"),
+        ];
+        for (mode, expected) in expected_types {
+            let controls = [ControlInput {
+                file: "union-promax.safetensors".into(),
+                union_type: Some(mode.union_name()),
+                image_name: "image-desk/ctrl.png".into(),
+                strength: 0.8,
+                start_percent: 0.0,
+                end_percent: 0.8,
+            }];
+            let ord = Order {
+                positive: POSITIVE,
+                negative: NEGATIVE,
+                seed: SEED,
+                settings: &settings,
+                gacha: sdxl.gacha,
+                loras: &[],
+                controlnets: &controls,
+            };
+            let built = graph(&catalog, sdxl, &ord, Pass::Final, &everything).unwrap();
+            assert_eq!(built["cn-type-1"]["inputs"]["type"], expected, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn controlnet_shares_loader_for_same_file() {
+        use image_desk_catalog::ControlNetType;
+
+        let catalog = catalog();
+        let sdxl = catalog
+            .models
+            .iter()
+            .find(|model| model.family == Family::Sdxl)
+            .expect("sdxl model in sample catalog");
+        let settings = sdxl.recommended.clone();
+        let mk =
+            |file: &str, union_type: Option<&'static str>, img: &str, strength: f64| ControlInput {
+                file: file.into(),
+                union_type,
+                image_name: img.into(),
+                strength,
+                start_percent: 0.0,
+                end_percent: 0.8,
+            };
+        let shared_controls = [
+            mk(
+                "union-promax.safetensors",
+                Some(ControlNetType::Openpose.union_name()),
+                "image-desk/pose.png",
+                0.9,
+            ),
+            mk(
+                "union-promax.safetensors",
+                Some(ControlNetType::Depth.union_name()),
+                "image-desk/depth.png",
+                0.65,
+            ),
+            mk(
+                "union-promax.safetensors",
+                Some(ControlNetType::Normal.union_name()),
+                "image-desk/normal.png",
+                0.75,
+            ),
+            mk(
+                "noobai-depth.safetensors",
+                None,
+                "image-desk/extra.png",
+                0.5,
+            ),
+        ];
+        let ord = Order {
+            positive: POSITIVE,
+            negative: NEGATIVE,
+            seed: SEED,
+            settings: &settings,
+            gacha: sdxl.gacha,
+            loras: &[],
+            controlnets: &shared_controls,
+        };
+        let i2i_src = Img2Img {
+            picture: "image-desk/src.png",
+            source_size: (settings.width, settings.height),
+            denoise: 0.6,
+        };
+        for built in [
+            graph(&catalog, sdxl, &ord, Pass::Gacha, &everything).unwrap(),
+            graph(&catalog, sdxl, &ord, Pass::Final, &everything).unwrap(),
+            img2img(&catalog, sdxl, &ord, i2i_src, Pass::Final, &everything).unwrap(),
+        ] {
+            let loaders = built
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|node| node["class_type"] == "ControlNetLoader")
+                .count();
+            assert_eq!(loaders, 2, "two distinct ControlNet files -> two loaders");
+            assert!(built.get("cn-load-1").is_some());
+            assert!(built.get("cn-load-2").is_none(), "slot 2 shares cn-load-1");
+            assert!(built.get("cn-load-3").is_none(), "slot 3 shares cn-load-1");
+            assert!(
+                built.get("cn-load-4").is_some(),
+                "distinct file gets cn-load-4"
+            );
+            for n in 1..=3 {
+                assert_eq!(
+                    built[format!("cn-type-{n}")]["inputs"]["control_net"],
+                    json!(["cn-load-1", 0])
+                );
+            }
+            assert_eq!(built["cn-type-3"]["inputs"]["type"], "normal");
+            assert_eq!(
+                built["cn-apply-4"]["inputs"]["control_net"],
+                json!(["cn-load-4", 0])
+            );
+        }
     }
 
     #[test]

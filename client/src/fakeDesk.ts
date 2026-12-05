@@ -7,9 +7,12 @@ import type {
   Asked,
   Candidate,
   Character,
+  ControlNetModel,
+  ControlNetSlot,
   InboxItem,
   Label,
   Flow,
+  Pose,
   Run,
   Template,
   Hold,
@@ -169,6 +172,8 @@ function progress(more: Partial<TagProgress> = {}): TagProgress {
 export class FakeDesk {
   gachas: Gacha[] = [];
   finals: Final[] = [];
+  controlnets: ControlNetModel[] = [];
+  poses: Pose[] = [];
   revision = 1;
   comfyuiError: string | null = null;
   /** Whether `GET /api/info` fails. */
@@ -1789,6 +1794,7 @@ export class FakeDesk {
           comfyui_error: null,
           inpaint: this.inpaint,
           tools: structuredClone(this.tools),
+          controlnets: structuredClone(this.controlnets),
           models: MODELS.map((model) =>
             (model.pictures ?? 0) > 0 && !this.editsAvailable
               ? {
@@ -1799,6 +1805,8 @@ export class FakeDesk {
               : model,
           ),
         });
+      case "GET /api/poses":
+        return json({ poses: structuredClone(this.poses) });
       case "GET /api/queue":
         return this.#queue(searchParams.get("after"), init.signal);
       case "GET /api/gachas":
@@ -1945,6 +1953,10 @@ export class FakeDesk {
           width?: number;
           height?: number;
           count: number;
+          seed?: number;
+          controlnets?: ControlNetSlot[];
+          pose_id?: number;
+          apply_pose_tags?: boolean;
         };
         const source = this.finals.find((final) => final.id === asked.picture);
         if (source === undefined) {
@@ -1960,6 +1972,9 @@ export class FakeDesk {
         if (asked.denoise < 0.05 || asked.denoise > 1.0) {
           return json({ error: "denoise: out of range" }, 400);
         }
+        const width = asked.width ?? source.width ?? model.recommended.width;
+        const height =
+          asked.height ?? source.height ?? model.recommended.height;
         const recipe = {
           model: model.id,
           family: model.family,
@@ -1967,20 +1982,46 @@ export class FakeDesk {
           negative: asked.negative ?? "",
           settings: {
             ...model.recommended,
-            width: asked.width ?? source.width ?? model.recommended.width,
-            height: asked.height ?? source.height ?? model.recommended.height,
+            width,
+            height,
           },
           gacha: null,
           inputs: [asked.picture],
           strength: asked.denoise,
           masked: false,
+          ...(asked.controlnets !== undefined && asked.controlnets.length > 0
+            ? { controlnets: asked.controlnets }
+            : {}),
         };
         const made = Array.from({ length: asked.count }, () =>
           this.shelved("edit", { state: "done", recipe }),
         );
+        const now = Date.now();
+        this.history.unshift({
+          id: (this.#id += 1),
+          kind: "edit",
+          inputs: [asked.picture],
+          positive: asked.positive,
+          negative: asked.negative ?? "",
+          model: model.id,
+          width,
+          height,
+          count: asked.count,
+          seed: asked.seed ?? 1,
+          uses: 1,
+          first_used: now,
+          last_used: now,
+          gacha: null,
+          picture: null,
+          strength: asked.denoise,
+          masked: false,
+          ...(asked.controlnets !== undefined && asked.controlnets.length > 0
+            ? { controlnets: asked.controlnets }
+            : {}),
+        });
         this.bump();
         return json(
-          { id: (this.#id += 1), created: Date.now(), recipe, finals: made },
+          { id: (this.#id += 1), created: now, recipe, finals: made },
           201,
         );
       }

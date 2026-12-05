@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use std::fmt::Write as _;
 
-use crate::orders::Recipe;
+use crate::orders::{ControlNetSlot, Recipe};
 use crate::prompt;
 use crate::store::Made;
 
@@ -148,7 +148,7 @@ pub struct Picture {
 }
 
 /// An entry of the history.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Entry {
     pub id: i64,
     pub positive: String,
@@ -175,6 +175,15 @@ pub struct Entry {
     /// The pictures an edit was made from last.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<i64>,
+    /// Strength (denoise) of the linked order when it is an inpaint or img2img order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f64>,
+    /// Whether the linked strength-based order was masked (`true` = inpaint, `false` = img2img).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub masked: Option<bool>,
+    /// `ControlNet` slots of the linked order, while the order is still there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controlnets: Vec<ControlNetSlot>,
 }
 
 /// Adds the prompts of gacha or edit `gacha`, asked for at `now` with `recipe` and `seeds`, to
@@ -282,11 +291,18 @@ pub fn search(
     let mut found = conn.prepare(&format!(
         "SELECT h.id, h.positive, h.negative, h.model, h.width, h.height, h.count, h.seed, \
          h.uses, h.first_used, h.last_used, h.gacha, h.kind, h.inputs, \
+         o.strength, \
+         EXISTS (SELECT 1 FROM order_masks m WHERE m.order_id = o.id) AS masked, \
+         (SELECT json_group_array(json_object(\
+          'controlnet', controlnet, 'mode', mode, 'image_id', image_id, \
+          'strength', strength, 'start_percent', start_percent, 'end_percent', end_percent)) \
+          FROM (SELECT controlnet, mode, image_id, strength, start_percent, end_percent \
+          FROM order_controlnets WHERE order_id = o.id ORDER BY position)) AS controlnets, \
          (SELECT j.id FROM jobs j WHERE j.order_id = h.gacha AND j.kind = 'final' \
           AND j.state = 'done' ORDER BY j.id DESC LIMIT 1) AS final_id, \
          (SELECT j.id FROM jobs j WHERE j.order_id = h.gacha AND j.kind = 'draft' \
           AND j.state = 'done' ORDER BY j.id LIMIT 1) AS draft_id \
-         FROM prompt_history h WHERE 1{holds} \
+         FROM prompt_history h LEFT JOIN orders o ON o.id = h.gacha WHERE 1{holds} \
          ORDER BY h.last_used DESC, h.id DESC LIMIT {limit} OFFSET {offset}"
     ))?;
     let entries = found
@@ -325,6 +341,18 @@ fn entry(row: &Row) -> rusqlite::Result<Entry> {
         })?,
         None => Vec::new(),
     };
+    let strength: Option<f64> = row.get("strength")?;
+    let masked = strength.map(|_| row.get::<_, bool>("masked")).transpose()?;
+    let controlnets: Vec<ControlNetSlot> = match row.get::<_, Option<String>>("controlnets")? {
+        Some(text) => serde_json::from_str(&text).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?,
+        None => Vec::new(),
+    };
     Ok(Entry {
         kind: if edit { Made::Edit } else { Made::Gacha },
         edit: order.filter(|_| edit),
@@ -342,6 +370,9 @@ fn entry(row: &Row) -> rusqlite::Result<Entry> {
         last_used: row.get("last_used")?,
         gacha: order.filter(|_| !edit),
         picture,
+        strength,
+        masked,
+        controlnets,
     })
 }
 
@@ -479,6 +510,9 @@ mod tests {
                 kind: Made::Gacha,
                 edit: None,
                 inputs: Vec::new(),
+                strength: None,
+                masked: None,
+                controlnets: Vec::new(),
             }]
         );
     }
@@ -771,5 +805,53 @@ mod tests {
         );
         assert_eq!((entry.model.as_str(), entry.gacha), ("two", Some(second)));
         assert_eq!(settle(&mut conn).unwrap(), 0, "once");
+    }
+
+    #[test]
+    fn img2img_history_preserves_strength_masked_false_and_controlnets() {
+        let mut conn = db::memory();
+        let src = store::import(&mut conn, "src.png", (832, 1216), 100).unwrap();
+        let (cn_img, _) = store::add_control_image(&conn, "abc123", (832, 1216), 100).unwrap();
+        let slot = ControlNetSlot {
+            controlnet: "sdxl-union".into(),
+            mode: image_desk_catalog::ControlNetType::Openpose,
+            image_id: cn_img.id,
+            strength: 0.9,
+            start_percent: 0.0,
+            end_percent: 0.8,
+        };
+        let img2img_recipe = Recipe {
+            model: "xl-one".into(),
+            family: Some(Family::Sdxl),
+            positive: "1girl, smile".into(),
+            negative: "lowres, blurry".into(),
+            sent: Prompts {
+                positive: "1girl, smile".into(),
+                negative: "lowres, blurry".into(),
+            },
+            gacha: None,
+            inputs: vec![src],
+            strength: Some(0.55),
+            masked: Some(false),
+            controlnets: vec![slot.clone()],
+            ..recipe("xl-one", "1girl, smile", "lowres, blurry", 832)
+        };
+        store::add_edit(&mut conn, &img2img_recipe, &[42], 200).unwrap();
+
+        let entries = search(&conn, "", Some(Made::Edit), 0, 10).unwrap();
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(entry.model, "xl-one");
+        assert_eq!(entry.positive, "1girl, smile");
+        assert_eq!(entry.negative, "lowres, blurry");
+        assert_eq!(entry.inputs, vec![src]);
+        assert_eq!(entry.strength, Some(0.55));
+        assert_eq!(entry.masked, Some(false));
+        assert_eq!(entry.controlnets, vec![slot]);
+
+        let encoded = serde_json::to_value(entry).unwrap();
+        assert_eq!(encoded["masked"], serde_json::json!(false));
+        assert_eq!(encoded["strength"], serde_json::json!(0.55));
+        assert_eq!(encoded["controlnets"][0]["controlnet"], "sdxl-union");
     }
 }

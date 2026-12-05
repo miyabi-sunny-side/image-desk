@@ -55,7 +55,10 @@ pub fn routes() -> Router<Desk> {
             "/control-images",
             post(add_control_image).layer(DefaultBodyLimit::max(CONTROL_IMAGE_MOST)),
         )
-        .route("/control-images/{id}", get(control_image))
+        .route(
+            "/control-images/{id}",
+            get(control_image).delete(delete_control_image),
+        )
         .route(
             "/inpaints",
             post(add_inpaint).layer(DefaultBodyLimit::max(IMPORT_MOST)),
@@ -629,16 +632,23 @@ async fn import(
 }
 
 /// `POST /api/control-images`: uploads a `ControlNet` guidance image (PNG/JPEG/WebP, up to 32 MiB),
-/// normalizes to PNG, deduplicates by SHA-256, and stores it apart from the shelf.
+/// normalizes to PNG without generating a WebP thumbnail, deduplicates by SHA-256, and stores it
+/// apart from the shelf.
 async fn add_control_image(
     State(desk): State<Desk>,
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<crate::store::ControlImage>), Failure> {
     told_a_picture(&headers)?;
-    let kept = crate::picture::imported(&body).map_err(bad)?;
+    let kept = crate::picture::normalized(&body).map_err(bad)?;
     let image = desk.jobs.add_control_image(&kept)?;
     Ok((StatusCode::CREATED, Json(image)))
+}
+
+/// `DELETE /api/control-images/{id}`: deletes an unreferenced `ControlNet` guidance image.
+async fn delete_control_image(State(desk): State<Desk>, Id(id): Id) -> Result<StatusCode, Failure> {
+    desk.jobs.delete_control_image(id)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `GET /api/control-images/{id}`: serves the stored PNG of a `ControlNet` guidance image.

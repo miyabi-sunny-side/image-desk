@@ -50,7 +50,7 @@ controlnets:
     name: SDXL Union ProMax
     kind:
       type: union
-      types: [openpose, depth, normal]
+      types: [openpose, depth, normal, canny, lineart, tile, softedge]
     files: [{{path: controlnet/union-promax.safetensors}}]
   - id: noobai-depth
     family: sdxl
@@ -370,4 +370,380 @@ async fn control_images_deduplicate_gacha_validates_and_finals_inherit_controlne
         final_graph["guider"]["inputs"]["positive"],
         json!(["cn-apply-2", 0])
     );
+}
+
+async fn wait_edit_done(http: &reqwest::Client, server: &Server, id: i64) -> Value {
+    for _ in 0..200 {
+        let view: Value = http
+            .get(server.url(&format!("/api/edits/{id}")))
+            .send()
+            .await
+            .expect("edit request")
+            .json()
+            .await
+            .expect("edit json");
+        if view["finals"]
+            .as_array()
+            .expect("finals")
+            .iter()
+            .all(|f| f["state"] == "done" || f["state"] == "failed")
+        {
+            return view;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("edit {id} did not finish");
+}
+
+async fn wait_blanked(painter: &Painter, expected_count: usize) {
+    for _ in 0..200 {
+        let blanked = painter
+            .world()
+            .inputs
+            .values()
+            .filter(|bytes| bytes.as_slice() == image_desk::picture::blank().as_slice())
+            .count();
+        if blanked >= expected_count {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("expected at least {expected_count} blanked uploads in ComfyUI");
+}
+
+async fn assert_all_seven_union_types(
+    http: &reqwest::Client,
+    server: &Server,
+    painter: &Painter,
+    pose_id: i64,
+    depth_id: i64,
+) -> Vec<i64> {
+    let batch1 = [
+        ("openpose", "openpose"),
+        ("depth", "depth"),
+        ("normal", "normal"),
+        ("canny", "canny/lineart/anime_lineart/mlsd"),
+    ];
+    let batch2 = [
+        ("lineart", "canny/lineart/anime_lineart/mlsd"),
+        ("tile", "tile"),
+        ("softedge", "hed/pidi/scribble/ted"),
+    ];
+    let mut gacha_ids = Vec::new();
+    for batch in [batch1.as_slice(), batch2.as_slice()] {
+        let slots: Vec<Value> = batch
+            .iter()
+            .enumerate()
+            .map(|(idx, (mode, _))| {
+                slot(
+                    "sdxl-union",
+                    mode,
+                    if idx % 2 == 0 { pose_id } else { depth_id },
+                    0.8,
+                    0.0,
+                    0.8,
+                )
+            })
+            .collect();
+        let resp = http
+            .post(server.url("/api/gachas"))
+            .json(&json!({
+                "model": "xl-one",
+                "positive": "1girl, standing",
+                "count": 1,
+                "seed": 100,
+                "controlnets": slots
+            }))
+            .send()
+            .await
+            .expect("union gacha");
+        assert_eq!(resp.status(), 201, "union gacha returns 201");
+        let gacha: Value = resp.json().await.expect("gacha json");
+        let gid = gacha["id"].as_i64().expect("gid");
+        gacha_ids.push(gid);
+        let done = wait_gacha_done(http, server, gid).await;
+        assert_eq!(done["candidates"][0]["state"], "done", "candidate finished");
+
+        let graph = painter.graph(painter.prompts().last().expect("prompt"));
+        let loaders = graph
+            .as_object()
+            .expect("graph obj")
+            .values()
+            .filter(|node| node["class_type"] == "ControlNetLoader")
+            .count();
+        assert_eq!(loaders, 1, "shared Union file loads once: {graph}");
+        for (idx, (_, expected_type)) in batch.iter().enumerate() {
+            let type_node = &graph[format!("cn-type-{}", idx + 1)];
+            assert_eq!(
+                type_node["inputs"]["type"], *expected_type,
+                "SetUnionControlNetType matches ComfyUI UNION_CONTROLNET_TYPES"
+            );
+            assert_eq!(
+                type_node["inputs"]["control_net"],
+                json!(["cn-load-1", 0]),
+                "all slots share cn-load-1"
+            );
+        }
+    }
+    gacha_ids
+}
+
+fn assert_i2i_graph(graph: &Value) {
+    assert_eq!(
+        graph["resize"]["class_type"], "ImageScale",
+        "resize node inserted"
+    );
+    assert_eq!(
+        (
+            &graph["resize"]["inputs"]["upscale_method"],
+            &graph["resize"]["inputs"]["width"],
+            &graph["resize"]["inputs"]["height"],
+            &graph["encode"]["inputs"]["pixels"],
+        ),
+        (
+            &json!("lanczos"),
+            &json!(768),
+            &json!(1024),
+            &json!(["resize", 0])
+        ),
+        "resize parameters and VAEEncode wiring"
+    );
+    let loaders = graph
+        .as_object()
+        .expect("obj")
+        .values()
+        .filter(|n| n["class_type"] == "ControlNetLoader")
+        .count();
+    assert_eq!(loaders, 1, "img2img shares single ControlNetLoader");
+    assert_eq!(
+        (
+            &graph["cn-type-1"]["inputs"]["type"],
+            &graph["cn-type-2"]["inputs"]["type"],
+            &graph["cn-type-2"]["inputs"]["control_net"],
+        ),
+        (
+            &json!("openpose"),
+            &json!("depth"),
+            &json!(["cn-load-1", 0])
+        ),
+        "img2img ControlNet union wiring"
+    );
+}
+
+async fn assert_img2img_resize_controlnet_and_blank(
+    http: &reqwest::Client,
+    server: &Server,
+    painter: &Painter,
+    pose_id: i64,
+    depth_id: i64,
+) -> i64 {
+    let imported: Value = http
+        .post(server.url("/api/imports?name=base.png"))
+        .header("content-type", "image/png")
+        .body(png(512, 512, [40, 80, 120]))
+        .send()
+        .await
+        .expect("import")
+        .json()
+        .await
+        .expect("import json");
+    let src_id = imported["id"].as_i64().expect("src id");
+
+    let i2i_resp = http
+        .post(server.url("/api/img2img"))
+        .json(&json!({
+            "picture": src_id,
+            "model": "xl-one",
+            "positive": "1girl, sunset",
+            "negative": "blurry",
+            "denoise": 0.55,
+            "width": 768,
+            "height": 1024,
+            "count": 1,
+            "seed": 77,
+            "controlnets": [
+                slot("sdxl-union", "openpose", pose_id, 0.9, 0.0, 0.8),
+                slot("sdxl-union", "depth", depth_id, 0.65, 0.0, 0.8)
+            ]
+        }))
+        .send()
+        .await
+        .expect("img2img");
+    assert_eq!(i2i_resp.status(), 201, "img2img returns 201");
+    let i2i: Value = i2i_resp.json().await.expect("i2i json");
+    let i2i_done = wait_edit_done(http, server, i2i["id"].as_i64().expect("i2i id")).await;
+    let i2i_final_id = i2i_done["finals"][0]["id"].as_i64().expect("final id");
+    assert_eq!(i2i_done["finals"][0]["state"], "done", "img2img finished");
+
+    assert_i2i_graph(&painter.graph(painter.prompts().last().expect("i2i prompt")));
+
+    wait_blanked(painter, 3).await;
+    for bytes in painter.world().inputs.values() {
+        assert_eq!(
+            bytes.as_slice(),
+            image_desk::picture::blank().as_slice(),
+            "all uploaded inputs and control images are blanked once idle"
+        );
+    }
+
+    let history: Value = http
+        .get(server.url("/api/history?kind=edit"))
+        .send()
+        .await
+        .expect("history")
+        .json()
+        .await
+        .expect("history json");
+    let entry = &history["history"][0];
+    assert_eq!(
+        (
+            &entry["masked"],
+            &entry["strength"],
+            entry["controlnets"].as_array().expect("cns").len()
+        ),
+        (&json!(false), &json!(0.55), 2),
+        "img2img history records masked=false, strength, and controlnets"
+    );
+    i2i_final_id
+}
+
+async fn status_of(
+    http: &reqwest::Client,
+    server: &Server,
+    method: reqwest::Method,
+    path: &str,
+) -> u16 {
+    http.request(method, server.url(path))
+        .send()
+        .await
+        .expect("http status")
+        .status()
+        .as_u16()
+}
+
+async fn assert_control_images_gc(
+    http: &reqwest::Client,
+    server: &Server,
+    gacha_ids: &[i64],
+    i2i_final_id: i64,
+    pose_id: i64,
+    depth_id: i64,
+) {
+    use reqwest::Method;
+
+    let pose_resp = http
+        .post(server.url("/api/poses"))
+        .json(&json!({ "name": "Keep Depth", "depth_image": depth_id }))
+        .send()
+        .await
+        .expect("create pose");
+    assert_eq!(pose_resp.status(), 201, "create pose returns 201");
+    let saved_pose: Value = pose_resp.json().await.expect("pose json");
+    let saved_pose_id = saved_pose["id"].as_i64().expect("saved pose id");
+
+    let pose_path = format!("/api/control-images/{pose_id}");
+    let depth_path = format!("/api/control-images/{depth_id}");
+    assert_eq!(
+        status_of(http, server, Method::DELETE, &pose_path).await,
+        409,
+        "deleting referenced control image returns 409"
+    );
+    for gid in gacha_ids {
+        assert_eq!(
+            status_of(http, server, Method::DELETE, &format!("/api/gachas/{gid}")).await,
+            204,
+            "delete gacha returns 204"
+        );
+    }
+    assert_eq!(
+        status_of(
+            http,
+            server,
+            Method::DELETE,
+            &format!("/api/finals/{i2i_final_id}")
+        )
+        .await,
+        204,
+        "delete final returns 204"
+    );
+    assert_eq!(
+        status_of(http, server, Method::GET, &pose_path).await,
+        404,
+        "unreferenced control image GC'd after deleting all referencing orders"
+    );
+    assert_eq!(
+        status_of(http, server, Method::GET, &depth_path).await,
+        200,
+        "control image still referenced by saved pose survives"
+    );
+    assert_eq!(
+        status_of(
+            http,
+            server,
+            Method::DELETE,
+            &format!("/api/poses/{saved_pose_id}")
+        )
+        .await,
+        204,
+        "delete pose returns 204"
+    );
+    assert_eq!(
+        status_of(http, server, Method::GET, &depth_path).await,
+        404,
+        "control image GC'd after deleting sole referencing pose"
+    );
+}
+
+async fn assert_direct_control_image_delete(http: &reqwest::Client, server: &Server) {
+    use reqwest::Method;
+
+    let fresh: Value = http
+        .post(server.url("/api/control-images"))
+        .header("content-type", "image/png")
+        .body(png(32, 32, [9, 9, 9]))
+        .send()
+        .await
+        .expect("upload fresh")
+        .json()
+        .await
+        .expect("fresh json");
+    let path = format!("/api/control-images/{}", fresh["id"].as_i64().expect("id"));
+    assert_eq!(
+        status_of(http, server, Method::DELETE, &path).await,
+        204,
+        "delete unreferenced control image returns 204"
+    );
+    assert_eq!(
+        status_of(http, server, Method::DELETE, &path).await,
+        404,
+        "deleting already-deleted control image returns 404"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn union_all_seven_types_shared_loader_img2img_resize_blank_uploads_and_gc() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let painter = Painter::start(LISTS, false).await;
+    std::fs::write(home.path().join("catalog.yaml"), catalog()).expect("catalog");
+    let settings = home.path().join("config.yaml");
+    std::fs::write(
+        &settings,
+        format!(
+            "comfyui: {}\ncatalogs: [catalog.yaml]\nmanage_models: false\n",
+            painter.address
+        ),
+    )
+    .expect("settings");
+    let server = Server::start(home.path(), |command| {
+        command.arg("--config").arg(&settings);
+    });
+    let http = reqwest::Client::new();
+
+    let (pose_id, depth_id) = upload_control_images(&http, &server).await;
+    let gacha_ids = assert_all_seven_union_types(&http, &server, &painter, pose_id, depth_id).await;
+    let i2i_final_id =
+        assert_img2img_resize_controlnet_and_blank(&http, &server, &painter, pose_id, depth_id)
+            .await;
+    assert_control_images_gc(&http, &server, &gacha_ids, i2i_final_id, pose_id, depth_id).await;
+    assert_direct_control_image_delete(&http, &server).await;
 }

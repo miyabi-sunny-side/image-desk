@@ -144,5 +144,149 @@ describe("SDXL img2img", () => {
     await fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
     expect(img().getAttribute("src")).toBe(`/api/finals/${source.id}/picture`);
+    expect(img().alt).toBe("元の絵");
+    const viewerText =
+      document.querySelector("[data-viewer=final]")?.textContent ?? "";
+    expect(viewerText).toContain("差分 (img2img)");
+    expect(viewerText).toContain("プロンプト");
+    expect(viewerText).not.toContain("描き直し");
+  });
+
+  it("validates seed, uses novalidate, supports Ctrl+Enter submit, pose picker, and warns on empty ControlNet slot", async () => {
+    const desk = new FakeDesk();
+    desk.controlnets = [
+      {
+        id: "sdxl-union",
+        family: "sdxl",
+        name: "SDXL Union ProMax",
+        kind: "union",
+        types: ["openpose", "depth", "normal"],
+        available: true,
+        missing: [],
+      },
+    ];
+    desk.poses = [
+      {
+        id: 10,
+        name: "立ちポーズ",
+        reading: "たちぽーず",
+        pose_json: null,
+        tags: "standing, full body",
+        openpose_image: 31,
+        depth_image: 32,
+        normal_image: null,
+        preview_image: 31,
+        created: 1000,
+        updated: 1000,
+      },
+    ];
+    const source = desk.shelved("gacha", {
+      width: 1024,
+      height: 1344,
+      recipe: {
+        model: "tall-xl",
+        family: "sdxl",
+        positive: "1girl, park",
+        negative: "blurry",
+        settings: {
+          width: 1024,
+          height: 1344,
+          steps: 28,
+          cfg: 5,
+          sampler: "euler",
+          scheduler: "normal",
+        },
+        gacha: { cut: 0.25 },
+      },
+    });
+    await opened(desk);
+    await waitFor(() => expect(cell(source.id)).toBeTruthy());
+
+    await fireEvent.click(cell(source.id));
+    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    await handOn(viewer, "差分を作る (img2img)");
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "差分を作る (img2img)",
+    });
+    const formEl = dialog.querySelector("form#img2img-form") as HTMLFormElement;
+    expect(formEl.noValidate).toBe(true);
+
+    // Invalid seed disables submit and sets aria-invalid.
+    const seedInput = within(dialog).getByLabelText(
+      /シード/,
+    ) as HTMLInputElement;
+    const submitBtn = within(dialog).getByRole("button", {
+      name: "差分を作る",
+    }) as HTMLButtonElement;
+    for (const bad of ["abc", "-1", "1.5", "9007199254740991"]) {
+      await fireEvent.input(seedInput, { target: { value: bad } });
+      expect(seedInput.getAttribute("aria-invalid")).toBe("true");
+      expect(submitBtn.disabled).toBe(true);
+    }
+    await fireEvent.input(seedInput, { target: { value: "4242" } });
+    expect(seedInput.getAttribute("aria-invalid")).toBeNull();
+    expect(submitBtn.disabled).toBe(false);
+
+    // Adding an empty ControlNet slot blocks submit with explicit warning until removed or filled.
+    await fireEvent.click(
+      within(dialog).getByRole("button", { name: /スロットを追加/ }),
+    );
+    expect(submitBtn.disabled).toBe(true);
+    expect(dialog.textContent).toContain("制御画像が未選択");
+
+    // Pick a saved pose from ControlNetPanel -> replaces slots with OpenPose + Depth and links tags!
+    await fireEvent.click(
+      within(dialog).getByRole("button", { name: "保存済みポーズから選ぶ" }),
+    );
+    const poseModal = await screen.findByRole("dialog", {
+      name: "保存済みポーズから選ぶ",
+    });
+    await fireEvent.click(
+      await within(poseModal).findByRole("button", { name: /立ちポーズ/ }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "保存済みポーズから選ぶ" }),
+      ).toBeNull(),
+    );
+    expect(dialog.querySelector("[data-pose-tags]")?.textContent).toContain(
+      "standing, full body",
+    );
+    expect(submitBtn.disabled).toBe(false);
+
+    // Submit via Ctrl+Enter from the positive prompt textarea.
+    const promptInput = within(dialog).getByLabelText("プロンプト");
+    await fireEvent.keyDown(promptInput, { key: "Enter", ctrlKey: true });
+
+    await waitFor(() =>
+      expect(
+        desk.sent.some(
+          (one) => one.method === "POST" && one.path === "/api/img2img",
+        ),
+      ).toBe(true),
+    );
+    const posted = desk.sent.find(
+      (one) => one.method === "POST" && one.path === "/api/img2img",
+    );
+    expect(posted?.body).toMatchObject({
+      picture: source.id,
+      model: "tall-xl",
+      seed: 4242,
+      pose_id: 10,
+      apply_pose_tags: true,
+      controlnets: [
+        expect.objectContaining({
+          controlnet: "sdxl-union",
+          mode: "openpose",
+          image_id: 31,
+        }),
+        expect.objectContaining({
+          controlnet: "sdxl-union",
+          mode: "depth",
+          image_id: 32,
+        }),
+      ],
+    });
   });
 });

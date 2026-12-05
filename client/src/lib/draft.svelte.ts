@@ -4,12 +4,12 @@ import { tick } from "svelte";
 
 import {
   Refused,
-  type ControlNetSlot,
   type HistoryEntry,
   type Model,
   type Pose,
   type Recipe,
 } from "./api";
+import { poseControlNetSlots } from "./ControlNetPanel.svelte";
 import { write } from "./editing";
 import { feed } from "./feed.svelte";
 import { fields } from "./fields.svelte";
@@ -112,13 +112,18 @@ class Form {
       }
     }
     if (whole) {
+      const align16 = (side: number) =>
+        Math.min(2048, Math.max(256, Math.round(side / 16) * 16));
       // taken for its model, so that choosing it keeps the size
       this.draft = {
         ...this.draft,
         model: entry.model,
-        width: entry.width,
-        height: entry.height,
+        width: align16(entry.width),
+        height: align16(entry.height),
         count: entry.count,
+        ...(entry.controlnets !== undefined && entry.controlnets.length > 0
+          ? { controlnets: entry.controlnets.map((slot) => ({ ...slot })) }
+          : {}),
       };
       chooseModel(entry.model);
       this.errors =
@@ -144,52 +149,7 @@ class Form {
     if (currentFamily !== "sdxl" && sdxlModel !== undefined) {
       chooseModel(sdxlModel.id);
     }
-    const availableCns = models.controlnets.filter(
-      (cn) => cn.family === "sdxl" && cn.available,
-    );
-    const pickCn = (mode: "openpose" | "depth" | "normal") =>
-      availableCns.find((cn) => cn.types.includes(mode));
-
-    const slots: ControlNetSlot[] = [];
-    if (pose.openpose_image !== null) {
-      const cn = pickCn("openpose");
-      if (cn !== undefined) {
-        slots.push({
-          controlnet: cn.id,
-          mode: "openpose",
-          image_id: pose.openpose_image,
-          strength: 0.9,
-          start_percent: 0.0,
-          end_percent: 0.8,
-        });
-      }
-    }
-    if (pose.depth_image !== null) {
-      const cn = pickCn("depth");
-      if (cn !== undefined) {
-        slots.push({
-          controlnet: cn.id,
-          mode: "depth",
-          image_id: pose.depth_image,
-          strength: 0.65,
-          start_percent: 0.0,
-          end_percent: 0.8,
-        });
-      }
-    }
-    if (slots.length === 0 && pose.normal_image !== null) {
-      const cn = pickCn("normal");
-      if (cn !== undefined) {
-        slots.push({
-          controlnet: cn.id,
-          mode: "normal",
-          image_id: pose.normal_image,
-          strength: 0.75,
-          start_percent: 0.0,
-          end_percent: 0.8,
-        });
-      }
-    }
+    const slots = poseControlNetSlots(pose, models.controlnets);
     this.draft = {
       ...this.draft,
       controlnets: slots,
@@ -212,7 +172,8 @@ class Form {
     if (this.sending) {
       return false;
     }
-    const checked = check(this.draft, model);
+    const family = models.list.find((one) => one.id === model)?.family ?? null;
+    const checked = check(this.draft, model, family);
     if ("errors" in checked) {
       this.errors = checked.errors;
       this.refused = null;
@@ -222,18 +183,7 @@ class Form {
     this.refused = null;
     this.sending = true;
     try {
-      const family =
-        models.list.find((one) => one.id === model)?.family ?? null;
-      const asked =
-        family === "sdxl"
-          ? checked.asked
-          : {
-              ...checked.asked,
-              controlnets: undefined,
-              pose_id: undefined,
-              apply_pose_tags: undefined,
-            };
-      const gacha = await feed.ask(asked);
+      const gacha = await feed.ask(checked.asked);
       // what was asked for is shown, where the finished pictures were
       panels.views.gacha = "feed";
       void reveal(gacha.id);

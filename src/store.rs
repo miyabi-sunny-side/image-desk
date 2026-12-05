@@ -249,6 +249,89 @@ pub fn control_image_needed(conn: &Connection, image_id: i64) -> Result<bool> {
     )?)
 }
 
+/// Whether any order or saved pose references control image `image_id`.
+fn control_image_referenced(conn: &Connection, image_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM order_controlnets WHERE image_id = ?1) \
+         OR EXISTS (SELECT 1 FROM poses WHERE openpose_image = ?1 OR depth_image = ?1 \
+         OR normal_image = ?1 OR preview_image = ?1)",
+        [image_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Deletes an unreferenced control image `id` from the database.
+///
+/// # Errors
+///
+/// [`Refused::NotFound`] when it does not exist, [`Refused::Conflict`] when an order or pose
+/// still references it, or [`Refused::Failed`] when the database fails.
+pub fn delete_control_image(conn: &Connection, id: i64) -> Result<()> {
+    if control_image(conn, id)?.is_none() {
+        return Err(Refused::NotFound(format!("there is no control image {id}")));
+    }
+    if control_image_referenced(conn, id)? {
+        return Err(Refused::Conflict(format!(
+            "control image {id} is still referenced by an order or pose"
+        )));
+    }
+    conn.execute("DELETE FROM control_images WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// Deletes `control_images` rows that are referenced by neither `order_controlnets` nor `poses`.
+///
+/// When `candidates` is `Some`, only those IDs are considered (protecting freshly uploaded images
+/// sitting in an open form). When `older_than` is `Some`, only rows with `created < older_than`
+/// are pruned. Returns the IDs deleted so the caller can unlink their PNG files.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn prune_control_images(
+    conn: &Connection,
+    candidates: Option<&[i64]>,
+    older_than: Option<i64>,
+) -> Result<Vec<i64>> {
+    let mut pruned = Vec::new();
+    if let Some(ids) = candidates {
+        let mut seen = std::collections::HashSet::with_capacity(ids.len());
+        let mut del = conn.prepare(
+            "DELETE FROM control_images \
+             WHERE id = ?1 \
+             AND (?2 IS NULL OR created < ?2) \
+             AND NOT EXISTS (SELECT 1 FROM order_controlnets WHERE image_id = control_images.id) \
+             AND NOT EXISTS (SELECT 1 FROM poses WHERE openpose_image = control_images.id \
+                 OR depth_image = control_images.id OR normal_image = control_images.id \
+                 OR preview_image = control_images.id)",
+        )?;
+        for &id in ids {
+            if seen.insert(id) && del.execute(params![id, older_than])? > 0 {
+                pruned.push(id);
+            }
+        }
+    } else {
+        let mut find = conn.prepare(
+            "SELECT id FROM control_images \
+             WHERE (?1 IS NULL OR created < ?1) \
+             AND NOT EXISTS (SELECT 1 FROM order_controlnets WHERE image_id = control_images.id) \
+             AND NOT EXISTS (SELECT 1 FROM poses WHERE openpose_image = control_images.id \
+                 OR depth_image = control_images.id OR normal_image = control_images.id \
+                 OR preview_image = control_images.id)",
+        )?;
+        let ids: Vec<i64> = find
+            .query_map([older_than], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut del = conn.prepare("DELETE FROM control_images WHERE id = ?1")?;
+        for id in ids {
+            if del.execute([id])? > 0 {
+                pruned.push(id);
+            }
+        }
+    }
+    Ok(pruned)
+}
+
 /// Inserts `ControlNet` slots for `order`, verifying each `image_id` exists in `control_images`.
 fn insert_controlnets(tx: &Connection, order: i64, slots: &[ControlNetSlot]) -> Result<()> {
     if slots.is_empty() {
@@ -571,6 +654,51 @@ pub fn cancel(conn: &Connection, ids: &[i64], now: i64) -> Result<Vec<i64>> {
     Ok(cancelled)
 }
 
+/// Jobs removed by [`delete_with_pruned`] alongside any unreferenced `control_images` pruned
+/// with their deleted orders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deleted {
+    pub jobs: Vec<(i64, Kind)>,
+    pub control_images: Vec<i64>,
+}
+
+/// Takes jobs `ids` out, with the orders left without a job and any `control_images` they alone
+/// referenced, and answers with the deleted jobs and pruned control image ids.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn delete_with_pruned(conn: &mut Connection, ids: &[i64]) -> Result<Deleted> {
+    let tx = conn.transaction()?;
+    let mut jobs = Vec::new();
+    {
+        let mut take = tx.prepare("DELETE FROM jobs WHERE id = ?1 RETURNING kind")?;
+        for id in ids {
+            if let Some(kind) = take.query_row([id], |row| named(row, "kind")).optional()? {
+                jobs.push((*id, kind));
+            }
+        }
+    }
+    let candidates: Vec<i64> = {
+        let mut find = tx.prepare(
+            "SELECT DISTINCT c.image_id FROM order_controlnets c \
+             WHERE NOT EXISTS (SELECT 1 FROM jobs j WHERE j.order_id = c.order_id)",
+        )?;
+        find.query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    tx.execute(
+        "DELETE FROM orders WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE order_id = orders.id)",
+        [],
+    )?;
+    let control_images = prune_control_images(&tx, Some(&candidates), None)?;
+    tx.commit()?;
+    Ok(Deleted {
+        jobs,
+        control_images,
+    })
+}
+
 /// Takes jobs `ids` out, with the orders left without a job, and answers with those that were
 /// there and what each drew.
 ///
@@ -578,22 +706,7 @@ pub fn cancel(conn: &Connection, ids: &[i64], now: i64) -> Result<Vec<i64>> {
 ///
 /// [`Refused::Failed`] when the database fails.
 pub fn delete(conn: &mut Connection, ids: &[i64]) -> Result<Vec<(i64, Kind)>> {
-    let tx = conn.transaction()?;
-    let mut deleted = Vec::new();
-    {
-        let mut take = tx.prepare("DELETE FROM jobs WHERE id = ?1 RETURNING kind")?;
-        for id in ids {
-            if let Some(kind) = take.query_row([id], |row| named(row, "kind")).optional()? {
-                deleted.push((*id, kind));
-            }
-        }
-    }
-    tx.execute(
-        "DELETE FROM orders WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE order_id = orders.id)",
-        [],
-    )?;
-    tx.commit()?;
-    Ok(deleted)
+    Ok(delete_with_pruned(conn, ids)?.jobs)
 }
 
 /// What the job last given to `ComfyUI` had it hold (the models of a family, or a tool), if

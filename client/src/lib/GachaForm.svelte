@@ -300,8 +300,13 @@
         <ControlNetPanel
           bind:slots={form.draft.controlnets}
           prefix="gacha-cn"
+          targetWidth={form.draft.width}
+          targetHeight={form.draft.height}
           onpickpose={() => void openPosePicker()}
         />
+        {#if form.errors.controlnets !== undefined}
+          <p class="error" role="alert">{form.errors.controlnets}</p>
+        {/if}
       </section>
     {/if}
     <section class="card" aria-labelledby="output-title">

@@ -2,7 +2,8 @@
   // How a picture was made: a gacha's recipe, an edit's with the pictures it was made from, the
   // work of a tool on its picture, or the name and size of a picture brought. The pictures it was
   // made from open on asking.
-  import { finalSmall, type Final, type Recipe } from "./api";
+  import { controlImageUrl, finalSmall, type Final, type Recipe } from "./api";
+  import { CONTROLNET_TYPE_LABELS } from "./ControlNetPanel.svelte";
   import { models } from "./models.svelte";
   import { sizeOf } from "./shelf";
   import { WORKS } from "./tools";
@@ -29,6 +30,10 @@
         : (models.list.find((one) => one.id === recipe.model)?.name ??
           recipe.model),
   );
+
+  function controlnetName(id: string): string {
+    return models.controlnets.find((one) => one.id === id)?.name ?? id;
+  }
 </script>
 
 {#snippet source(input: number, label: string, number: number | null)}
@@ -116,10 +121,39 @@
       <dd>前半 {Math.round(recipe.gacha.cut * 100)}% で打ち切り</dd>
     {/if}
     {#if recipe.strength !== undefined}
-      <dt>描き直し</dt>
-      <dd>強さ {recipe.strength}</dd>
+      {#if recipe.masked === false}
+        <dt>差分 (img2img)</dt>
+        <dd>変化の強さ {recipe.strength}</dd>
+      {:else}
+        <dt>描き直し</dt>
+        <dd>強さ {recipe.strength}</dd>
+      {/if}
     {/if}
-    <dt>{recipe.gacha === null ? "指示" : "プロンプト"}</dt>
+    {#if recipe.controlnets !== undefined && recipe.controlnets.length > 0}
+      <dt>ControlNet</dt>
+      <dd>
+        <ul class="controlnets" aria-label="使用した ControlNet">
+          {#each recipe.controlnets as slot, index (index)}
+            <li>
+              <img
+                class="cn-thumb"
+                src={controlImageUrl(slot.image_id)}
+                alt={`制御画像 #${slot.image_id}`}
+                loading="lazy"
+              />
+              <span class="cn-detail">
+                {controlnetName(slot.controlnet)}（{CONTROLNET_TYPE_LABELS[
+                  slot.mode
+                ] ?? slot.mode}）· 強度 {slot.strength} · {slot.start_percent}〜{slot.end_percent}
+              </span>
+            </li>
+          {/each}
+        </ul>
+      </dd>
+    {/if}
+    <dt>
+      {recipe.gacha === null && recipe.masked !== false ? "指示" : "プロンプト"}
+    </dt>
     <dd class="prompt">{recipe.positive}</dd>
     {#if recipe.negative.trim() !== ""}
       <dt>ネガティブ</dt>
@@ -193,4 +227,30 @@
     font-size: var(--fs-xs)
     font-weight: 600
     text-align: center
+
+  .controlnets
+    display: flex
+    flex-direction: column
+    gap: var(--sp-1)
+    margin: 0
+    padding: 0
+    list-style: none
+
+    li
+      display: flex
+      align-items: center
+      gap: var(--sp-2)
+
+  .cn-thumb
+    width: 32px
+    height: 32px
+    flex: 0 0 32px
+    object-fit: cover
+    border: 1px solid var(--c-border)
+    border-radius: var(--radius-sm)
+    background: var(--c-wash-base)
+
+  .cn-detail
+    font-size: var(--fs-xs)
+    font-variant-numeric: tabular-nums
 </style>

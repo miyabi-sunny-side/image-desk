@@ -193,7 +193,7 @@ async fn import_pose(
 
     let mut name = query.name.unwrap_or_default();
     let mut tags = query.tags.unwrap_or_default();
-    let mut images: Vec<(String, crate::picture::Imported)> = Vec::new();
+    let mut images: Vec<(String, crate::picture::Normalized)> = Vec::new();
 
     if ct_lower.starts_with("multipart/form-data") {
         let mut multipart = Multipart::from_request(request, &desk)
@@ -221,7 +221,7 @@ async fn import_pose(
                     if name.is_empty() {
                         name = stem_of(&fname);
                     }
-                    let kept = crate::picture::imported(&data)
+                    let kept = crate::picture::normalized(&data)
                         .map_err(|e| bad(format!("{fname}: {e}")))?;
                     images.push((fname, kept));
                 }
@@ -243,7 +243,7 @@ async fn import_pose(
             if name.is_empty() {
                 name = stem_of(&fname);
             }
-            let kept = crate::picture::imported(&body).map_err(bad)?;
+            let kept = crate::picture::normalized(&body).map_err(bad)?;
             images.push((fname, kept));
         }
     } else {

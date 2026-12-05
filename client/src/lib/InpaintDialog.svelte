@@ -5,6 +5,7 @@
   // of SDXL. The mask stays while the dialog does, to ask again on other terms.
   import { askInpaint, finalPicture, type Final } from "./api";
   import { feed } from "./feed.svelte";
+  import GuidedRange from "./GuidedRange.svelte";
   import Icon from "./Icon.svelte";
   import {
     coverage,
@@ -51,6 +52,12 @@
   const chosen = $derived(
     sdxl.find((one) => one.id === model)?.id ?? sdxl[0]?.id ?? null,
   );
+  const INPAINT_STRENGTH_PRESETS = [
+    { label: "弱め", value: 0.5 },
+    { label: "標準", value: 0.75 },
+    { label: "強め", value: 0.85 },
+  ] as const;
+
   let strength = $state(0.75);
   let count = $state(2);
   let seed = $state<number | null>(null);
@@ -416,16 +423,20 @@
               {/each}
             </select>
           </label>
-          <label class="range">
-            <span>描き直しの強さ <span class="value">{strength}</span></span>
-            <input
-              type="range"
-              min="0.05"
-              max="1"
-              step="0.05"
-              bind:value={strength}
-            />
-          </label>
+          <GuidedRange
+            id="inpaint-strength"
+            label="描き直しの強さ"
+            value={strength}
+            min={0.05}
+            max={1.0}
+            step={0.05}
+            recMin={0.45}
+            recMax={0.85}
+            presets={INPAINT_STRENGTH_PRESETS}
+            onchange={(next) => {
+              strength = next;
+            }}
+          />
           <div class="more">
             <label class="field">
               <span class="label">枚数</span>

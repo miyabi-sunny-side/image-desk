@@ -537,7 +537,9 @@
             class="checker"
             src={finalPicture(original && source !== null ? source : final.id)}
             alt={original && source !== null
-              ? "描き直す前の絵"
+              ? final.recipe?.masked === false
+                ? "元の絵"
+                : "描き直す前の絵"
               : `${markOf(final, models.list)} seed ${final.seed}`}
             width={sizeOf(final).width}
             height={sizeOf(final).height}

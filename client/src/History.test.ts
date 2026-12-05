@@ -229,4 +229,120 @@ describe("the history of the prompts", () => {
     await openHistory();
     expect(router.screen).toBe("gacha");
   });
+
+  it("restores an img2img history entry into Img2ImgDialog without routing to EditForm or losing SDXL settings", async () => {
+    const desk = new FakeDesk();
+    desk.controlnets = [
+      {
+        id: "sdxl-union",
+        family: "sdxl",
+        name: "SDXL Union ProMax",
+        kind: "union",
+        types: ["openpose", "depth"],
+        available: true,
+        missing: [],
+      },
+    ];
+    const source = desk.shelved("gacha", { width: 1024, height: 1344 });
+    desk.history.push({
+      id: 90,
+      kind: "edit",
+      inputs: [source.id],
+      positive: "1girl, sunset, rooftop",
+      negative: "lowres, watermark",
+      model: "tall-xl",
+      width: 832,
+      height: 1216,
+      count: 3,
+      seed: 123,
+      uses: 1,
+      first_used: Date.now() - 5000,
+      last_used: Date.now() - 5000,
+      gacha: null,
+      picture: null,
+      strength: 0.45,
+      masked: false,
+      controlnets: [
+        {
+          controlnet: "sdxl-union",
+          mode: "openpose",
+          image_id: 55,
+          strength: 0.9,
+          start_percent: 0.0,
+          end_percent: 0.8,
+        },
+      ],
+    });
+    await opened(desk);
+    await fireEvent.keyDown(document.body, { key: "r", ctrlKey: true });
+    const modal = await screen.findByRole("dialog", { name: "プロンプト履歴" });
+    await fireEvent.click(within(modal).getByRole("button", { name: "加工" }));
+    await waitFor(() => expect(shown()).toEqual(["1girl, sunset, rooftop"]));
+
+    await fireEvent.keyDown(search(), { key: "Enter" });
+    const dialog = await screen.findByRole("dialog", {
+      name: "差分を作る (img2img)",
+    });
+    expect(router.screen).not.toBe("edit");
+    expect(
+      (within(dialog).getByLabelText("モデル") as HTMLSelectElement).value,
+    ).toBe("tall-xl");
+    expect(
+      (within(dialog).getByLabelText("プロンプト") as HTMLTextAreaElement)
+        .value,
+    ).toBe("1girl, sunset, rooftop");
+    expect(
+      (within(dialog).getByLabelText("ネガティブ") as HTMLTextAreaElement)
+        .value,
+    ).toBe("lowres, watermark");
+    expect(
+      (
+        within(dialog).getByLabelText(
+          "変化の強さ (denoise)",
+        ) as HTMLInputElement
+      ).value,
+    ).toBe("0.45");
+    expect(
+      (within(dialog).getByLabelText("枚数") as HTMLInputElement).value,
+    ).toBe("3");
+    expect(dialog.querySelectorAll("[data-cn-slot]").length).toBe(1);
+  });
+
+  it("falls back to GachaForm (never EditForm) when restoring an img2img history entry whose source picture was deleted", async () => {
+    const desk = new FakeDesk();
+    desk.history.push({
+      id: 91,
+      kind: "edit",
+      inputs: [99999],
+      positive: "1girl, winter coat",
+      negative: "blurry",
+      model: "tall-xl",
+      width: 832,
+      height: 1216,
+      count: 4,
+      seed: 10,
+      uses: 1,
+      first_used: Date.now() - 3000,
+      last_used: Date.now() - 3000,
+      gacha: null,
+      picture: null,
+      strength: 0.6,
+      masked: false,
+    });
+    await opened(desk);
+    await fireEvent.keyDown(document.body, { key: "r", ctrlKey: true });
+    const modal = await screen.findByRole("dialog", { name: "プロンプト履歴" });
+    await fireEvent.click(within(modal).getByRole("button", { name: "加工" }));
+    await waitFor(() => expect(shown()).toEqual(["1girl, winter coat"]));
+
+    await fireEvent.keyDown(search(), { key: "Enter" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(models.chosen).toBe("tall-xl"));
+    expect(router.screen).toBe("gacha");
+    expect(form.draft.positive).toBe("1girl, winter coat");
+    expect(form.draft.negative).toBe("blurry");
+    expect([form.draft.width, form.draft.height, form.draft.count]).toEqual([
+      832, 1216, 4,
+    ]);
+  });
 });

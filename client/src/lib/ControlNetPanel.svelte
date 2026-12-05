@@ -1,8 +1,14 @@
 <script lang="ts" module>
-  import type { ControlNetType } from "./api";
+  import type {
+    ControlNetModel,
+    ControlNetSlot,
+    ControlNetType,
+    Pose,
+  } from "./api";
   import type { RangePreset } from "./GuidedRange.svelte";
 
   export const MAX_CONTROLNET_SLOTS = 4;
+  export const CONTROL_ASPECT_THRESHOLD = 1.25;
 
   export const CONTROLNET_TYPE_LABELS: Record<ControlNetType, string> = {
     openpose: "OpenPose",
@@ -40,9 +46,9 @@
         recMin: 0.5,
         recMax: 0.75,
         presets: [
-          { label: "弱め", value: 0.45 },
+          { label: "弱め", value: 0.5 },
           { label: "標準", value: 0.65 },
-          { label: "強め", value: 0.8 },
+          { label: "強め", value: 0.75 },
         ],
       };
     }
@@ -53,25 +59,126 @@
       presets: [
         { label: "弱め", value: 0.5 },
         { label: "標準", value: 0.75 },
-        { label: "強め", value: 0.95 },
+        { label: "強め", value: 0.85 },
       ],
     };
   }
+
+  export const END_PERCENT_REC_MIN = 0.5;
+  export const END_PERCENT_REC_MAX = 1.0;
 
   export const END_PERCENT_PRESETS: readonly RangePreset[] = [
     { label: "序盤のみ", value: 0.5 },
     { label: "標準", value: 0.8 },
     { label: "最後まで", value: 1.0 },
   ];
+
+  /** Picks the next `(controlnet, mode)` pair for a newly added slot, scanning all installed
+   * models so multi-single-model setups pick an unused mode on the second model too. */
+  export function pickNextControlNet(
+    installed: readonly ControlNetModel[],
+    existing: readonly ControlNetSlot[],
+  ): { controlnet: string; mode: ControlNetType } | null {
+    if (installed.length === 0) {
+      return null;
+    }
+    const usedModes = new Set(existing.map((s) => s.mode));
+    for (const cn of installed) {
+      const unused = cn.types.find((t) => !usedModes.has(t));
+      if (unused !== undefined) {
+        return { controlnet: cn.id, mode: unused };
+      }
+    }
+    const first = installed[0];
+    return { controlnet: first.id, mode: first.types[0] };
+  }
+
+  /** Builds ControlNet slots from a saved 3D pose using available SDXL ControlNet models. */
+  export function poseControlNetSlots(
+    pose: Pose,
+    controlnets: readonly ControlNetModel[],
+  ): ControlNetSlot[] {
+    const availableCns = controlnets.filter(
+      (cn) => cn.family === "sdxl" && cn.available,
+    );
+    const pickCn = (mode: "openpose" | "depth" | "normal") =>
+      availableCns.find((cn) => cn.types.includes(mode));
+
+    const slots: ControlNetSlot[] = [];
+    if (pose.openpose_image !== null) {
+      const cn = pickCn("openpose");
+      if (cn !== undefined) {
+        slots.push({
+          controlnet: cn.id,
+          mode: "openpose",
+          image_id: pose.openpose_image,
+          strength: 0.9,
+          start_percent: 0.0,
+          end_percent: 0.8,
+        });
+      }
+    }
+    if (pose.depth_image !== null) {
+      const cn = pickCn("depth");
+      if (cn !== undefined) {
+        slots.push({
+          controlnet: cn.id,
+          mode: "depth",
+          image_id: pose.depth_image,
+          strength: 0.65,
+          start_percent: 0.0,
+          end_percent: 0.8,
+        });
+      }
+    }
+    if (slots.length === 0 && pose.normal_image !== null) {
+      const cn = pickCn("normal");
+      if (cn !== undefined) {
+        slots.push({
+          controlnet: cn.id,
+          mode: "normal",
+          image_id: pose.normal_image,
+          strength: 0.75,
+          start_percent: 0.0,
+          end_percent: 0.8,
+        });
+      }
+    }
+    return slots;
+  }
+
+  /** Whether a control image aspect ratio diverges from the target output size by > 25%. */
+  export function controlAspectMismatch(
+    imgW: number,
+    imgH: number,
+    targetW: number | null | undefined,
+    targetH: number | null | undefined,
+  ): boolean {
+    if (
+      imgW <= 0 ||
+      imgH <= 0 ||
+      targetW === null ||
+      targetW === undefined ||
+      targetH === null ||
+      targetH === undefined ||
+      targetW <= 0 ||
+      targetH <= 0
+    ) {
+      return false;
+    }
+    const imgRatio = imgW / imgH;
+    const outRatio = targetW / targetH;
+    return (
+      Math.max(imgRatio / outRatio, outRatio / imgRatio) >
+      CONTROL_ASPECT_THRESHOLD
+    );
+  }
 </script>
 
 <script lang="ts">
-  import {
-    controlImageUrl,
-    uploadControlImage,
-    type ControlNetModel,
-    type ControlNetSlot,
-  } from "./api";
+  import { untrack } from "svelte";
+
+  import { controlImageUrl, uploadControlImage } from "./api";
   import GuidedRange from "./GuidedRange.svelte";
   import { models } from "./models.svelte";
 
@@ -80,12 +187,16 @@
     available,
     disabled = false,
     prefix = "cn",
+    targetWidth = null,
+    targetHeight = null,
     onpickpose,
   }: {
     slots?: ControlNetSlot[];
     available?: ControlNetModel[];
     disabled?: boolean;
     prefix?: string;
+    targetWidth?: number | null;
+    targetHeight?: number | null;
     onpickpose?: () => void;
   } = $props();
 
@@ -96,12 +207,39 @@
   const configuredCount = $derived(
     slots.filter((slot) => slot.image_id > 0).length,
   );
+  const hasMissingImage = $derived(slots.some((slot) => slot.image_id <= 0));
 
-  let uploadingIndex = $state<number | null>(null);
+  let nextSlotKey = 1;
+  let keys = $state<number[]>(untrack(() => slots.map(() => nextSlotKey++)));
+  let ownWrite = false;
+  let initialized = false;
+
+  $effect.pre(() => {
+    const current = slots;
+    const len = current.length;
+    if (!initialized) {
+      initialized = true;
+      return;
+    }
+    if (ownWrite) {
+      ownWrite = false;
+      return;
+    }
+    keys = Array.from({ length: len }, () => nextSlotKey++);
+  });
+
+  let uploadingKeys = $state<number[]>([]);
   let uploadError = $state<string | null>(null);
+  let imageSizes = $state<Record<number, { width: number; height: number }>>(
+    {},
+  );
 
   function modelOf(id: string): ControlNetModel | undefined {
     return allControlnets.find((cn) => cn.id === id);
+  }
+
+  function isUploading(key: number): boolean {
+    return uploadingKeys.includes(key);
   }
 
   function addSlot() {
@@ -112,17 +250,19 @@
     ) {
       return;
     }
-    const first = installed[0];
-    // If slot 1 is already OpenPose and Depth is available, default slot 2 to Depth.
-    const usedModes = new Set(slots.map((s) => s.mode));
-    const preferredMode =
-      first.types.find((t) => !usedModes.has(t)) ?? first.types[0];
-    const guide = strengthGuide(preferredMode);
+    const next = pickNextControlNet(installed, slots);
+    if (next === null) {
+      return;
+    }
+    const guide = strengthGuide(next.mode);
+    const key = nextSlotKey++;
+    keys = [...keys, key];
+    ownWrite = true;
     slots = [
       ...slots,
       {
-        controlnet: first.id,
-        mode: preferredMode,
+        controlnet: next.controlnet,
+        mode: next.mode,
         image_id: 0,
         strength: guide.initial,
         start_percent: 0.0,
@@ -131,19 +271,43 @@
     ];
   }
 
-  function removeSlot(index: number) {
+  function removeSlot(key: number) {
+    const index = keys.indexOf(key);
+    if (index === -1) {
+      return;
+    }
+    keys = keys.filter((_, i) => i !== index);
+    uploadingKeys = uploadingKeys.filter((k) => k !== key);
+    ownWrite = true;
     slots = slots.filter((_, i) => i !== index);
   }
 
-  function updateSlot(index: number, patch: Partial<ControlNetSlot>) {
+  function clearSlots() {
+    if (disabled || slots.length === 0) {
+      return;
+    }
+    keys = [];
+    uploadingKeys = [];
+    uploadError = null;
+    ownWrite = true;
+    slots = [];
+  }
+
+  function updateSlotByKey(key: number, patch: Partial<ControlNetSlot>) {
+    const index = keys.indexOf(key);
+    if (index === -1) {
+      return;
+    }
+    ownWrite = true;
     slots = slots.map((slot, i) =>
       i === index ? { ...slot, ...patch } : slot,
     );
   }
 
-  function changeModel(index: number, id: string) {
+  function changeModel(key: number, id: string) {
     const cn = modelOf(id);
-    if (cn === undefined) {
+    const index = keys.indexOf(key);
+    if (cn === undefined || index === -1) {
       return;
     }
     const current = slots[index];
@@ -151,58 +315,90 @@
       ? current.mode
       : cn.types[0];
     const guide = strengthGuide(nextMode);
-    updateSlot(index, {
+    updateSlotByKey(key, {
       controlnet: id,
       mode: nextMode,
       ...(nextMode !== current.mode ? { strength: guide.initial } : {}),
     });
   }
 
-  function changeMode(index: number, mode: ControlNetType) {
+  function changeMode(key: number, mode: ControlNetType) {
     const guide = strengthGuide(mode);
-    updateSlot(index, { mode, strength: guide.initial });
+    updateSlotByKey(key, { mode, strength: guide.initial });
   }
 
-  async function handleFile(index: number, file: File | undefined) {
-    if (file === undefined) {
+  async function handleFile(key: number, file: File | undefined) {
+    if (file === undefined || !keys.includes(key)) {
       return;
     }
     uploadError = null;
-    uploadingIndex = index;
+    if (!uploadingKeys.includes(key)) {
+      uploadingKeys = [...uploadingKeys, key];
+    }
     try {
       const saved = await uploadControlImage(file);
-      updateSlot(index, { image_id: saved.id });
+      if (saved.width > 0 && saved.height > 0) {
+        imageSizes = {
+          ...imageSizes,
+          [saved.id]: { width: saved.width, height: saved.height },
+        };
+      }
+      // Guard against slot deletion or external replacement while upload was in flight.
+      if (keys.includes(key)) {
+        updateSlotByKey(key, { image_id: saved.id });
+      }
     } catch (error) {
-      uploadError = `画像を読み込めませんでした: ${error instanceof Error ? error.message : String(error)}`;
+      if (keys.includes(key)) {
+        uploadError = `画像を読み込めませんでした: ${error instanceof Error ? error.message : String(error)}`;
+      }
     } finally {
-      uploadingIndex = null;
+      uploadingKeys = uploadingKeys.filter((k) => k !== key);
     }
   }
 
-  function onFileInput(index: number, event: Event) {
+  function onFileInput(key: number, event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     input.value = "";
-    void handleFile(index, file);
+    void handleFile(key, file);
   }
 
-  function onDrop(index: number, event: DragEvent) {
+  function onDrop(key: number, event: DragEvent) {
     event.preventDefault();
     if (disabled) {
       return;
     }
     const file = event.dataTransfer?.files?.[0];
-    void handleFile(index, file);
+    void handleFile(key, file);
+  }
+
+  function onImageLoad(imageId: number, event: Event) {
+    const img = event.currentTarget as HTMLImageElement;
+    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+      const known = imageSizes[imageId];
+      if (
+        known === undefined ||
+        known.width !== img.naturalWidth ||
+        known.height !== img.naturalHeight
+      ) {
+        imageSizes = {
+          ...imageSizes,
+          [imageId]: { width: img.naturalWidth, height: img.naturalHeight },
+        };
+      }
+    }
   }
 </script>
 
 <details class="fold controlnet-fold" data-fold="controlnet">
   <summary>
     ControlNet（ポーズ・構図）
-    {#if configuredCount > 0}
+    {#if slots.length > 0 && hasMissingImage}
+      <span class="filled warn"
+        >{configuredCount}/{slots.length}件（未選択あり）</span
+      >
+    {:else if configuredCount > 0}
       <span class="filled">{configuredCount}件</span>
-    {:else if slots.length > 0}
-      <span class="filled">{slots.length}枠</span>
     {/if}
   </summary>
 
@@ -211,45 +407,67 @@
       <p class="cn-empty">
         ControlNet 未導入（SDXL 用 ControlNet モデルを導入すると利用できます）
       </p>
-    {:else}
-      {#if uploadError !== null}
-        <p class="cn-error" role="alert">{uploadError}</p>
-      {/if}
+    {/if}
 
-      {#each slots as slot, index (index)}
-        {@const cn = modelOf(slot.controlnet)}
-        {@const guide = strengthGuide(slot.mode)}
-        <div class="cn-slot" data-cn-slot={index}>
-          <div class="cn-slot-head">
-            <span class="cn-slot-title">スロット {index + 1}</span>
-            <button
-              type="button"
-              class="btn small danger"
-              {disabled}
-              onclick={() => removeSlot(index)}
-            >
-              削除
-            </button>
-          </div>
+    {#if uploadError !== null}
+      <p class="cn-error" role="alert">{uploadError}</p>
+    {/if}
 
-          <div
-            class="cn-drop"
-            role="group"
-            aria-label={`スロット ${index + 1} の制御画像`}
-            ondragover={(event) => event.preventDefault()}
-            ondrop={(event) => onDrop(index, event)}
+    {#each slots as slot, index (keys[index] ?? index)}
+      {@const key = keys[index] ?? index}
+      {@const cn = modelOf(slot.controlnet)}
+      {@const guide = strengthGuide(slot.mode)}
+      {@const uploading = isUploading(key)}
+      {@const imgSize =
+        slot.image_id > 0 ? imageSizes[slot.image_id] : undefined}
+      {@const aspectWarn =
+        imgSize !== undefined &&
+        controlAspectMismatch(
+          imgSize.width,
+          imgSize.height,
+          targetWidth,
+          targetHeight,
+        )}
+      <div class="cn-slot" data-cn-slot={index}>
+        <div class="cn-slot-head">
+          <span class="cn-slot-title">スロット {index + 1}</span>
+          <button
+            type="button"
+            class="btn small danger"
+            {disabled}
+            onclick={() => removeSlot(key)}
           >
-            {#if slot.image_id > 0}
-              <img
-                class="cn-preview"
-                src={controlImageUrl(slot.image_id)}
-                alt={`制御画像 #${slot.image_id}`}
-              />
-            {:else}
-              <div class="cn-placeholder">画像なし</div>
-            {/if}
+            削除
+          </button>
+        </div>
+
+        {#if cn === undefined || !cn.available}
+          <p class="cn-warn" role="status">
+            このスロットの ControlNet
+            モデルは未導入です（別のモデルを選ぶか削除してください）
+          </p>
+        {/if}
+
+        <div
+          class="cn-drop"
+          role="group"
+          aria-label={`スロット ${index + 1} の制御画像`}
+          ondragover={(event) => event.preventDefault()}
+          ondrop={(event) => onDrop(key, event)}
+        >
+          {#if slot.image_id > 0}
+            <img
+              class="cn-preview"
+              src={controlImageUrl(slot.image_id)}
+              alt={`制御画像 #${slot.image_id}`}
+              onload={(event) => onImageLoad(slot.image_id, event)}
+            />
+          {:else}
+            <div class="cn-placeholder">画像なし</div>
+          {/if}
+          {#if installed.length > 0}
             <label class="btn small cn-file-label">
-              {#if uploadingIndex === index}
+              {#if uploading}
                 送信中…
               {:else if slot.image_id > 0}
                 画像を変更
@@ -260,144 +478,173 @@
                 type="file"
                 accept="image/png,image/jpeg,image/webp"
                 class="sr-only"
-                disabled={disabled || uploadingIndex === index}
-                onchange={(event) => onFileInput(index, event)}
+                disabled={disabled || uploading}
+                onchange={(event) => onFileInput(key, event)}
               />
             </label>
+          {/if}
+        </div>
+
+        {#if slot.image_id <= 0}
+          <p class="cn-warn" role="status" data-cn-missing-image>
+            制御画像が未選択です（画像を選ぶかスロットを削除してください）
+          </p>
+        {:else if aspectWarn && imgSize !== undefined}
+          <p class="cn-warn" role="status" data-cn-aspect-warn>
+            制御画像（{imgSize.width}×{imgSize.height}）と出力サイズ（{targetWidth}×{targetHeight}）の縦横比が大きく異なります。中央トリミングで端が切れる場合があります。
+          </p>
+        {/if}
+
+        <div class="cn-selects">
+          <div class="cn-field">
+            <label class="cn-label" for={`${prefix}-model-${index}`}
+              >ControlNet モデル</label
+            >
+            <select
+              id={`${prefix}-model-${index}`}
+              disabled={disabled || installed.length === 0}
+              value={slot.controlnet}
+              onchange={(event) =>
+                changeModel(
+                  key,
+                  (event.currentTarget as HTMLSelectElement).value,
+                )}
+            >
+              {#if cn === undefined}
+                <option value={slot.controlnet} disabled>
+                  {slot.controlnet}（未導入）
+                </option>
+              {/if}
+              {#each allControlnets as one (one.id)}
+                <option value={one.id} disabled={!one.available}>
+                  {one.name}{one.available ? "" : "（未導入）"}
+                </option>
+              {/each}
+            </select>
           </div>
 
-          <div class="cn-selects">
+          {#if cn?.kind === "union"}
             <div class="cn-field">
-              <label class="cn-label" for={`${prefix}-model-${index}`}
-                >ControlNet モデル</label
+              <label class="cn-label" for={`${prefix}-mode-${index}`}
+                >種別</label
               >
               <select
-                id={`${prefix}-model-${index}`}
-                {disabled}
-                value={slot.controlnet}
+                id={`${prefix}-mode-${index}`}
+                disabled={disabled || installed.length === 0}
+                value={slot.mode}
                 onchange={(event) =>
-                  changeModel(
-                    index,
-                    (event.currentTarget as HTMLSelectElement).value,
+                  changeMode(
+                    key,
+                    (event.currentTarget as HTMLSelectElement)
+                      .value as ControlNetType,
                   )}
               >
-                {#each allControlnets as one (one.id)}
-                  <option value={one.id} disabled={!one.available}>
-                    {one.name}{one.available ? "" : "（未導入）"}
+                {#each cn.types as mode (mode)}
+                  <option value={mode}>
+                    {CONTROLNET_TYPE_LABELS[mode] ?? mode}
                   </option>
                 {/each}
               </select>
             </div>
-
-            {#if cn?.kind === "union"}
-              <div class="cn-field">
-                <label class="cn-label" for={`${prefix}-mode-${index}`}
-                  >種別</label
-                >
-                <select
-                  id={`${prefix}-mode-${index}`}
-                  {disabled}
-                  value={slot.mode}
-                  onchange={(event) =>
-                    changeMode(
-                      index,
-                      (event.currentTarget as HTMLSelectElement)
-                        .value as ControlNetType,
-                    )}
-                >
-                  {#each cn.types as mode (mode)}
-                    <option value={mode}>
-                      {CONTROLNET_TYPE_LABELS[mode] ?? mode}
-                    </option>
-                  {/each}
-                </select>
-              </div>
-            {:else if cn !== undefined}
-              <p class="cn-mode-fixed">
-                種別: {CONTROLNET_TYPE_LABELS[slot.mode] ?? slot.mode}
-              </p>
-            {/if}
-          </div>
-
-          <GuidedRange
-            id={`${prefix}-strength-${index}`}
-            label="強度 (strength)"
-            value={slot.strength}
-            min={0}
-            max={1.5}
-            step={0.05}
-            recMin={guide.recMin}
-            recMax={guide.recMax}
-            presets={guide.presets}
-            {disabled}
-            onchange={(next) => updateSlot(index, { strength: next })}
-          />
-
-          <GuidedRange
-            id={`${prefix}-end-${index}`}
-            label="終了位置 (end_percent)"
-            value={slot.end_percent}
-            min={0.1}
-            max={1.0}
-            step={0.05}
-            recMin={0.6}
-            recMax={1.0}
-            presets={END_PERCENT_PRESETS}
-            {disabled}
-            onchange={(next) =>
-              updateSlot(index, {
-                end_percent: next,
-                ...(slot.start_percent >= next
-                  ? {
-                      start_percent: Math.max(
-                        0,
-                        Number((next - 0.05).toFixed(2)),
-                      ),
-                    }
-                  : {}),
-              })}
-          />
-
-          <div class="cn-start">
-            <label class="cn-label" for={`${prefix}-start-${index}`}
-              >開始位置 (start_percent)</label
-            >
-            <input
-              id={`${prefix}-start-${index}`}
-              type="number"
-              min="0"
-              max="0.95"
-              step="0.05"
-              value={slot.start_percent}
-              {disabled}
-              onchange={(event) => {
-                const raw = Number(
-                  (event.currentTarget as HTMLInputElement).value,
-                );
-                if (!Number.isFinite(raw)) return;
-                const clamped = Math.max(
-                  0,
-                  Math.min(
-                    Number((slot.end_percent - 0.05).toFixed(2)),
-                    Math.min(0.95, raw),
-                  ),
-                );
-                updateSlot(index, { start_percent: clamped });
-              }}
-            />
-          </div>
+          {:else}
+            <p class="cn-mode-fixed">
+              種別: {CONTROLNET_TYPE_LABELS[slot.mode] ?? slot.mode}
+            </p>
+          {/if}
         </div>
-      {/each}
 
+        <GuidedRange
+          id={`${prefix}-strength-${index}`}
+          label="強度 (strength)"
+          value={slot.strength}
+          min={0}
+          max={1.5}
+          step={0.05}
+          recMin={guide.recMin}
+          recMax={guide.recMax}
+          presets={guide.presets}
+          disabled={disabled || installed.length === 0}
+          onchange={(next) => updateSlotByKey(key, { strength: next })}
+        />
+
+        <GuidedRange
+          id={`${prefix}-end-${index}`}
+          label="終了位置 (end_percent)"
+          value={slot.end_percent}
+          min={0.1}
+          max={1.0}
+          step={0.05}
+          recMin={END_PERCENT_REC_MIN}
+          recMax={END_PERCENT_REC_MAX}
+          presets={END_PERCENT_PRESETS}
+          disabled={disabled || installed.length === 0}
+          onchange={(next) =>
+            updateSlotByKey(key, {
+              end_percent: next,
+              ...(slot.start_percent >= next
+                ? {
+                    start_percent: Math.max(
+                      0,
+                      Number((next - 0.05).toFixed(2)),
+                    ),
+                  }
+                : {}),
+            })}
+        />
+
+        <div class="cn-start">
+          <label class="cn-label" for={`${prefix}-start-${index}`}
+            >開始位置 (start_percent)</label
+          >
+          <input
+            id={`${prefix}-start-${index}`}
+            type="number"
+            min="0"
+            max="0.95"
+            step="0.05"
+            value={slot.start_percent}
+            disabled={disabled || installed.length === 0}
+            onchange={(event) => {
+              const raw = Number(
+                (event.currentTarget as HTMLInputElement).value,
+              );
+              if (!Number.isFinite(raw)) return;
+              const clamped = Math.max(
+                0,
+                Math.min(
+                  Number((slot.end_percent - 0.05).toFixed(2)),
+                  Math.min(0.95, raw),
+                ),
+              );
+              updateSlotByKey(key, { start_percent: clamped });
+            }}
+          />
+        </div>
+      </div>
+    {/each}
+
+    {#if installed.length > 0 || slots.length > 0 || onpickpose !== undefined}
       <div class="cn-footer">
-        <button
-          type="button"
-          class="btn small cn-add"
-          disabled={disabled || slots.length >= MAX_CONTROLNET_SLOTS}
-          onclick={addSlot}
-        >
-          スロットを追加（{slots.length}/{MAX_CONTROLNET_SLOTS}）
-        </button>
+        {#if installed.length > 0}
+          <button
+            type="button"
+            class="btn small cn-add"
+            disabled={disabled || slots.length >= MAX_CONTROLNET_SLOTS}
+            onclick={addSlot}
+          >
+            スロットを追加（{slots.length}/{MAX_CONTROLNET_SLOTS}）
+          </button>
+        {/if}
+        {#if slots.length > 0}
+          <button
+            type="button"
+            class="btn small danger"
+            {disabled}
+            onclick={clearSlots}
+          >
+            すべて解除
+          </button>
+        {/if}
         {#if onpickpose !== undefined}
           <button
             type="button"
@@ -422,6 +669,10 @@
     font-size: var(--fs-xs)
     font-weight: 400
 
+    &.warn
+      border-color: var(--c-warn)
+      color: var(--c-warn)
+
   .cn-body
     display: flex
     flex-direction: column
@@ -437,6 +688,11 @@
     margin: 0
     color: var(--c-danger)
     font-size: var(--fs-sm)
+
+  .cn-warn
+    margin: 0
+    color: var(--c-warn)
+    font-size: var(--fs-xs)
 
   .cn-slot
     display: flex

@@ -350,4 +350,25 @@ describe("a part drawn again", () => {
     );
     expect(shown().alt).toBe("描き直す前の絵");
   });
+
+  it("uses GuidedRange for inpaint strength with presets inside the recommended range", async () => {
+    const desk = new FakeDesk();
+    const picture = desk.shelved("gacha");
+    await opened(desk);
+    const dialog = await painting(desk, picture.id);
+
+    const slider = within(dialog).getByLabelText(
+      "描き直しの強さ",
+    ) as HTMLInputElement;
+    expect(slider.type).toBe("range");
+    expect(slider.value).toBe("0.75");
+    expect(within(dialog).getByText("推奨: 0.45〜0.85")).toBeTruthy();
+
+    for (const label of ["弱め", "標準", "強め"]) {
+      await fireEvent.click(
+        within(dialog).getByRole("button", { name: label }),
+      );
+      expect(dialog.querySelector('[data-warn="true"]')).toBeNull();
+    }
+  });
 });

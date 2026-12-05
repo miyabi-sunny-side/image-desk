@@ -7,6 +7,17 @@ use serde_json::{Map, Value, json};
 
 use crate::picture;
 
+/// A `ControlNet` slot applied to positive and negative conditioning.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ControlInput {
+    pub file: String,
+    pub union_type: Option<&'static str>,
+    pub image_name: String,
+    pub strength: f64,
+    pub start_percent: f64,
+    pub end_percent: f64,
+}
+
 /// What a picture is drawn from. Its settings are its own: those the catalog recommended when
 /// it was asked for, which the catalog may since have changed.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,6 +32,8 @@ pub struct Order<'a> {
     /// The user's LoRAs, each by its name as `ComfyUI` lists it and its strength, applied after
     /// those of the catalog.
     pub loras: &'a [(String, f64)],
+    /// `ControlNet` guidance slots chained onto positive and negative conditioning.
+    pub controlnets: &'a [ControlInput],
 }
 
 /// Which picture of an order is drawn.
@@ -63,6 +76,13 @@ pub fn graph(
     let (weights, text_encoder) = user_loras(&mut nodes, &way, order.loras, weights, text_encoder);
     let settings = order.settings;
     encode(&mut nodes, order, settings.cfg, &text_encoder);
+    let (positive, negative) = apply_controlnets(
+        &mut nodes,
+        order.controlnets,
+        link("positive", 0),
+        link("negative", 0),
+        &vae,
+    );
     nodes.add(
         "latent",
         way.empty_latent,
@@ -74,8 +94,8 @@ pub fn graph(
         "CFGGuider",
         json!({
             "model": weights,
-            "positive": link("positive", 0),
-            "negative": link("negative", 0),
+            "positive": positive,
+            "negative": negative,
             "cfg": settings.cfg,
         }),
     );
@@ -176,6 +196,56 @@ fn user_loras(
         weights = link(&id, 0);
     }
     (weights, text_encoder)
+}
+
+/// Chains `ControlNet` slots onto `(positive, negative)` conditioning in slot order.
+fn apply_controlnets(
+    nodes: &mut Nodes,
+    controlnets: &[ControlInput],
+    mut positive: Value,
+    mut negative: Value,
+    vae: &Value,
+) -> (Value, Value) {
+    for (idx, cn) in controlnets.iter().enumerate() {
+        let i = idx + 1;
+        let load_id = format!("cn-load-{i}");
+        nodes.add(
+            &load_id,
+            "ControlNetLoader",
+            json!({"control_net_name": cn.file}),
+        );
+        let cn_ref = if let Some(union_type) = cn.union_type {
+            let type_id = format!("cn-type-{i}");
+            nodes.add(
+                &type_id,
+                "SetUnionControlNetType",
+                json!({"control_net": link(&load_id, 0), "type": union_type}),
+            );
+            link(&type_id, 0)
+        } else {
+            link(&load_id, 0)
+        };
+        let img_id = format!("cn-img-{i}");
+        nodes.add(&img_id, "LoadImage", json!({"image": cn.image_name}));
+        let apply_id = format!("cn-apply-{i}");
+        nodes.add(
+            &apply_id,
+            "ControlNetApplyAdvanced",
+            json!({
+                "positive": positive,
+                "negative": negative,
+                "control_net": cn_ref,
+                "image": link(&img_id, 0),
+                "vae": vae.clone(),
+                "strength": cn.strength,
+                "start_percent": cn.start_percent,
+                "end_percent": cn.end_percent,
+            }),
+        );
+        positive = link(&apply_id, 0);
+        negative = link(&apply_id, 1);
+    }
+    (positive, negative)
 }
 
 /// The graph that makes a finished picture of an edit: `order` with `model`, a model that
@@ -680,13 +750,20 @@ pub fn img2img(
         "KSamplerSelect",
         json!({"sampler_name": settings.sampler}),
     );
+    let (positive, negative) = apply_controlnets(
+        &mut nodes,
+        order.controlnets,
+        link("positive", 0),
+        link("negative", 0),
+        &vae,
+    );
     nodes.add(
         "guider",
         "CFGGuider",
         json!({
             "model": weights,
-            "positive": link("positive", 0),
-            "negative": link("negative", 0),
+            "positive": positive,
+            "negative": negative,
             "cfg": settings.cfg,
         }),
     );
@@ -854,6 +931,11 @@ impl Files {
                 // the encoder and the decoder of a pair go by the name they share
                 Role::Taesd => {
                     tiny.get_or_insert(name);
+                }
+                Role::ControlNet => {
+                    return Err(format!(
+                        "file `{path}`: a model does not load a ControlNet file directly"
+                    ));
                 }
             }
         }
@@ -1152,6 +1234,7 @@ models:
             settings: &settings,
             gacha: None,
             loras,
+            controlnets: &[],
         };
         let pictures: Vec<String> = pictures.iter().map(|&name| name.to_owned()).collect();
         let graph = edit(&catalog, model, &order, &pictures, &everything)
@@ -1513,6 +1596,7 @@ tools:
             settings: &settings,
             gacha: None,
             loras: &user,
+            controlnets: &[],
         };
         let graph = inpaint(
             &catalog,
@@ -1604,6 +1688,7 @@ tools:
             settings: &settings,
             gacha: None,
             loras: &[],
+            controlnets: &[],
         };
         let error =
             inpaint(&catalog, model, &order, "a.png", "m.png", 0.5, &everything).unwrap_err();
@@ -1625,6 +1710,7 @@ tools:
             settings: &settings,
             gacha: gacha_model.gacha,
             loras: &[],
+            controlnets: &[],
         };
         let error = graph(&catalog, edit_model, &order, Pass::Final, &everything).unwrap_err();
         assert!(error.contains("edits"), "{error}");
@@ -1663,6 +1749,7 @@ tools:
             settings: &settings,
             gacha,
             loras,
+            controlnets: &[],
         };
         graph(&catalog, model, &order, pass, listed)
             .unwrap_or_else(|error| panic!("{id} {pass:?}: {error}"))
@@ -2121,6 +2208,7 @@ tools:
             settings: &settings,
             gacha: Some(Gacha { cut: 0.5 }),
             loras: &[],
+            controlnets: &[],
         };
         let finished = graph(&catalog, model, &order, Pass::Final, &everything).unwrap();
         let (sample, _) = sampled(&finished);
@@ -2240,6 +2328,7 @@ tools:
                 settings: &settings,
                 gacha,
                 loras: &[],
+                controlnets: &[],
             };
             let error = graph(&catalog, model, &order, Pass::Final, &listed)
                 .expect_err(&format!("{id} without {path}"));
@@ -2305,6 +2394,7 @@ tools:
                 settings: &settings,
                 gacha,
                 loras: &[],
+                controlnets: &[],
             };
             let error = graph(
                 &catalog,
@@ -2330,6 +2420,7 @@ tools:
                 settings: &settings,
                 gacha,
                 loras: &[],
+                controlnets: &[],
             };
             if model.family.edits() {
                 for pictures in [Vec::new(), vec!["image-desk/aa.png".to_owned()]] {
@@ -2364,6 +2455,7 @@ tools:
             settings: &settings,
             gacha,
             loras: &loras,
+            controlnets: &[],
         };
 
         // Same size omits resize node; Final pass uses full sigmas and sample output 0.
@@ -2450,5 +2542,128 @@ tools:
             )
             .is_err()
         );
+    }
+
+    fn assert_stacked_controlnets(built: &Value) {
+        // Slot 1: Union type -> SetUnionControlNetType inserted
+        assert_eq!(built["cn-load-1"]["class_type"], "ControlNetLoader");
+        assert_eq!(
+            built["cn-load-1"]["inputs"]["control_net_name"],
+            "union-promax.safetensors"
+        );
+        assert_eq!(built["cn-type-1"]["class_type"], "SetUnionControlNetType");
+        assert_eq!(
+            built["cn-type-1"]["inputs"]["control_net"],
+            json!(["cn-load-1", 0])
+        );
+        assert_eq!(built["cn-type-1"]["inputs"]["type"], "openpose");
+        assert_eq!(built["cn-img-1"]["class_type"], "LoadImage");
+        assert_eq!(built["cn-img-1"]["inputs"]["image"], "image-desk/pose.png");
+        assert_eq!(built["cn-apply-1"]["class_type"], "ControlNetApplyAdvanced");
+        assert_eq!(
+            built["cn-apply-1"]["inputs"]["positive"],
+            json!(["positive", 0])
+        );
+        assert_eq!(
+            built["cn-apply-1"]["inputs"]["negative"],
+            json!(["negative", 0])
+        );
+        assert_eq!(
+            built["cn-apply-1"]["inputs"]["control_net"],
+            json!(["cn-type-1", 0])
+        );
+        assert_eq!(
+            built["cn-apply-1"]["inputs"]["image"],
+            json!(["cn-img-1", 0])
+        );
+        assert_eq!(built["cn-apply-1"]["inputs"]["strength"], 0.9);
+        assert_eq!(built["cn-apply-1"]["inputs"]["start_percent"], 0.0);
+        assert_eq!(built["cn-apply-1"]["inputs"]["end_percent"], 0.8);
+
+        // Slot 2: Single type -> no cn-type-2, wired directly to cn-load-2 and chained from cn-apply-1
+        assert!(built.get("cn-type-2").is_none());
+        assert_eq!(built["cn-load-2"]["class_type"], "ControlNetLoader");
+        assert_eq!(
+            built["cn-apply-2"]["inputs"]["positive"],
+            json!(["cn-apply-1", 0])
+        );
+        assert_eq!(
+            built["cn-apply-2"]["inputs"]["negative"],
+            json!(["cn-apply-1", 1])
+        );
+        assert_eq!(
+            built["cn-apply-2"]["inputs"]["control_net"],
+            json!(["cn-load-2", 0])
+        );
+        assert_eq!(built["cn-apply-2"]["inputs"]["strength"], 0.65);
+
+        // Guider receives final chained conditioning
+        assert_eq!(
+            built["guider"]["inputs"]["positive"],
+            json!(["cn-apply-2", 0])
+        );
+        assert_eq!(
+            built["guider"]["inputs"]["negative"],
+            json!(["cn-apply-2", 1])
+        );
+    }
+
+    #[test]
+    fn controlnet_union_single_and_stacked_wiring_for_gacha_final_and_img2img() {
+        let catalog = catalog();
+        let sdxl = catalog
+            .models
+            .iter()
+            .find(|model| model.family == Family::Sdxl)
+            .expect("sdxl model in sample catalog");
+        let settings = sdxl.recommended.clone();
+        let gacha_cfg = sdxl.gacha;
+        let controls = [
+            ControlInput {
+                file: "union-promax.safetensors".into(),
+                union_type: Some("openpose"),
+                image_name: "image-desk/pose.png".into(),
+                strength: 0.9,
+                start_percent: 0.0,
+                end_percent: 0.8,
+            },
+            ControlInput {
+                file: "noobai-depth.safetensors".into(),
+                union_type: None,
+                image_name: "image-desk/depth.png".into(),
+                strength: 0.65,
+                start_percent: 0.05,
+                end_percent: 0.75,
+            },
+        ];
+        let ord = Order {
+            positive: POSITIVE,
+            negative: NEGATIVE,
+            seed: SEED,
+            settings: &settings,
+            gacha: gacha_cfg,
+            loras: &[],
+            controlnets: &controls,
+        };
+
+        for pass in [Pass::Gacha, Pass::Final] {
+            let built = graph(&catalog, sdxl, &ord, pass, &everything).unwrap();
+            assert_stacked_controlnets(&built);
+        }
+
+        let i2i = img2img(
+            &catalog,
+            sdxl,
+            &ord,
+            Img2Img {
+                picture: "image-desk/src.png",
+                source_size: (settings.width, settings.height),
+                denoise: 0.6,
+            },
+            Pass::Final,
+            &everything,
+        )
+        .unwrap();
+        assert_stacked_controlnets(&i2i);
     }
 }

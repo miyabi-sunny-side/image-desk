@@ -3,7 +3,13 @@
   // denoise strength, prompt, LoRA completion, count, seed, and optional target dimensions.
   import { untrack } from "svelte";
 
-  import { askImg2Img, finalPicture, type Final } from "./api";
+  import {
+    askImg2Img,
+    finalPicture,
+    type ControlNetSlot,
+    type Final,
+  } from "./api";
+  import ControlNetPanel from "./ControlNetPanel.svelte";
   import { feed } from "./feed.svelte";
   import GuidedRange from "./GuidedRange.svelte";
   import Modal from "./Modal.svelte";
@@ -44,6 +50,9 @@
   let seedText = $state("");
   let width = $state(roundTo8(sourceSize.width));
   let height = $state(roundTo8(sourceSize.height));
+  let controlnets = $state<ControlNetSlot[]>(
+    (initialRecipe?.controlnets ?? []).map((slot) => ({ ...slot })),
+  );
 
   let sending = $state(false);
   let failed = $state<string | null>(null);
@@ -65,6 +74,9 @@
     sending = true;
     try {
       const seed = seedText.trim() === "" ? undefined : Number(seedText.trim());
+      const activeControlnets = controlnets.filter(
+        (slot) => slot.image_id > 0 && slot.controlnet !== "",
+      );
       await askImg2Img({
         picture: picture.id,
         model: chosen,
@@ -75,6 +87,9 @@
         height,
         count,
         ...(seed === undefined || Number.isNaN(seed) ? {} : { seed }),
+        ...(activeControlnets.length > 0
+          ? { controlnets: activeControlnets }
+          : {}),
       });
       asked = `頼みました（${count}枚）。結果は棚に並びます`;
       void feed.refresh();
@@ -202,6 +217,8 @@
         </div>
       </div>
     </details>
+
+    <ControlNetPanel bind:slots={controlnets} prefix="img2img-cn" />
 
     {#if why !== null}
       <p class="msg" role="status">{why}</p>

@@ -409,6 +409,28 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE prompt_sets ADD COLUMN category TEXT NOT NULL DEFAULT 'other'
         CHECK (category IN ('character', 'composition', 'pose', 'style', 'other'));
     ",
+    // 16: ControlNet guidance images (kept apart from the shelf) and per-order ControlNet slots
+    "
+    CREATE TABLE control_images (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sha256 TEXT NOT NULL UNIQUE,
+        width INTEGER NOT NULL,
+        height INTEGER NOT NULL,
+        created INTEGER NOT NULL
+    );
+    CREATE TABLE order_controlnets (
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        controlnet TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        image_id INTEGER NOT NULL REFERENCES control_images(id),
+        strength REAL NOT NULL,
+        start_percent REAL NOT NULL,
+        end_percent REAL NOT NULL,
+        PRIMARY KEY (order_id, position)
+    );
+    CREATE INDEX order_controlnets_image ON order_controlnets(image_id);
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the

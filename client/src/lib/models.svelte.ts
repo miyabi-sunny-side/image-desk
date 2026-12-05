@@ -1,4 +1,9 @@
-import { fetchModels, type Model, type Tool } from "./api";
+import {
+  fetchModels,
+  type ControlNetModel,
+  type Model,
+  type Tool,
+} from "./api";
 
 export const MODEL_STORAGE_KEY = "image-desk:model";
 
@@ -87,6 +92,7 @@ const current = $state<{
   chosen: string | null;
   inpaint: boolean;
   tools: Tool[];
+  controlnets: ControlNetModel[];
 }>({
   state: "loading",
   list: [],
@@ -94,6 +100,7 @@ const current = $state<{
   chosen: null,
   inpaint: false,
   tools: [],
+  controlnets: [],
 });
 
 /** The models the desk offers and the one chosen to draw with. */
@@ -119,6 +126,10 @@ export const models = {
   /** The tools that do one thing with a picture of the shelf. */
   get tools(): Tool[] {
     return current.tools;
+  },
+  /** The ControlNet models offered for SDXL pose/composition control. */
+  get controlnets(): ControlNetModel[] {
+    return current.controlnets;
   },
 };
 
@@ -147,6 +158,7 @@ export async function loadModels(quietly = false): Promise<void> {
     current.comfyuiError = answer.comfyui_error;
     current.inpaint = answer.inpaint === true;
     current.tools = answer.tools ?? [];
+    current.controlnets = answer.controlnets ?? [];
     current.chosen = pick(answer.models, current.chosen ?? kept());
     current.state = "ready";
   } catch {

@@ -8,7 +8,7 @@ use image_desk_catalog::{Gacha, Operation, Settings};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::orders::{Holds, Prompts, Recipe};
+use crate::orders::{ControlNetSlot, Holds, Prompts, Recipe};
 use crate::queue::{Kind, Open, State};
 
 /// Why the store did not do what it was asked.
@@ -158,6 +158,134 @@ pub fn instance(conn: &Connection) -> Result<u64> {
     Ok(instance.cast_unsigned())
 }
 
+/// A stored `ControlNet` guidance image, kept apart from the shelf.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ControlImage {
+    pub id: i64,
+    pub width: u32,
+    pub height: u32,
+    pub url: String,
+}
+
+/// Inserts or reuses a control image by SHA-256. Returns `(image, created)`.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn add_control_image(
+    conn: &Connection,
+    sha256: &str,
+    size: (u32, u32),
+    now: i64,
+) -> Result<(ControlImage, bool)> {
+    let existing = conn
+        .query_row(
+            "SELECT id, width, height FROM control_images WHERE sha256 = ?1",
+            [sha256],
+            |row| {
+                let id: i64 = row.get(0)?;
+                Ok(ControlImage {
+                    id,
+                    width: row.get(1)?,
+                    height: row.get(2)?,
+                    url: format!("/api/control-images/{id}"),
+                })
+            },
+        )
+        .optional()?;
+    if let Some(image) = existing {
+        return Ok((image, false));
+    }
+    conn.execute(
+        "INSERT INTO control_images (sha256, width, height, created) VALUES (?1, ?2, ?3, ?4)",
+        params![sha256, size.0, size.1, now],
+    )?;
+    let id = conn.last_insert_rowid();
+    Ok((
+        ControlImage {
+            id,
+            width: size.0,
+            height: size.1,
+            url: format!("/api/control-images/{id}"),
+        },
+        true,
+    ))
+}
+
+/// Control image `id`, if it exists.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn control_image(conn: &Connection, id: i64) -> Result<Option<ControlImage>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, width, height FROM control_images WHERE id = ?1",
+            [id],
+            |row| {
+                let id: i64 = row.get(0)?;
+                Ok(ControlImage {
+                    id,
+                    width: row.get(1)?,
+                    height: row.get(2)?,
+                    url: format!("/api/control-images/{id}"),
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Whether an open job still references control image `image_id`.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] when the database fails.
+pub fn control_image_needed(conn: &Connection, image_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM order_controlnets c JOIN jobs j ON j.order_id = c.order_id \
+         WHERE c.image_id = ?1 AND j.state IN ('waiting', 'running'))",
+        [image_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Inserts `ControlNet` slots for `order`, verifying each `image_id` exists in `control_images`.
+fn insert_controlnets(tx: &Connection, order: i64, slots: &[ControlNetSlot]) -> Result<()> {
+    if slots.is_empty() {
+        return Ok(());
+    }
+    let mut add = tx.prepare(
+        "INSERT INTO order_controlnets \
+         (order_id, position, controlnet, mode, image_id, strength, start_percent, end_percent) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?;
+    for (position, slot) in slots.iter().enumerate() {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM control_images WHERE id = ?1)",
+            [slot.image_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(Refused::NotFound(format!(
+                "controlnets[{position}].image_id: there is no control image {}",
+                slot.image_id
+            )));
+        }
+        let position = i64::try_from(position).unwrap_or(i64::MAX);
+        add.execute(params![
+            order,
+            position,
+            slot.controlnet,
+            word(slot.mode),
+            slot.image_id,
+            slot.strength,
+            slot.start_percent,
+            slot.end_percent,
+        ])?;
+    }
+    Ok(())
+}
+
 /// The columns of an order, as [`recipe`] reads them.
 const RECIPE: &str = "o.model, o.family, o.positive, o.negative, \
                       coalesce(o.positive_sent, o.positive) AS positive_sent, \
@@ -166,7 +294,14 @@ const RECIPE: &str = "o.model, o.family, o.positive, o.negative, \
                       o.kind AS order_kind, o.strength, o.tool, \
                       EXISTS (SELECT 1 FROM order_masks WHERE order_id = o.id) AS masked, \
                       (SELECT json_group_array(picture) FROM (SELECT picture FROM order_inputs \
-                       WHERE order_id = o.id ORDER BY position)) AS inputs";
+                       WHERE order_id = o.id ORDER BY position)) AS inputs, \
+                      (SELECT json_group_array(json_object(\
+                       'controlnet', controlnet, 'mode', mode, 'image_id', image_id, \
+                       'strength', strength, 'start_percent', start_percent, \
+                       'end_percent', end_percent)) \
+                       FROM (SELECT controlnet, mode, image_id, strength, start_percent, \
+                       end_percent FROM order_controlnets WHERE order_id = o.id ORDER BY position)) \
+                       AS controlnets";
 
 /// What the JSON in `column` of `row` holds.
 fn json<T: DeserializeOwned>(row: &Row, column: &str) -> rusqlite::Result<T> {
@@ -219,6 +354,7 @@ fn recipe(row: &Row) -> rusqlite::Result<Recipe> {
             .map(|_| row.get::<_, bool>("masked"))
             .transpose()?,
         tool,
+        controlnets: json(row, "controlnets")?,
     })
 }
 
@@ -260,6 +396,7 @@ pub fn add_gacha(conn: &mut Connection, recipe: &Recipe, seeds: &[u64], now: i64
         ],
     )?;
     let order = tx.last_insert_rowid();
+    insert_controlnets(&tx, order, &recipe.controlnets)?;
     {
         let mut add = tx.prepare(
             "INSERT INTO jobs (order_id, kind, seed, state, created) \
@@ -891,6 +1028,7 @@ pub fn add_made_in(
         ],
     )?;
     let order = tx.last_insert_rowid();
+    insert_controlnets(tx, order, &recipe.controlnets)?;
     if let Some(mask) = mask {
         tx.execute(
             "INSERT INTO order_masks (order_id, png) VALUES (?1, ?2)",
@@ -1034,6 +1172,7 @@ mod tests {
             strength: None,
             masked: None,
             tool: None,
+            controlnets: Vec::new(),
         }
     }
 
@@ -1063,6 +1202,7 @@ mod tests {
             strength: None,
             masked: None,
             tool: None,
+            controlnets: Vec::new(),
         }
     }
 
@@ -1609,6 +1749,7 @@ mod tests {
             strength: None,
             masked: None,
             tool: Some(operation),
+            controlnets: Vec::new(),
         }
     }
 

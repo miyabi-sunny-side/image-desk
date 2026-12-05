@@ -1,6 +1,6 @@
 //! The answer to `GET /api/models`: the models and the tools of the catalogs, each told whether
 //! ComfyUI has the files (and a tool the nodes) it cannot do without.
-use image_desk_catalog::{Catalog, Family, Gacha, Operation, Settings, ToolKind};
+use image_desk_catalog::{Catalog, ControlNetType, Family, Gacha, Operation, Settings, ToolKind};
 use serde::Serialize;
 
 use crate::comfyui::Installed;
@@ -16,6 +16,22 @@ pub struct Answer<'a> {
     pub models: Vec<Listed<'a>>,
     /// Every tool of the catalogs, in their order, those that cannot be run included.
     pub tools: Vec<ListedTool<'a>>,
+    /// Every `ControlNet` of the catalogs, in their order, those not installed included.
+    pub controlnets: Vec<ListedControlNet<'a>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ListedControlNet<'a> {
+    pub id: &'a str,
+    pub family: Family,
+    pub name: &'a str,
+    /// `"union"` or `"single"`.
+    pub kind: &'static str,
+    pub types: Vec<ControlNetType>,
+    /// Whether ComfyUI has its `ControlNet` model file.
+    pub available: bool,
+    /// Its files that ComfyUI does not have, by their paths in `models/`.
+    pub missing: Vec<&'a str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -98,6 +114,22 @@ pub fn answer<'a>(
                     available: missing.is_empty() && nodes,
                     missing,
                     nodes,
+                }
+            })
+            .collect(),
+        controlnets: catalog
+            .controlnets
+            .iter()
+            .map(|cn| {
+                let missing = cn.missing(has);
+                ListedControlNet {
+                    id: &cn.id,
+                    family: cn.family,
+                    name: &cn.name,
+                    kind: cn.kind.kind_name(),
+                    types: cn.kind.types(),
+                    available: missing.is_empty(),
+                    missing,
                 }
             })
             .collect(),
@@ -224,6 +256,7 @@ models:
                         "nodes": true,
                     },
                 ],
+                "controlnets": [],
             })
         );
     }

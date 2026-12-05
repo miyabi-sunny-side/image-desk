@@ -52,6 +52,11 @@ pub fn routes() -> Router<Desk> {
             post(import).layer(DefaultBodyLimit::max(IMPORT_MOST)),
         )
         .route(
+            "/control-images",
+            post(add_control_image).layer(DefaultBodyLimit::max(CONTROL_IMAGE_MOST)),
+        )
+        .route("/control-images/{id}", get(control_image))
+        .route(
             "/inpaints",
             post(add_inpaint).layer(DefaultBodyLimit::max(IMPORT_MOST)),
         )
@@ -244,9 +249,12 @@ pub(crate) fn writer(desk: &Desk) -> impl Fn(&str, Family) -> Result<Rendered, S
 /// tell, the pictures wait for it.
 pub(crate) async fn lacking(desk: &Desk, recipe: &Recipe) -> Result<(), Failure> {
     if let Some(model) = desk.catalog.model(&recipe.model)
-        && let Ok(installed) = desk.comfyui.installed(recipe.files(model)).await
+        && let Ok(installed) = desk
+            .comfyui
+            .installed(recipe.all_files(model, &desk.catalog))
+            .await
     {
-        let missing = recipe.missing(model, |path| installed.has(path));
+        let missing = recipe.missing_all(model, &desk.catalog, |path| installed.has(path));
         if !missing.is_empty() {
             return Err(bad(format!(
                 "model: ComfyUI does not have {}",
@@ -508,6 +516,8 @@ async fn edit_view(State(desk): State<Desk>, Id(id): Id) -> Result<Json<EditView
 
 /// The largest picture the user may bring, in bytes.
 pub(crate) const IMPORT_MOST: usize = 64 << 20;
+/// The largest `ControlNet` guidance image upload, in bytes (32 MiB).
+const CONTROL_IMAGE_MOST: usize = 32 << 20;
 
 /// Refuses a body that `headers` do not tell to be a picture (`Content-Type: image/…`), which
 /// no form of another page can send.
@@ -562,6 +572,32 @@ async fn import(
         .collect();
     let view = desk.jobs.import(&name, &kept)?;
     Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// `POST /api/control-images`: uploads a `ControlNet` guidance image (PNG/JPEG/WebP, up to 32 MiB),
+/// normalizes to PNG, deduplicates by SHA-256, and stores it apart from the shelf.
+async fn add_control_image(
+    State(desk): State<Desk>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<(StatusCode, Json<crate::store::ControlImage>), Failure> {
+    told_a_picture(&headers)?;
+    let kept = crate::picture::imported(&body).map_err(bad)?;
+    let image = desk.jobs.add_control_image(&kept)?;
+    Ok((StatusCode::CREATED, Json(image)))
+}
+
+/// `GET /api/control-images/{id}`: serves the stored PNG of a `ControlNet` guidance image.
+async fn control_image(State(desk): State<Desk>, Id(id): Id) -> Result<Response, Failure> {
+    let png = desk.jobs.control_image(id)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        png,
+    )
+        .into_response())
 }
 
 /// `GET /api/gachas?before=&limit=`: the gachas, the last asked for first.

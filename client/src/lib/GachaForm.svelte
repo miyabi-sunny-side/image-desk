@@ -13,6 +13,7 @@
   import { models } from "./models.svelte";
   import { fields, type FieldId } from "./fields.svelte";
   import { converting } from "./convert.svelte";
+  import ControlNetPanel from "./ControlNetPanel.svelte";
   import PresetPicker from "./PresetPicker.svelte";
   import { togglePreset } from "./presets";
   import {
@@ -223,6 +224,14 @@
         negative={form.draft.negative}
       />
     </section>
+    {#if family === "sdxl"}
+      <section class="card">
+        <ControlNetPanel
+          bind:slots={form.draft.controlnets}
+          prefix="gacha-cn"
+        />
+      </section>
+    {/if}
     <section class="card" aria-labelledby="output-title">
       <h2 id="output-title">出力条件</h2>
       <div class="shapes" role="group" aria-label="縦横比">

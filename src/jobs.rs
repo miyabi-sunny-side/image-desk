@@ -191,6 +191,60 @@ impl Jobs {
             .join(file_name(id, size))
     }
 
+    /// The file of control image `id`: `<state>/control-images/{id}.png`.
+    fn control_image_path(&self, id: i64) -> PathBuf {
+        self.shared
+            .pictures
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(image_desk_paths::in_state::CONTROL_IMAGES)
+            .join(format!("{id}.png"))
+    }
+
+    /// Stores a `ControlNet` guidance image (normalized PNG, deduplicated by SHA-256).
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] when writing to disk or the database fails.
+    pub fn add_control_image(
+        &self,
+        kept: &picture::Imported,
+    ) -> Result<store::ControlImage, Refused> {
+        use sha2::Digest as _;
+        let sha256 = crate::fetch::hex(&sha2::Sha256::digest(&kept.png));
+        let db = self.db();
+        let (image, created) = store::add_control_image(&db, &sha256, kept.size, now())?;
+        let path = self.control_image_path(image.id);
+        if created || !path.exists() {
+            write(&path, &kept.png)
+                .map_err(|error| Refused::Failed(format!("{}: {error}", path.display())))?;
+        }
+        Ok(image)
+    }
+
+    /// Reads the PNG bytes of control image `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] when it does not exist, or [`Refused::Failed`] when reading fails.
+    pub fn control_image(&self, id: i64) -> Result<Vec<u8>, Refused> {
+        if store::control_image(&self.db(), id)?.is_none() {
+            return Err(Refused::NotFound(format!("there is no control image {id}")));
+        }
+        let path = self.control_image_path(id);
+        std::fs::read(&path)
+            .map_err(|error| Refused::Failed(format!("{}: {error}", path.display())))
+    }
+
+    /// Whether an open job still references control image `image_id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] when the database fails.
+    pub fn control_image_still_used(&self, image_id: i64) -> Result<bool, Refused> {
+        store::control_image_needed(&self.db(), image_id)
+    }
+
     /// Keeps `kept`, a picture handed in with `given` (as [`crate::inbox::checked`] tells it),
     /// in the inbox.
     ///

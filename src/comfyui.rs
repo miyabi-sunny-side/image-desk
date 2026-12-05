@@ -37,6 +37,7 @@ pub fn lister(path: &str) -> Option<(Lister, String)> {
         "vae_approx" => return Some((lister("VAELoader", "vae_name"), tiny(inside))),
         "loras" => lister("LoraLoaderModelOnly", "lora_name"),
         "ben3" => lister("BEN3RemoveBackground", "model_name"),
+        "controlnet" => lister("ControlNetLoader", "control_net_name"),
         _ => return None,
     };
     Some((by, inside.to_owned()))
@@ -815,6 +816,14 @@ mod tests {
                     input: "model_name",
                 },
                 "ben3.pth",
+            ),
+            (
+                "controlnet/union-promax.safetensors",
+                Lister {
+                    node: "ControlNetLoader",
+                    input: "control_net_name",
+                },
+                "union-promax.safetensors",
             ),
         ] {
             assert_eq!(lister(path), Some((by, name.to_owned())), "{path}");

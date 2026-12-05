@@ -99,6 +99,111 @@ pub struct Catalog {
     /// The tools, in the order they are offered.
     #[serde(default)]
     pub tools: Vec<Tool>,
+    /// The `ControlNet` models, in the order they are offered.
+    #[serde(default)]
+    pub controlnets: Vec<ControlNet>,
+}
+
+/// A `ControlNet` model the desk offers for pose/composition guidance.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlNet {
+    /// Names the `ControlNet` for good; no model, tool, or other `ControlNet` has it.
+    pub id: String,
+    pub family: Family,
+    /// What the `ControlNet` is called on the page.
+    pub name: String,
+    pub kind: ControlNetKind,
+    /// The files it loads, by their paths in [`Catalog::files`]: one controlnet file.
+    pub files: Vec<Use>,
+}
+
+/// Whether a `ControlNet` supports multiple control modes via `SetUnionControlNetType` or a single mode.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum ControlNetKind {
+    Union { types: Vec<ControlNetType> },
+    Single { mode: ControlNetType },
+}
+
+/// The control mode a `ControlNet` applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ControlNetType {
+    Openpose,
+    Depth,
+    Normal,
+    Canny,
+    Lineart,
+    Tile,
+    Softedge,
+}
+
+impl ControlNetType {
+    /// The exact `type` input string of ComfyUI's `SetUnionControlNetType` node.
+    #[must_use]
+    pub const fn union_name(self) -> &'static str {
+        match self {
+            Self::Openpose => "openpose",
+            Self::Depth => "depth",
+            Self::Normal => "normalbae",
+            Self::Canny => "canny",
+            Self::Lineart => "lineart",
+            Self::Tile => "tile",
+            Self::Softedge => "hed/pidi/softedge",
+        }
+    }
+}
+
+impl ControlNetKind {
+    /// The kind name serialized to the API: `"union"` or `"single"`.
+    #[must_use]
+    pub const fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Union { .. } => "union",
+            Self::Single { .. } => "single",
+        }
+    }
+
+    /// The modes this `ControlNet` supports.
+    #[must_use]
+    pub fn types(&self) -> Vec<ControlNetType> {
+        match self {
+            Self::Union { types } => types.clone(),
+            Self::Single { mode } => vec![*mode],
+        }
+    }
+
+    /// Whether this `ControlNet` supports `mode`.
+    #[must_use]
+    pub fn supports(&self, mode: ControlNetType) -> bool {
+        match self {
+            Self::Union { types } => types.contains(&mode),
+            Self::Single { mode: only } => *only == mode,
+        }
+    }
+
+    /// The `SetUnionControlNetType.type` value for `mode`, or `None` for single-mode `ControlNets`.
+    #[must_use]
+    pub const fn union_type(&self, mode: ControlNetType) -> Option<&'static str> {
+        match self {
+            Self::Union { .. } => Some(mode.union_name()),
+            Self::Single { .. } => None,
+        }
+    }
+}
+
+impl ControlNet {
+    /// The paths of the files the `ControlNet` cannot be run without that `has` says are not there.
+    pub fn missing(&self, has: impl Fn(&str) -> bool) -> Vec<&str> {
+        missing(&self.files, has)
+    }
+
+    /// The path of its `ControlNet` model file in `models/`.
+    #[must_use]
+    pub fn file(&self) -> Option<&str> {
+        self.files.first().map(|used| used.path.as_str())
+    }
 }
 
 /// A tool the desk does more with a picture of its shelf by: a model that is not drawn with
@@ -206,6 +311,17 @@ impl<'a> From<&'a Tool> for Entry<'a> {
     }
 }
 
+impl<'a> From<&'a ControlNet> for Entry<'a> {
+    fn from(controlnet: &'a ControlNet) -> Self {
+        Self {
+            id: &controlnet.id,
+            name: &controlnet.name,
+            files: &controlnet.files,
+            tool: None,
+        }
+    }
+}
+
 impl<'a> Entry<'a> {
     /// The paths of the files it cannot do without that `has` says are not there.
     pub fn missing(&self, has: impl Fn(&str) -> bool) -> Vec<&'a str> {
@@ -281,16 +397,20 @@ pub enum Role {
     Lora,
     /// A tiny autoencoder that decodes a rough picture quickly.
     Taesd,
+    /// A `ControlNet` model in `models/controlnet/`.
+    #[serde(rename = "controlnet")]
+    ControlNet,
 }
 
 impl Role {
     /// Every role, in the order a model's files are listed.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Model,
         Self::TextEncoder,
         Self::Vae,
         Self::Lora,
         Self::Taesd,
+        Self::ControlNet,
     ];
 }
 
@@ -395,6 +515,7 @@ pub const fn folders(role: Role) -> &'static [&'static str] {
         Role::Vae => &["vae"],
         Role::Lora => &["loras"],
         Role::Taesd => &["vae_approx"],
+        Role::ControlNet => &["controlnet"],
     }
 }
 
@@ -438,6 +559,7 @@ impl Catalog {
         }
         self.models.extend(other.models);
         self.tools.extend(other.tools);
+        self.controlnets.extend(other.controlnets);
         Ok(())
     }
 
@@ -459,12 +581,19 @@ impl Catalog {
         self.tools.iter().find(|tool| tool.id == id)
     }
 
-    /// The models, then the tools, as the launcher installs them.
+    /// The `ControlNet` of `id`, when the catalog has one.
+    #[must_use]
+    pub fn controlnet(&self, id: &str) -> Option<&ControlNet> {
+        self.controlnets.iter().find(|cn| cn.id == id)
+    }
+
+    /// The models, then the tools, then the `ControlNets`, as the launcher installs them.
     pub fn entries(&self) -> impl Iterator<Item = Entry<'_>> {
         self.models
             .iter()
             .map(Entry::from)
             .chain(self.tools.iter().map(Entry::from))
+            .chain(self.controlnets.iter().map(Entry::from))
     }
 
     /// The model or the tool of `id`, when the catalog has one.
@@ -486,8 +615,10 @@ impl Catalog {
         {
             let what = if at < self.models.len() {
                 "model"
-            } else {
+            } else if at < self.models.len() + self.tools.len() {
                 "tool"
+            } else {
+                "controlnet"
             };
             return Err(format!("{what} `{id}` is there twice"));
         }
@@ -498,6 +629,10 @@ impl Catalog {
         for tool in &self.tools {
             self.check_tool(tool)
                 .map_err(|error| format!("tool `{}`: {error}", tool.id))?;
+        }
+        for controlnet in &self.controlnets {
+            self.check_controlnet(controlnet)
+                .map_err(|error| format!("controlnet `{}`: {error}", controlnet.id))?;
         }
         if let Some(path) = self.files.keys().find(|path| {
             !self
@@ -528,6 +663,42 @@ impl Catalog {
             loaded.push((used, file));
         }
         Ok(loaded)
+    }
+
+    fn check_controlnet(&self, controlnet: &ControlNet) -> Result<(), String> {
+        let loaded = self.loaded(Entry::from(controlnet))?;
+        if let ControlNetKind::Union { types } = &controlnet.kind {
+            if types.is_empty() {
+                return Err("a union controlnet must list at least one type".into());
+            }
+            if let Some(twice) = types
+                .iter()
+                .enumerate()
+                .find_map(|(at, kind)| types[..at].contains(kind).then_some(kind))
+            {
+                return Err(format!("type `{twice:?}` is listed twice"));
+            }
+        }
+        let mut count = 0;
+        for (used, file) in loaded {
+            let path = &used.path;
+            if used.optional || used.strength.is_some() {
+                return Err(format!(
+                    "file `{path}`: a controlnet loads its file as it is: none is optional or has a strength"
+                ));
+            }
+            if file.role != Role::ControlNet {
+                return Err(format!(
+                    "file `{path}`: a controlnet loads only files of role controlnet, not {}",
+                    word(file.role)
+                ));
+            }
+            count += 1;
+        }
+        if count != 1 {
+            return Err(format!("it loads {count} controlnet files, not one"));
+        }
+        Ok(())
     }
 
     fn check_tool(&self, tool: &Tool) -> Result<(), String> {
@@ -733,6 +904,7 @@ const fn word(role: Role) -> &'static str {
         Role::Vae => "vae",
         Role::Lora => "lora",
         Role::Taesd => "taesd",
+        Role::ControlNet => "controlnet",
     }
 }
 
@@ -1555,5 +1727,104 @@ models:
             Source::of("/srv/models.yaml", folder).to_string(),
             "/srv/models.yaml"
         );
+    }
+
+    #[test]
+    fn controlnet_role_and_union_single_yaml_parse() {
+        assert!(Role::ALL.contains(&Role::ControlNet));
+        assert_eq!(folders(Role::ControlNet), &["controlnet"]);
+        assert_eq!(ControlNetType::Openpose.union_name(), "openpose");
+        assert_eq!(ControlNetType::Depth.union_name(), "depth");
+        assert_eq!(ControlNetType::Normal.union_name(), "normalbae");
+        assert_eq!(ControlNetType::Canny.union_name(), "canny");
+        assert_eq!(ControlNetType::Lineart.union_name(), "lineart");
+        assert_eq!(ControlNetType::Tile.union_name(), "tile");
+        assert_eq!(ControlNetType::Softedge.union_name(), "hed/pidi/softedge");
+
+        let yaml = format!(
+            "\
+files:
+  controlnet/union-promax.safetensors:
+    url: https://example.com/union-promax.safetensors
+    sha256: {SUM}
+    size: 2500000000
+    role: controlnet
+  controlnet/noobai-openpose.safetensors:
+    url: https://example.com/noobai-openpose.safetensors
+    sha256: {SUM}
+    size: 1200000000
+    role: controlnet
+controlnets:
+  - id: sdxl-union-promax
+    family: sdxl
+    name: SDXL Union ProMax
+    kind:
+      type: union
+      types: [openpose, depth, normal, canny, lineart, tile, softedge]
+    files:
+      - path: controlnet/union-promax.safetensors
+  - id: noobai-openpose
+    family: sdxl
+    name: NoobAI OpenPose
+    kind:
+      type: single
+      mode: openpose
+    files:
+      - path: controlnet/noobai-openpose.safetensors
+"
+        );
+        let catalog = parse(&yaml).unwrap();
+        assert_eq!(catalog.controlnets.len(), 2);
+        let union = catalog.controlnet("sdxl-union-promax").unwrap();
+        assert_eq!(union.family, Family::Sdxl);
+        assert_eq!(union.kind.kind_name(), "union");
+        assert!(union.kind.supports(ControlNetType::Openpose));
+        assert!(union.kind.supports(ControlNetType::Depth));
+        assert_eq!(
+            union.kind.union_type(ControlNetType::Normal),
+            Some("normalbae")
+        );
+        let single = catalog.controlnet("noobai-openpose").unwrap();
+        assert_eq!(single.kind.kind_name(), "single");
+        assert!(single.kind.supports(ControlNetType::Openpose));
+        assert!(!single.kind.supports(ControlNetType::Depth));
+        assert_eq!(single.kind.union_type(ControlNetType::Openpose), None);
+    }
+
+    #[test]
+    fn controlnet_validation_rejects_empty_union_or_wrong_role() {
+        let empty_union = format!(
+            "\
+files:
+  controlnet/u.safetensors: {{url: https://example.com/u, sha256: {SUM}, size: 1, role: controlnet}}
+controlnets:
+  - id: u
+    family: sdxl
+    name: U
+    kind:
+      type: union
+      types: []
+    files:
+      - path: controlnet/u.safetensors
+"
+        );
+        assert!(parse(&empty_union).is_err());
+
+        let wrong_role = format!(
+            "\
+files:
+  vae/v.safetensors: {{url: https://example.com/v, sha256: {SUM}, size: 1, role: vae}}
+controlnets:
+  - id: u
+    family: sdxl
+    name: U
+    kind:
+      type: single
+      mode: depth
+    files:
+      - path: vae/v.safetensors
+"
+        );
+        assert!(parse(&wrong_role).is_err());
     }
 }

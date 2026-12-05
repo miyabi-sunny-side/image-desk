@@ -726,6 +726,7 @@ mod tests {
             strength: None,
             masked: None,
             tool,
+            controlnets: Vec::new(),
         }
     }
 

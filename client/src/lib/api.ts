@@ -43,6 +43,41 @@ export interface Models {
   inpaint?: boolean;
   /** The tools that do one thing with a picture of the shelf. */
   tools?: Tool[];
+  /** The ControlNet models offered for SDXL pose/composition control. */
+  controlnets?: ControlNetModel[];
+}
+
+/** ControlNet guidance mode (`kebab-case`). */
+export type ControlNetType =
+  "openpose" | "depth" | "normal" | "canny" | "lineart" | "tile" | "softedge";
+
+/** A ControlNet model from `GET /api/models`. */
+export interface ControlNetModel {
+  id: string;
+  family: string;
+  name: string;
+  kind: "union" | "single";
+  types: ControlNetType[];
+  available: boolean;
+  missing: string[];
+}
+
+/** A ControlNet slot attached to a gacha or img2img request/recipe. */
+export interface ControlNetSlot {
+  controlnet: string;
+  mode: ControlNetType;
+  image_id: number;
+  strength: number;
+  start_percent: number;
+  end_percent: number;
+}
+
+/** A stored ControlNet guidance image (`POST /api/control-images`). */
+export interface ControlImage {
+  id: number;
+  width: number;
+  height: number;
+  url: string;
 }
 
 /** What a tool does with a picture of the shelf. */
@@ -85,6 +120,8 @@ export interface Recipe {
   /** What a tool did to its one input: the work of a tool has no prompt, and of the settings
    * its size alone. */
   tool?: ToolWork;
+  /** ControlNet slots applied to SDXL gacha / final / img2img orders. */
+  controlnets?: ControlNetSlot[];
 }
 
 /** A finished picture, by its id, and where it stands. */
@@ -181,6 +218,8 @@ export interface Asked {
   count: number;
   /** The seed of the first candidate; the desk chooses one when it is left out. */
   seed?: number;
+  /** Optional ControlNet guidance slots (SDXL only, up to 4). */
+  controlnets?: ControlNetSlot[];
 }
 
 /** What the desk refused, with the reason it told. */
@@ -947,12 +986,28 @@ export interface Img2ImgAsked {
   cfg?: number;
   sampler?: string;
   scheduler?: string;
-  controlnets?: unknown[];
+  controlnets?: ControlNetSlot[];
 }
 
 /** Redraws a finished picture with an SDXL model at `denoise` (`POST /api/img2img`). */
 export function askImg2Img(asked: Img2ImgAsked): Promise<Edit> {
   return send("POST", "/api/img2img", asked);
+}
+
+/** Uploads a ControlNet guidance image (`POST /api/control-images`). */
+export async function uploadControlImage(file: Blob): Promise<ControlImage> {
+  const type =
+    file.type && file.type.startsWith("image/") ? file.type : "image/png";
+  return (await request<ControlImage>("/api/control-images", {
+    method: "POST",
+    headers: { "content-type": type },
+    body: file,
+  })) as ControlImage;
+}
+
+/** URL of a stored ControlNet guidance image. */
+export function controlImageUrl(id: number): string {
+  return `/api/control-images/${id}`;
 }
 
 /** A picture a character holds: on the shelf, with its role. */

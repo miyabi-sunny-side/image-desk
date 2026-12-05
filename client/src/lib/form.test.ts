@@ -133,6 +133,7 @@ describe("the gacha form", () => {
       height: 1216,
       count: 12,
       seed: null,
+      controlnets: [],
     });
   });
 

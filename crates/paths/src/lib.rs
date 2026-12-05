@@ -25,9 +25,18 @@ pub mod in_state {
     pub const TAG_FETCH: &str = "tags-fetch";
     /// The pictures another tool handed in, until the user takes or throws them away.
     pub const INBOX: &str = "inbox";
+    /// `ControlNet` guidance images (`OpenPose` / Depth / Normal etc.), kept apart from the shelf.
+    pub const CONTROL_IMAGES: &str = "control-images";
 
     /// Every name the server keeps in its state directory.
-    pub const ALL: [&str; 5] = [DATABASE, PICTURES, TAG_DICTIONARY, TAG_FETCH, INBOX];
+    pub const ALL: [&str; 6] = [
+        DATABASE,
+        PICTURES,
+        TAG_DICTIONARY,
+        TAG_FETCH,
+        INBOX,
+        CONTROL_IMAGES,
+    ];
 }
 
 /// The server's executable in the folder `folder`: the launcher looks for it beside itself.

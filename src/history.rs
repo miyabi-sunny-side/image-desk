@@ -433,6 +433,7 @@ mod tests {
             strength: None,
             masked: None,
             tool: None,
+            controlnets: Vec::new(),
         }
     }
 

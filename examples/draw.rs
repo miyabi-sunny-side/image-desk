@@ -168,6 +168,7 @@ async fn run() -> Result<(), String> {
             settings: &settings,
             gacha: args.gacha.or(model.gacha),
             loras: &[],
+            controlnets: &[],
         };
         graph::graph(&catalog, model, &order, pass, &listed)
     };

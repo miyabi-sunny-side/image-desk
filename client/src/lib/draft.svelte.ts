@@ -141,7 +141,13 @@ class Form {
     this.refused = null;
     this.sending = true;
     try {
-      const gacha = await feed.ask(checked.asked);
+      const family =
+        models.list.find((one) => one.id === model)?.family ?? null;
+      const asked =
+        family === "sdxl"
+          ? checked.asked
+          : { ...checked.asked, controlnets: undefined };
+      const gacha = await feed.ask(asked);
       // what was asked for is shown, where the finished pictures were
       panels.views.gacha = "feed";
       void reveal(gacha.id);

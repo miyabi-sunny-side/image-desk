@@ -1,6 +1,6 @@
 // What the gacha form holds, and what of it the desk is asked for. The rules mirror those the
 // desk checks (src/orders.rs), so that what it would refuse is told before it is sent.
-import type { Asked, Model, Recipe } from "./api";
+import type { Asked, ControlNetSlot, Model, Recipe } from "./api";
 
 /** The largest seed: the largest whole number JavaScript holds exactly. */
 export const SEED_MAX = Number.MAX_SAFE_INTEGER;
@@ -21,6 +21,8 @@ export interface Draft {
   count: number | null;
   /** Empty: the desk chooses one. */
   seed: number | null;
+  /** Optional ControlNet guidance slots (SDXL only). */
+  controlnets: ControlNetSlot[];
 }
 
 export type Field =
@@ -38,6 +40,7 @@ export function emptyDraft(): Draft {
     height: null,
     count: COUNT_DEFAULT,
     seed: null,
+    controlnets: [],
   };
 }
 
@@ -117,6 +120,7 @@ export function filled(draft: Draft, recipe: Recipe, count: number): Draft {
     height: recipe.settings.height,
     count,
     seed: null,
+    controlnets: (recipe.controlnets ?? []).map((slot) => ({ ...slot })),
   };
 }
 
@@ -170,6 +174,12 @@ export function check(draft: Draft, model: string | null): Checked {
   if (draft.seed !== null) {
     asked.seed = draft.seed;
   }
+  const activeControlnets = draft.controlnets.filter(
+    (slot) => slot.image_id > 0 && slot.controlnet !== "",
+  );
+  if (activeControlnets.length > 0) {
+    asked.controlnets = activeControlnets;
+  }
   return { asked };
 }
 
@@ -190,6 +200,19 @@ export function restored(text: string | null): Draft {
     typeof from[name] === "string" ? (from[name] as string) : draft[name];
   const number = (name: "width" | "height" | "count") =>
     typeof from[name] === "number" ? (from[name] as number) : draft[name];
+  const controlnets = Array.isArray(from.controlnets)
+    ? from.controlnets.filter(
+        (slot): slot is ControlNetSlot =>
+          typeof slot === "object" &&
+          slot !== null &&
+          typeof (slot as ControlNetSlot).controlnet === "string" &&
+          typeof (slot as ControlNetSlot).mode === "string" &&
+          typeof (slot as ControlNetSlot).image_id === "number" &&
+          typeof (slot as ControlNetSlot).strength === "number" &&
+          typeof (slot as ControlNetSlot).start_percent === "number" &&
+          typeof (slot as ControlNetSlot).end_percent === "number",
+      )
+    : [];
   return {
     ...draft,
     model: typeof from.model === "string" ? from.model : null,
@@ -198,5 +221,6 @@ export function restored(text: string | null): Draft {
     width: number("width"),
     height: number("height"),
     count: number("count"),
+    controlnets,
   };
 }

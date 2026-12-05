@@ -54,6 +54,14 @@ pub struct Worker {
     pub manage_models: bool,
 }
 
+/// What an uploaded picture in `ComfyUI` came from, so cleanup checks whether it is still used.
+#[derive(Debug, Clone, Copy)]
+enum UploadSource {
+    Input(i64),
+    Mask,
+    ControlImage(i64),
+}
+
 /// What the worker remembers from one job to the next.
 #[derive(Default)]
 struct Memory {
@@ -213,24 +221,26 @@ impl Worker {
                 recipe.model
             ))
         })?;
-        // what was known lately, unless it lacks a file: a LoRA fetched since, or of a folder
-        // not asked of then
+        // what was known lately, unless it lacks a file: a LoRA or ControlNet fetched since, or of
+        // a folder not asked of then
         let known = memory.files.take().filter(|(of, since, installed)| {
             *of == model.id
                 && since.elapsed() < KNOWN
-                && recipe.missing(model, |path| installed.has(path)).is_empty()
+                && recipe
+                    .missing_all(model, &self.catalog, |path| installed.has(path))
+                    .is_empty()
         });
         let (since, installed) = if let Some((_, since, installed)) = known {
             (since, installed)
         } else {
             let installed = self
                 .comfyui
-                .installed(recipe.files(model))
+                .installed(recipe.all_files(model, &self.catalog))
                 .await
                 .map_err(Step::Unavailable)?;
             (Instant::now(), installed)
         };
-        let missing = recipe.missing(model, |path| installed.has(path));
+        let missing = recipe.missing_all(model, &self.catalog, |path| installed.has(path));
         if !missing.is_empty() {
             return Err(Step::Fail(format!(
                 "ComfyUI does not have {}",
@@ -242,6 +252,37 @@ impl Worker {
             .iter()
             .filter_map(|lora| Some((installed.name(&lora.file)?.to_owned(), lora.strength)))
             .collect();
+        let mut controlnets = Vec::with_capacity(recipe.controlnets.len());
+        for slot in &recipe.controlnets {
+            let cn = self.catalog.controlnet(&slot.controlnet).ok_or_else(|| {
+                Step::Fail(format!(
+                    "there is no controlnet `{}` in the catalogs any more",
+                    slot.controlnet
+                ))
+            })?;
+            let path = cn.file().ok_or_else(|| {
+                Step::Fail(format!("controlnet `{}` has no file", slot.controlnet))
+            })?;
+            let file = installed
+                .name(path)
+                .ok_or_else(|| Step::Fail(format!("ComfyUI does not have {path}")))?
+                .to_owned();
+            let png = self.jobs.control_image(slot.image_id).map_err(|error| {
+                Step::Fail(format!(
+                    "control image {} cannot be read: {error:?}",
+                    slot.image_id
+                ))
+            })?;
+            let image_name = self.upload(&png, memory).await?;
+            controlnets.push(graph::ControlInput {
+                file,
+                union_type: cn.kind.union_type(slot.mode),
+                image_name,
+                strength: slot.strength,
+                start_percent: slot.start_percent,
+                end_percent: slot.end_percent,
+            });
+        }
         let order = Order {
             positive: &recipe.sent.positive,
             negative: &recipe.sent.negative,
@@ -249,6 +290,7 @@ impl Worker {
             settings: &recipe.settings,
             gacha: recipe.gacha,
             loras: &loras,
+            controlnets: &controlnets,
         };
         let listed = |path: &str| installed.name(path).map(str::to_owned);
         let graph = if let Some(strength) = recipe.strength {
@@ -436,8 +478,13 @@ impl Worker {
     /// drawn takes, and forgets that it was uploaded: a job that takes it later uploads it
     /// again.
     async fn blank_uploads(&self, job: &Job, memory: &mut Memory) {
-        for (name, picture) in self.uploads_of(job) {
-            match self.jobs.still_used(job.order, picture) {
+        for (name, source) in self.uploads_of(job) {
+            let used = match source {
+                UploadSource::Input(id) => self.jobs.still_used(job.order, Some(id)),
+                UploadSource::Mask => self.jobs.still_used(job.order, None),
+                UploadSource::ControlImage(id) => self.jobs.control_image_still_used(id),
+            };
+            match used {
                 Ok(false) => {}
                 Ok(true) => continue,
                 Err(error) => {
@@ -459,11 +506,10 @@ impl Worker {
         }
     }
 
-    /// The names the pictures uploaded for `job` go by, each with the finished picture it is
-    /// (none for the mask of an inpaint).
-    fn uploads_of(&self, job: &Job) -> Vec<(String, Option<i64>)> {
+    /// The names the pictures uploaded for `job` go by, each with what it came from.
+    fn uploads_of(&self, job: &Job) -> Vec<(String, UploadSource)> {
         let instance = self.jobs.instance();
-        let mut uploads: Vec<(String, Option<i64>)> = job
+        let mut uploads: Vec<(String, UploadSource)> = job
             .recipe
             .inputs
             .iter()
@@ -472,13 +518,21 @@ impl Worker {
                     .jobs
                     .picture(Kind::Final, *id, crate::jobs::Size::Whole)
                     .ok()?;
-                Some((upload_name(instance, &png), Some(*id)))
+                Some((upload_name(instance, &png), UploadSource::Input(*id)))
             })
             .collect();
         if job.recipe.strength.is_some()
             && let Ok(mask) = self.jobs.mask(job.order)
         {
-            uploads.push((upload_name(instance, &mask), None));
+            uploads.push((upload_name(instance, &mask), UploadSource::Mask));
+        }
+        for slot in &job.recipe.controlnets {
+            if let Ok(png) = self.jobs.control_image(slot.image_id) {
+                uploads.push((
+                    upload_name(instance, &png),
+                    UploadSource::ControlImage(slot.image_id),
+                ));
+            }
         }
         uploads
     }

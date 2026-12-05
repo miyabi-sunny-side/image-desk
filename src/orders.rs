@@ -1,20 +1,42 @@
 //! What a gacha is asked for with, and what it is drawn from: the model, the prompts and the
 //! settings the catalog recommended when it was asked for, which its finished pictures are
 //! drawn with as well, whatever the catalog says by then.
-use image_desk_catalog::{Catalog, Family, Gacha, Model, Operation, Settings, Tool};
+use image_desk_catalog::{
+    Catalog, ControlNetType, Family, Gacha, Model, Operation, Settings, Tool,
+};
 use serde::{Deserialize, Serialize};
 
 /// The largest seed: the largest whole number a page's JavaScript holds exactly.
 pub const SEED_MAX: u64 = (1 << 53) - 1;
 /// The most candidates one gacha draws.
 pub const COUNT_MAX: u32 = 100;
+/// Maximum `ControlNet` slots per order.
+pub const CONTROLNET_MAX: usize = 4;
 /// The sides a picture may have, in pixels, and what they are a multiple of.
 pub const SIDE_MIN: u32 = 256;
 pub const SIDE_MAX: u32 = 2048;
 pub const SIDE_STEP: u32 = 16;
 
+/// A `ControlNet` slot attached to an SDXL gacha or img2img order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlNetSlot {
+    /// `ControlNet` id from the catalog.
+    pub controlnet: String,
+    /// Control mode (e.g. `openpose`, `depth`).
+    pub mode: ControlNetType,
+    /// Control image id from `control_images`.
+    pub image_id: i64,
+    /// Conditioning strength in `0.0..=2.0`.
+    pub strength: f64,
+    /// Start percent in `0.0..1.0` (strictly less than `end_percent`).
+    pub start_percent: f64,
+    /// End percent in `(start_percent..=1.0]`.
+    pub end_percent: f64,
+}
+
 /// A gacha as it is asked for.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Asked {
     /// The id of a model of the catalogs.
@@ -33,6 +55,9 @@ pub struct Asked {
     /// when not told.
     #[serde(default)]
     pub seed: Option<u64>,
+    /// Optional `ControlNet` guidance slots (SDXL only, up to 4).
+    #[serde(default)]
+    pub controlnets: Vec<ControlNetSlot>,
 }
 
 /// An edit as it is asked for: a model that edits pictures makes `count` finished pictures
@@ -103,9 +128,9 @@ pub struct Img2ImgAsked {
     pub sampler: Option<String>,
     #[serde(default)]
     pub scheduler: Option<String>,
-    /// Reserved for `ControlNet` integration.
+    /// Optional `ControlNet` guidance slots (SDXL only, up to 4).
     #[serde(default)]
-    pub controlnets: Vec<serde_json::Value>,
+    pub controlnets: Vec<ControlNetSlot>,
 }
 
 /// The work of a tool as it is asked for: a tool that does it (an upscale, a cutout) makes one
@@ -236,6 +261,9 @@ pub struct Recipe {
     /// and none of the settings but its size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<Operation>,
+    /// `ControlNet` guidance slots applied to SDXL gacha / final / img2img orders.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controlnets: Vec<ControlNetSlot>,
 }
 
 /// What a job has `ComfyUI` hold: the models of a family, or a tool.
@@ -264,6 +292,22 @@ impl Recipe {
             .chain(self.loras.iter().map(|lora| lora.file.as_str()))
     }
 
+    /// The files in `models/` drawn with, including any `ControlNet` model files in `catalog`.
+    #[must_use]
+    pub fn all_files<'a>(&'a self, model: &'a Model, catalog: &'a Catalog) -> Vec<&'a str> {
+        let mut files: Vec<&'a str> = self.files(model).collect();
+        for slot in &self.controlnets {
+            if let Some(path) = catalog
+                .controlnet(&slot.controlnet)
+                .and_then(image_desk_catalog::ControlNet::file)
+                && !files.contains(&path)
+            {
+                files.push(path);
+            }
+        }
+        files
+    }
+
     /// The files a gacha of `model` must be drawn with that `has` says `ComfyUI` lacks.
     #[must_use]
     pub fn missing<'a>(&'a self, model: &'a Model, has: impl Fn(&str) -> bool) -> Vec<&'a str> {
@@ -274,6 +318,28 @@ impl Recipe {
                 .map(|lora| lora.file.as_str())
                 .filter(|file| !has(file)),
         );
+        missing
+    }
+
+    /// The files (model, LoRAs, and `ControlNets`) that `has` says `ComfyUI` lacks.
+    #[must_use]
+    pub fn missing_all<'a>(
+        &'a self,
+        model: &'a Model,
+        catalog: &'a Catalog,
+        has: impl Fn(&str) -> bool,
+    ) -> Vec<&'a str> {
+        let mut missing = self.missing(model, &has);
+        for slot in &self.controlnets {
+            if let Some(path) = catalog
+                .controlnet(&slot.controlnet)
+                .and_then(image_desk_catalog::ControlNet::file)
+                && !has(path)
+                && !missing.contains(&path)
+            {
+                missing.push(path);
+            }
+        }
         missing
     }
 }
@@ -350,6 +416,7 @@ pub fn gacha(
         ..recommended.clone()
     };
     let seeds = seeds(asked.count, asked.seed, random)?;
+    validate_controlnets(catalog, model.family, &asked.controlnets)?;
     let (sent, loras) = rendered(&asked.positive, &asked.negative, model.family, render)?;
     let recipe = Recipe {
         model: model.id.clone(),
@@ -364,8 +431,78 @@ pub fn gacha(
         strength: None,
         masked: None,
         tool: None,
+        controlnets: asked.controlnets,
     };
     Ok((recipe, seeds))
+}
+
+/// Validates `ControlNet` slots against `catalog` and `family`.
+///
+/// # Errors
+///
+/// Explains which slot or parameter is invalid.
+pub fn validate_controlnets(
+    catalog: &Catalog,
+    family: Family,
+    slots: &[ControlNetSlot],
+) -> Result<(), String> {
+    if slots.is_empty() {
+        return Ok(());
+    }
+    if family != Family::Sdxl {
+        return Err(format!(
+            "controlnets: only sdxl models support ControlNet, not {}",
+            crate::loras::store::word(family)
+        ));
+    }
+    if slots.len() > CONTROLNET_MAX {
+        return Err(format!(
+            "controlnets: at most {CONTROLNET_MAX} slots are allowed, not {}",
+            slots.len()
+        ));
+    }
+    for (idx, slot) in slots.iter().enumerate() {
+        let label = format!("controlnets[{idx}]");
+        let cn = catalog.controlnet(&slot.controlnet).ok_or_else(|| {
+            format!(
+                "{label}.controlnet: there is no controlnet `{}` in the catalogs",
+                slot.controlnet
+            )
+        })?;
+        if cn.family != Family::Sdxl {
+            return Err(format!(
+                "{label}.controlnet: `{}` is not of sdxl",
+                slot.controlnet
+            ));
+        }
+        if !cn.kind.supports(slot.mode) {
+            return Err(format!(
+                "{label}.mode: `{}` does not support mode `{:?}`",
+                slot.controlnet, slot.mode
+            ));
+        }
+        if slot.image_id <= 0 {
+            return Err(format!("{label}.image_id: must be a positive id"));
+        }
+        if !(slot.strength.is_finite() && (0.0..=2.0).contains(&slot.strength)) {
+            return Err(format!(
+                "{label}.strength: {} is not from 0.0 to 2.0",
+                slot.strength
+            ));
+        }
+        if !(slot.start_percent.is_finite()
+            && slot.end_percent.is_finite()
+            && slot.start_percent >= 0.0
+            && slot.end_percent <= 1.0
+            && slot.start_percent < slot.end_percent)
+        {
+            return Err(format!(
+                "{label}: start_percent ({}) and end_percent ({}) must satisfy 0.0 <= start < end <= 1.0",
+                slot.start_percent, slot.end_percent
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The recipe of the inpaint `asked` of a picture of `size` and the seeds of its pictures, by
@@ -426,6 +563,7 @@ pub fn inpaint(
         strength: Some(strength),
         masked: Some(true),
         tool: None,
+        controlnets: Vec::new(),
     };
     Ok((recipe, seeds))
 }
@@ -514,6 +652,7 @@ pub fn img2img(
         Some(_) => return Err("scheduler: it is empty".into()),
     };
     let seeds = seeds(asked.count, asked.seed, random)?;
+    validate_controlnets(catalog, model.family, &asked.controlnets)?;
     let (sent, loras) = rendered(&asked.positive, &asked.negative, model.family, render)?;
     let recipe = Recipe {
         model: model.id.clone(),
@@ -535,6 +674,7 @@ pub fn img2img(
         strength: Some(asked.denoise),
         masked: Some(false),
         tool: None,
+        controlnets: asked.controlnets,
     };
     Ok((recipe, seeds))
 }
@@ -666,6 +806,7 @@ pub fn edit(
         strength: None,
         masked: None,
         tool: None,
+        controlnets: Vec::new(),
     };
     Ok((recipe, seeds))
 }
@@ -762,6 +903,7 @@ pub fn work(
         strength: None,
         masked: None,
         tool: Some(operation),
+        controlnets: Vec::new(),
     })
 }
 
@@ -1220,6 +1362,7 @@ models:
             height: None,
             count: 3,
             seed: Some(1000),
+            controlnets: Vec::new(),
         }
     }
 
@@ -1302,6 +1445,7 @@ models:
                 strength: None,
                 masked: None,
                 tool: None,
+                controlnets: Vec::new(),
             }
         );
     }

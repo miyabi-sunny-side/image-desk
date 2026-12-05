@@ -239,7 +239,7 @@
       display: flex
       flex-shrink: 0
       justify-content: center
-      margin-bottom: var(--sp-2)
+      margin-bottom: var(--sp-1)
       padding: var(--sp-1) 0
       border-radius: var(--radius-md)
 
@@ -247,8 +247,8 @@
       flex-shrink: 0
 
     ul + ul
-      margin-top: var(--sp-2)
-      padding-top: var(--sp-2)
+      margin-top: var(--sp-1)
+      padding-top: var(--sp-1)
       border-top: 1px solid var(--c-border)
 
     .foot
@@ -266,7 +266,7 @@
     justify-content: center
     gap: 2px
     width: 100%
-    height: 48px
+    height: 44px
     padding: 0
     border: none
     border-radius: var(--radius-md)
@@ -377,7 +377,7 @@
     display: flex
     flex-direction: column
     width: min(280px, calc(100vw - 48px))
-    padding: var(--sp-2)
+    padding: var(--sp-1) var(--sp-2)
     overflow-y: auto
     border-right: 1px solid var(--c-border)
     background: var(--c-surface-raised)
@@ -385,8 +385,8 @@
     animation: slide 150ms ease-out
 
     ul + ul
-      margin-top: var(--sp-2)
-      padding-top: var(--sp-2)
+      margin-top: var(--sp-1)
+      padding-top: var(--sp-1)
       border-top: 1px solid var(--c-border)
 
   @keyframes slide

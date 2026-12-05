@@ -12,7 +12,8 @@ export type Screen =
   | "settings"
   | "sets"
   | "loras"
-  | "poses";
+  | "poses"
+  | "models3d";
 
 export const PATHS: Record<Screen, string> = {
   gacha: "/",
@@ -26,6 +27,7 @@ export const PATHS: Record<Screen, string> = {
   sets: "/sets",
   loras: "/loras",
   poses: "/poses",
+  models3d: "/models-3d",
 };
 
 /** The name of each screen, as the browser's title tells it. */
@@ -41,6 +43,7 @@ export const TITLES: Record<Screen, string> = {
   sets: "プロンプトセット",
   loras: "LoRA",
   poses: "ポーズ",
+  models3d: "3Dモデル",
 };
 
 /** The screen at `path`: the gachas for any path no other screen has. */
@@ -52,8 +55,9 @@ export function screenOf(path: string): Screen {
   return found?.[0] ?? "gacha";
 }
 
-const current = $state<{ screen: Screen }>({
+const current = $state<{ screen: Screen; poseModelId: number | null }>({
   screen: screenOf(window.location.pathname),
+  poseModelId: null,
 });
 
 /** The screen shown. */
@@ -61,7 +65,24 @@ export const router = {
   get screen(): Screen {
     return current.screen;
   },
+  /** Optional 3D model ID to pre-select when opening the Pose Editor. */
+  get poseModelId(): number | null {
+    return current.poseModelId;
+  },
 };
+
+/** Opens the Poses screen with a specific 3D model pre-selected for the Pose Editor. */
+export function openPoseEditorWithModel(modelId: number): void {
+  current.poseModelId = modelId;
+  go("poses");
+}
+
+/** Consumes the pending 3D model ID after the Pose Editor reads it. */
+export function consumePoseModelId(): number | null {
+  const id = current.poseModelId;
+  current.poseModelId = null;
+  return id;
+}
 
 /** Shows `screen`, as a new step of the browser's history. */
 export function go(screen: Screen): void {

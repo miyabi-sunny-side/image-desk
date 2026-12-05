@@ -39,6 +39,10 @@ pub fn lister(path: &str) -> Option<(Lister, String)> {
         "ben3" => lister("BEN3RemoveBackground", "model_name"),
         "sam3d_body" => lister("LoadSAM3DBodyModel", "model_path"),
         "vggt" => lister("VGGTModelLoader", "model_name"),
+        "trellis2" => lister("TRELLIS2ModelLoader", "model_name"),
+        "hunyuan3d" => lister("Hunyuan3DModelLoader", "model_name"),
+        "unirig" => lister("UniRigModelLoader", "model_name"),
+        "make_it_animatable" => lister("MakeItAnimatableModelLoader", "model_name"),
         "controlnet" => lister("ControlNetLoader", "control_net_name"),
         _ => return None,
     };
@@ -707,6 +711,18 @@ pub const fn tool_nodes(kind: image_desk_catalog::ToolKind) -> &'static [&'stati
             &["OrbitX2VLoadH3UNET", "LoraLoaderModelOnly"]
         }
         image_desk_catalog::ToolKind::VggtGeometry => &["VGGTModelLoader", "VideoPoseEstimator"],
+        image_desk_catalog::ToolKind::Trellis2 => &["TRELLIS2ModelLoader", "TRELLIS2ImageToGLB"],
+        image_desk_catalog::ToolKind::Hunyuan3d => {
+            &["Hunyuan3DModelLoader", "Hunyuan3Dv2Conditioning", "SaveGLB"]
+        }
+        image_desk_catalog::ToolKind::UniRig => &[
+            "UniRigModelLoader",
+            "UniRigSkeletonExtractor",
+            "UniRigExportPosedFBX",
+        ],
+        image_desk_catalog::ToolKind::MakeItAnimatable => {
+            &["MakeItAnimatableModelLoader", "MakeItAnimatableRig"]
+        }
     }
 }
 
@@ -725,6 +741,10 @@ pub const fn tool_package(kind: image_desk_catalog::ToolKind) -> &'static str {
             "OrientLuna/MiniMini-H3-FL2VA + ComfyUI-OrbitX2V"
         }
         image_desk_catalog::ToolKind::VggtGeometry => "VGGT ComfyUI nodes (camera-comfyUI)",
+        image_desk_catalog::ToolKind::Trellis2 => "ComfyUI-TRELLIS2",
+        image_desk_catalog::ToolKind::Hunyuan3d => "ComfyUI-Hunyuan3D / Hunyuan3D-2mv",
+        image_desk_catalog::ToolKind::UniRig => "PozzettiAndrea/ComfyUI-UniRig",
+        image_desk_catalog::ToolKind::MakeItAnimatable => "speige/ComfyUI_Make-It-Animatable",
     }
 }
 

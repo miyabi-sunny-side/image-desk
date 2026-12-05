@@ -84,7 +84,8 @@ export interface ControlImage {
 export type ToolWork = "upscale" | "cutout";
 
 /** All operations a catalog tool can perform. */
-export type ToolOperation = ToolWork | "pose_extract" | "turnaround" | "vggt";
+export type ToolOperation =
+  ToolWork | "pose_extract" | "turnaround" | "vggt" | "mesh_3d" | "rig_3d";
 
 /** A tool that does one thing with a picture of the shelf, without a prompt. */
 export interface Tool {
@@ -1563,4 +1564,108 @@ export function turnaroundFrameUrl(id: number, idx: number): string {
 /** Fetches VGGT camera parameters JSON for turnaround `id`. */
 export function fetchTurnaroundCameras(id: number): Promise<unknown> {
   return requestJson(`/api/turnarounds/${id}/vggt/cameras`);
+}
+
+export type MeshBackend = "trellis2" | "hunyuan3d" | "import";
+export type RigBackend = "unirig" | "make-it-animatable" | "none";
+export type Model3dFormat = "glb" | "fbx" | "vrm";
+export type Model3dState =
+  "waiting" | "meshing" | "rigging" | "ready" | "failed" | "cancelled";
+
+/** A stored 3D character model (generated or imported). */
+export interface Model3d {
+  id: number;
+  name: string;
+  reading: string;
+  character_id: number | null;
+  source_picture: number | null;
+  source_turnaround: number | null;
+  mesh_backend: MeshBackend;
+  rig_backend: RigBackend;
+  format: Model3dFormat;
+  rigged: boolean;
+  state: Model3dState;
+  error: string | null;
+  created: number;
+  updated: number;
+}
+
+/** Lists 3D models, optionally filtered by `characterId`. */
+export async function fetchModels3d(characterId?: number): Promise<Model3d[]> {
+  const suffix =
+    characterId === undefined ? "" : `?character_id=${characterId}`;
+  return (
+    (await requestJson<{ models?: Model3d[] }>(`/api/models-3d${suffix}`))
+      .models ?? []
+  );
+}
+
+/** Queues 3D model mesh generation + auto-rigging. */
+export function generateModel3d(body: {
+  name: string;
+  reading?: string;
+  character_id?: number | null;
+  picture?: number;
+  turnaround_id?: number;
+  mesh_backend: "trellis2" | "hunyuan3d";
+  rig_backend: "unirig" | "make-it-animatable";
+}): Promise<Model3d> {
+  return send("POST", "/api/models-3d/generate", body);
+}
+
+/** Imports an external `.glb`, `.fbx`, or `.vrm` file as a 3D model. */
+export async function importModel3d(
+  file: File,
+  opts?: { name?: string; reading?: string; character_id?: number },
+): Promise<Model3d> {
+  const params = new URLSearchParams({ filename: file.name });
+  if (opts?.name !== undefined && opts.name.trim() !== "") {
+    params.set("name", opts.name.trim());
+  }
+  if (opts?.reading !== undefined && opts.reading.trim() !== "") {
+    params.set("reading", opts.reading.trim());
+  }
+  if (opts?.character_id !== undefined) {
+    params.set("character_id", String(opts.character_id));
+  }
+  const response = await fetch(`/api/models-3d/import?${params.toString()}`, {
+    method: "POST",
+    headers: { "content-type": "application/octet-stream" },
+    body: file,
+  });
+  if (!response.ok) {
+    throw new Refused(response.status, await response.text());
+  }
+  return (await response.json()) as Model3d;
+}
+
+/** Updates a 3D model's name, reading, or linked character. */
+export function updateModel3d(
+  id: number,
+  patch: { name?: string; reading?: string; character_id?: number | null },
+): Promise<Model3d> {
+  return send("PATCH", `/api/models-3d/${id}`, patch);
+}
+
+/** Deletes a 3D model and its files. */
+export async function deleteModel3d(id: number): Promise<void> {
+  await send("DELETE", `/api/models-3d/${id}`);
+}
+
+/** Re-runs auto-rigging on 3D model `id` with the chosen backend. */
+export function rigModel3d(
+  id: number,
+  rigBackend: "unirig" | "make-it-animatable",
+): Promise<Model3d> {
+  return send("POST", `/api/models-3d/${id}/rig`, { rig_backend: rigBackend });
+}
+
+/** Download/load URL for 3D model `id` binary (`raw = true` fetches `raw.glb`). */
+export function model3dFileUrl(id: number, raw = false): string {
+  return `/api/models-3d/${id}/file${raw ? "?raw=1" : ""}`;
+}
+
+/** Thumbnail URL for 3D model `id`. */
+export function model3dPreviewUrl(id: number): string {
+  return `/api/models-3d/${id}/preview`;
 }

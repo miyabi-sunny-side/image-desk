@@ -4,7 +4,15 @@
   // auxiliary tags with PromptField completion, and ControlNet map export.
   import { onDestroy, onMount, untrack } from "svelte";
 
-  import { createPose, updatePose, uploadControlImage, type Pose } from "./api";
+  import {
+    createPose,
+    fetchModels3d,
+    model3dFileUrl,
+    updatePose,
+    uploadControlImage,
+    type Model3d,
+    type Pose,
+  } from "./api";
   import {
     loadVrmaClip,
     parseBvhText,
@@ -24,11 +32,13 @@
 
   let {
     initial = null,
+    initialModelId = null,
     onsaved,
     onsend,
     oncancel,
   }: {
     initial?: Pose | null;
+    initialModelId?: number | null;
     onsaved?: (pose: Pose) => void;
     onsend?: (pose: Pose) => void;
     oncancel: () => void;
@@ -70,6 +80,36 @@
   let webglUnavailable = $state(false);
   let saving = $state(false);
   let error = $state<string | null>(null);
+  let availableModels = $state<Model3d[]>([]);
+  let selectedModelId = $state<string>(
+    untrack(() => {
+      const id = initialModelId ?? startPose.actors[0]?.model_3d_id ?? null;
+      return id === null ? "" : String(id);
+    }),
+  );
+
+  async function applySelectedModel(val: string) {
+    selectedModelId = val;
+    if (val === "") {
+      controller?.clearCustomModel();
+      if (poseDoc.actors[0] !== undefined) {
+        poseDoc.actors[0].rig = "mannequin";
+        delete poseDoc.actors[0].model_3d_id;
+      }
+      return;
+    }
+    const found = availableModels.find((m) => String(m.id) === val);
+    if (found === undefined) return;
+    if (poseDoc.actors[0] !== undefined) {
+      poseDoc.actors[0].rig = found.format === "vrm" ? "vrm" : "custom";
+      poseDoc.actors[0].model_3d_id = found.id;
+    }
+    try {
+      await controller?.setCustomModel(model3dFileUrl(found.id), found.format);
+    } catch (e) {
+      error = `3D モデルを読み込めませんでした: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
 
   const activeClip = $derived(
     clips.find((c) => c.id === activeClipId) ?? clips[0],
@@ -79,6 +119,14 @@
   let lastTick = 0;
 
   onMount(() => {
+    void fetchModels3d()
+      .then((list) => {
+        availableModels = list.filter((m) => m.state === "ready" && m.rigged);
+        if (selectedModelId !== "") {
+          void applySelectedModel(selectedModelId);
+        }
+      })
+      .catch(() => {});
     if (canvasEl === null) return;
     let alive = true;
     void import("./pose/skeleton")
@@ -305,6 +353,20 @@
         >
           FK 回転
         </button>
+        <select
+          class="compact model-select"
+          aria-label="3D モデル切替"
+          data-pose-model-select
+          value={selectedModelId}
+          onchange={(e) => void applySelectedModel(e.currentTarget.value)}
+        >
+          <option value="">既定マネキン</option>
+          {#each availableModels as m (m.id)}
+            <option value={String(m.id)}
+              >{m.name} ({m.format.toUpperCase()})</option
+            >
+          {/each}
+        </select>
         <button
           type="button"
           class="btn small"

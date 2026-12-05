@@ -20,6 +20,8 @@ pub mod jobs;
 pub mod loras;
 pub mod mcp;
 pub mod models;
+pub mod models3d;
+mod models3d_routes;
 pub mod multipart;
 pub mod orders;
 pub mod picture;
@@ -93,6 +95,7 @@ pub fn app(desk: Desk) -> Router {
         .merge(api::routes())
         .merge(pose_routes::routes())
         .merge(turnaround_routes::routes())
+        .merge(models3d_routes::routes())
         .merge(flow_routes::routes())
         .merge(album_routes::routes())
         .merge(inbox_routes::routes())

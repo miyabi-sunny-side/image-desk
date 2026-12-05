@@ -841,7 +841,13 @@ pub fn tool(
             );
             "cutout"
         }
-        ToolKind::Sam3dBody | ToolKind::MiniminiH3Turnaround | ToolKind::VggtGeometry => {
+        ToolKind::Sam3dBody
+        | ToolKind::MiniminiH3Turnaround
+        | ToolKind::VggtGeometry
+        | ToolKind::Trellis2
+        | ToolKind::Hunyuan3d
+        | ToolKind::UniRig
+        | ToolKind::MakeItAnimatable => {
             return Err(format!(
                 "`{}` uses its dedicated pipeline graph, not the single-image tool graph",
                 tool.id
@@ -1059,6 +1065,201 @@ pub fn vggt_estimate(
         }),
     );
     nodes.add(PICTURE, "PreviewImage", json!({"images": link("vggt", 1)}));
+    Ok(Value::Object(nodes.0))
+}
+
+fn load_mesh_inputs(
+    catalog: &Catalog,
+    nodes: &mut Nodes,
+    images: &[String],
+    cutout_tool: Option<&Tool>,
+    listed: &dyn Fn(&str) -> Option<String>,
+) -> Result<Value, String> {
+    nodes.add("img-1", "LoadImage", json!({"image": images[0]}));
+    let mut input_ref = link("img-1", 0);
+    if images.len() == 1
+        && let Some(ben3) = cutout_tool
+    {
+        if ben3.kind != ToolKind::Ben3 {
+            return Err(format!("`{}` is not a ben3 cutout tool", ben3.id));
+        }
+        let ben3_model = tool_file(catalog, ben3, Role::Model, listed)?;
+        nodes.add(
+            "cutout",
+            "BEN3RemoveBackground",
+            json!({
+                "image": input_ref,
+                "model_name": ben3_model,
+                "background": "transparent",
+                "batch_size": 1,
+                "precision": "fp16",
+            }),
+        );
+        return Ok(link("cutout", 0));
+    }
+    for (idx, img) in images.iter().enumerate().skip(1) {
+        let load_id = format!("img-{}", idx + 1);
+        nodes.add(&load_id, "LoadImage", json!({"image": img}));
+        let batch_id = format!("batch-{}", idx + 1);
+        nodes.add(
+            &batch_id,
+            "ImageBatch",
+            json!({"image1": input_ref, "image2": link(&load_id, 0)}),
+        );
+        input_ref = link(&batch_id, 0);
+    }
+    Ok(input_ref)
+}
+
+/// The ComfyUI graph for 3D mesh generation (`TRELLIS.2` or `Hunyuan3D` / `Hunyuan3D-2mv`):
+/// takes one or more uploaded image names, optionally applies `BEN3RemoveBackground` to single
+/// inputs, optionally passes VGGT camera JSON for multiview conditioning, and exports `raw.glb`.
+///
+/// # Errors
+///
+/// Tells when `tool` is not `Trellis2`/`Hunyuan3d`, `images` is empty, or a required model file
+/// is missing.
+pub fn mesh_3d(
+    catalog: &Catalog,
+    tool: &Tool,
+    images: &[String],
+    cameras_json: Option<&str>,
+    cutout_tool: Option<&Tool>,
+    listed: &dyn Fn(&str) -> Option<String>,
+) -> Result<Value, String> {
+    if !matches!(tool.kind, ToolKind::Trellis2 | ToolKind::Hunyuan3d) {
+        return Err(format!("`{}` is not a 3D mesh generation tool", tool.id));
+    }
+    if images.is_empty() {
+        return Err("mesh_3d requires at least one image".into());
+    }
+    let model_name = tool_file(catalog, tool, Role::Model, listed)?;
+    let mut nodes = Nodes::default();
+    let input_ref = load_mesh_inputs(catalog, &mut nodes, images, cutout_tool, listed)?;
+
+    match tool.kind {
+        ToolKind::Trellis2 => {
+            nodes.add(
+                "model",
+                "TRELLIS2ModelLoader",
+                json!({"model_name": model_name}),
+            );
+            let mut gen_inputs = json!({
+                "model": link("model", 0),
+                "image": input_ref,
+                "filename_prefix": "image-desk-mesh",
+            });
+            if let Some(cams) = cameras_json {
+                gen_inputs["cameras_json"] = json!(cams);
+            }
+            nodes.add("mesh", "TRELLIS2ImageToGLB", gen_inputs);
+        }
+        ToolKind::Hunyuan3d => {
+            nodes.add(
+                "model",
+                "Hunyuan3DModelLoader",
+                json!({"model_name": model_name}),
+            );
+            if images.len() > 1 {
+                let mut cond_inputs = json!({"images": input_ref});
+                if let Some(cams) = cameras_json {
+                    cond_inputs["cameras_json"] = json!(cams);
+                }
+                nodes.add("cond", "Hunyuan3Dv2ConditioningMultiView", cond_inputs);
+            } else {
+                nodes.add(
+                    "cond",
+                    "Hunyuan3Dv2Conditioning",
+                    json!({"image": input_ref}),
+                );
+            }
+            nodes.add(
+                "decode",
+                "VAEDecodeHunyuan3D",
+                json!({
+                    "model": link("model", 0),
+                    "conditioning": link("cond", 0),
+                }),
+            );
+            nodes.add("voxel", "VoxelToMesh", json!({"voxel": link("decode", 0)}));
+            nodes.add(
+                "mesh",
+                "SaveGLB",
+                json!({
+                    "mesh": link("voxel", 0),
+                    "filename_prefix": "image-desk-mesh",
+                }),
+            );
+        }
+        _ => unreachable!(),
+    }
+    Ok(Value::Object(nodes.0))
+}
+
+/// The ComfyUI graph for automatic 3D character rigging (`UniRig` or `Make-It-Animatable`):
+/// takes a mesh path (`.glb`) and exports a rigged `.fbx` (`UniRig`) or `.glb` (MIA).
+///
+/// # Errors
+///
+/// Tells when `tool` is not `UniRig`/`MakeItAnimatable`, `mesh_path` is empty, or a required
+/// model file is missing.
+pub fn rig_3d(
+    catalog: &Catalog,
+    tool: &Tool,
+    mesh_path: &str,
+    listed: &dyn Fn(&str) -> Option<String>,
+) -> Result<Value, String> {
+    if !matches!(tool.kind, ToolKind::UniRig | ToolKind::MakeItAnimatable) {
+        return Err(format!("`{}` is not a 3D auto-rigging tool", tool.id));
+    }
+    if mesh_path.trim().is_empty() {
+        return Err("rig_3d requires a non-empty mesh path".into());
+    }
+    let model_name = tool_file(catalog, tool, Role::Model, listed)?;
+    let mut nodes = Nodes::default();
+    match tool.kind {
+        ToolKind::UniRig => {
+            nodes.add(
+                "model",
+                "UniRigModelLoader",
+                json!({"model_name": model_name}),
+            );
+            nodes.add(
+                "skeleton",
+                "UniRigSkeletonExtractor",
+                json!({
+                    "model": link("model", 0),
+                    "mesh_path": mesh_path,
+                }),
+            );
+            nodes.add(
+                "export",
+                "UniRigExportPosedFBX",
+                json!({
+                    "rigged_mesh": link("skeleton", 0),
+                    "filename_prefix": "image-desk-rigged",
+                }),
+            );
+        }
+        ToolKind::MakeItAnimatable => {
+            nodes.add(
+                "model",
+                "MakeItAnimatableModelLoader",
+                json!({"model_name": model_name}),
+            );
+            nodes.add(
+                "export",
+                "MakeItAnimatableRig",
+                json!({
+                    "model": link("model", 0),
+                    "mesh_path": mesh_path,
+                    "output_format": "glb",
+                    "filename_prefix": "image-desk-rigged",
+                }),
+            );
+        }
+        _ => unreachable!(),
+    }
     Ok(Value::Object(nodes.0))
 }
 
@@ -2947,5 +3148,84 @@ tools:
         assert_eq!(g_vg["vggt"]["inputs"]["frames"], json!(["batch-3", 0]));
         assert_eq!(g_vg["pointcloud"]["class_type"], "SavePointCloudPLY");
         assert!(vggt_estimate(&cat, vg, &[], &everything).is_err());
+    }
+
+    #[test]
+    fn mesh_3d_and_rig_3d_graphs_support_trellis2_hunyuan3d_unirig_and_mia() {
+        let sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let cat = image_desk_catalog::parse(&format!(
+            "\
+files:
+  trellis2/trellis2.safetensors: {{url: https://example.com/t2, sha256: {sum}, size: 1, role: model}}
+  hunyuan3d/hunyuan3d-2mv.safetensors: {{url: https://example.com/hy, sha256: {sum}, size: 1, role: model}}
+  unirig/unirig.safetensors: {{url: https://example.com/ur, sha256: {sum}, size: 1, role: model}}
+  make_it_animatable/mia.safetensors: {{url: https://example.com/mia, sha256: {sum}, size: 1, role: model}}
+  ben3/ben3.pth: {{url: https://example.com/ben3, sha256: {sum}, size: 1, role: model}}
+tools:
+  - id: trellis2
+    kind: trellis2
+    name: TRELLIS.2
+    files: [{{path: trellis2/trellis2.safetensors}}]
+  - id: hunyuan3d
+    kind: hunyuan3d
+    name: Hunyuan3D
+    files: [{{path: hunyuan3d/hunyuan3d-2mv.safetensors}}]
+  - id: unirig
+    kind: unirig
+    name: UniRig
+    files: [{{path: unirig/unirig.safetensors}}]
+  - id: mia
+    kind: make-it-animatable
+    name: Make-It-Animatable
+    files: [{{path: make_it_animatable/mia.safetensors}}]
+  - id: ben3
+    kind: ben3
+    name: BEN3
+    files: [{{path: ben3/ben3.pth}}]
+"
+        ))
+        .expect("parse catalog");
+
+        let t2 = cat.tool("trellis2").unwrap();
+        let ben3 = cat.tool("ben3").unwrap();
+        let g_t2 = mesh_3d(
+            &cat,
+            t2,
+            &["image-desk/single.png".to_owned()],
+            None,
+            Some(ben3),
+            &everything,
+        )
+        .unwrap();
+        assert_eq!(g_t2["cutout"]["class_type"], "BEN3RemoveBackground");
+        assert_eq!(g_t2["mesh"]["class_type"], "TRELLIS2ImageToGLB");
+        assert_eq!(g_t2["mesh"]["inputs"]["image"], json!(["cutout", 0]));
+
+        let hy = cat.tool("hunyuan3d").unwrap();
+        let mv = vec![
+            "image-desk/f0.png".to_owned(),
+            "image-desk/f1.png".to_owned(),
+        ];
+        let g_hy = mesh_3d(&cat, hy, &mv, Some("{\"cameras\":[]}"), None, &everything).unwrap();
+        assert_eq!(
+            g_hy["cond"]["class_type"],
+            "Hunyuan3Dv2ConditioningMultiView"
+        );
+        assert_eq!(
+            g_hy["cond"]["inputs"]["cameras_json"],
+            json!("{\"cameras\":[]}")
+        );
+        assert_eq!(g_hy["mesh"]["class_type"], "SaveGLB");
+
+        let ur = cat.tool("unirig").unwrap();
+        let g_ur = rig_3d(&cat, ur, "raw.glb", &everything).unwrap();
+        assert_eq!(g_ur["skeleton"]["class_type"], "UniRigSkeletonExtractor");
+        assert_eq!(g_ur["export"]["class_type"], "UniRigExportPosedFBX");
+
+        let mia = cat.tool("mia").unwrap();
+        let g_mia = rig_3d(&cat, mia, "raw.glb", &everything).unwrap();
+        assert_eq!(g_mia["export"]["class_type"], "MakeItAnimatableRig");
+        assert_eq!(g_mia["export"]["inputs"]["output_format"], json!("glb"));
+        assert!(rig_3d(&cat, mia, "", &everything).is_err());
     }
 }

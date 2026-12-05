@@ -3,6 +3,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
 
+import { mapBoneName } from "./boneMap";
 import {
   BONE_NAMES,
   type BoneName,
@@ -374,6 +375,8 @@ export interface PoseViewportController {
   readPose: () => PoseDocument;
   selectBone: (bone: BoneName | null) => void;
   setMode: (mode: "fk" | "ik", limb?: IkLimb) => void;
+  setCustomModel: (url: string, format: "glb" | "fbx" | "vrm") => Promise<void>;
+  clearCustomModel: () => void;
   resize: (width: number, height: number) => void;
   dispose: () => void;
 }
@@ -542,9 +545,91 @@ export function createPoseViewport(
     }
   }
 
+  let customRoot: THREE.Object3D | null = null;
+  let customBones: Partial<Record<BoneName, THREE.Object3D>> = {};
+
+  function syncCustomBones() {
+    if (customRoot === null) {
+      return;
+    }
+    for (const name of BONE_NAMES) {
+      const target = customBones[name];
+      if (target !== undefined) {
+        target.quaternion.copy(rig.bones[name].quaternion);
+      }
+    }
+  }
+
+  function clearCustomModel() {
+    if (customRoot !== null) {
+      scene.remove(customRoot);
+      customRoot = null;
+      customBones = {};
+    }
+    for (const mesh of rig.meshes) {
+      mesh.visible = true;
+    }
+  }
+
+  async function setCustomModel(url: string, format: "glb" | "fbx" | "vrm") {
+    clearCustomModel();
+    let root: THREE.Object3D;
+    const boneMap: Partial<Record<BoneName, THREE.Object3D>> = {};
+    if (format === "fbx") {
+      const { FBXLoader } =
+        await import("three/examples/jsm/loaders/FBXLoader.js");
+      const loader = new FBXLoader();
+      root = await loader.loadAsync(url);
+    } else {
+      const { GLTFLoader } =
+        await import("three/examples/jsm/loaders/GLTFLoader.js");
+      const loader = new GLTFLoader();
+      if (format === "vrm") {
+        const { VRMLoaderPlugin } = await import("@pixiv/three-vrm");
+        loader.register((parser) => new VRMLoaderPlugin(parser));
+      }
+      const gltf = await loader.loadAsync(url);
+      const vrm = (
+        gltf.userData as {
+          vrm?: {
+            scene: THREE.Object3D;
+            humanoid?: {
+              getNormalizedBoneNode: (name: string) => THREE.Object3D | null;
+            };
+          };
+        }
+      )?.vrm;
+      root = vrm?.scene ?? gltf.scene;
+      if (vrm?.humanoid !== undefined) {
+        for (const name of BONE_NAMES) {
+          const node = vrm.humanoid.getNormalizedBoneNode(name);
+          if (node !== null) {
+            boneMap[name] = node;
+          }
+        }
+      }
+    }
+    root.traverse((obj) => {
+      if (obj.name) {
+        const mapped = mapBoneName(obj.name);
+        if (mapped !== null && boneMap[mapped] === undefined) {
+          boneMap[mapped] = obj;
+        }
+      }
+    });
+    customRoot = root;
+    customBones = boneMap;
+    scene.add(root);
+    for (const mesh of rig.meshes) {
+      mesh.visible = false;
+    }
+    syncCustomBones();
+  }
+
   let raf = 0;
   const tick = () => {
     raf = requestAnimationFrame(tick);
+    syncCustomBones();
     orbit.update();
     renderer.render(scene, camera);
   };
@@ -556,6 +641,7 @@ export function createPoseViewport(
     camera,
     applyPose(doc: PoseDocument) {
       applyPoseToRig(rig, doc);
+      syncCustomBones();
       if (mode === "ik") {
         ikChains(activeIkLimb).effector.getWorldPosition(ikHandle.position);
       }
@@ -572,6 +658,8 @@ export function createPoseViewport(
     },
     selectBone,
     setMode,
+    setCustomModel,
+    clearCustomModel,
     resize(width: number, height: number) {
       camera.aspect = width / Math.max(1, height);
       camera.updateProjectionMatrix();
@@ -579,6 +667,7 @@ export function createPoseViewport(
     },
     dispose() {
       cancelAnimationFrame(raf);
+      clearCustomModel();
       canvas.removeEventListener("pointerdown", onPointerDown);
       transform.dispose();
       orbit.dispose();

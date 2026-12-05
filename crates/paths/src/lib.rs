@@ -29,9 +29,11 @@ pub mod in_state {
     pub const CONTROL_IMAGES: &str = "control-images";
     /// 360-degree turnaround videos, extracted multiview frames, and VGGT geometry outputs.
     pub const TURNAROUNDS: &str = "turnarounds";
+    /// Generated and imported 3D character models (`raw.glb`, `rigged.*`, `preview.webp`).
+    pub const MODELS_3D: &str = "models3d";
 
     /// Every name the server keeps in its state directory.
-    pub const ALL: [&str; 7] = [
+    pub const ALL: [&str; 8] = [
         DATABASE,
         PICTURES,
         TAG_DICTIONARY,
@@ -39,6 +41,7 @@ pub mod in_state {
         INBOX,
         CONTROL_IMAGES,
         TURNAROUNDS,
+        MODELS_3D,
     ];
 }
 

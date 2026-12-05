@@ -6,15 +6,19 @@
   import {
     deleteCharacter,
     fetchCharacters,
+    fetchModels3d,
     finalSmall,
     type Character,
+    type Model3d,
   } from "./api";
   import CharacterEditor from "./CharacterEditor.svelte";
   import ConfirmModal from "./ConfirmModal.svelte";
   import Icon from "./Icon.svelte";
+  import { go } from "./router.svelte";
   import { onDate } from "./words";
 
   let characters = $state<Character[]>([]);
+  let linkedModels = $state<Model3d[]>([]);
   let reading = $state<"loading" | "ready" | "error">("loading");
   /** The character being changed, null for a new one. */
   let editing = $state<Character | null | undefined>(undefined);
@@ -23,7 +27,12 @@
 
   async function load() {
     try {
-      characters = await fetchCharacters();
+      const [chars, m3d] = await Promise.all([
+        fetchCharacters(),
+        fetchModels3d().catch(() => [] as Model3d[]),
+      ]);
+      characters = chars;
+      linkedModels = m3d;
       reading = "ready";
     } catch {
       reading = "error";
@@ -127,6 +136,17 @@
             </p>
             <p class="meta">
               <span>{character.pictures.length}枚</span>
+              {#if linkedModels.some((m) => m.character_id === character.id)}
+                <button
+                  type="button"
+                  class="link-3d"
+                  onclick={() => go("models3d")}
+                >
+                  3Dモデル {linkedModels.filter(
+                    (m) => m.character_id === character.id,
+                  ).length}件
+                </button>
+              {/if}
               <span>{onDate(character.updated)}</span>
             </p>
             {#if character.memo !== ""}

@@ -117,6 +117,7 @@ describe("the screens of the page", () => {
       ["受信箱 2", "/inbox", null],
       ["キャラクター", "/characters", null],
       ["ポーズ", "/poses", null],
+      ["3Dモデル", "/models-3d", null],
       ["LoRA", "/loras", null],
       ["プロンプトセット", "/sets", null],
       ["テーマ", null, null],

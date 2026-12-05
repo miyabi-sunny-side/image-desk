@@ -17,7 +17,7 @@
   import { form } from "./draft.svelte";
   import { models } from "./models.svelte";
   import PoseEditor from "./PoseEditor.svelte";
-  import { go } from "./router.svelte";
+  import { consumePoseModelId, go } from "./router.svelte";
   import { toolUnavailableReason } from "./tools";
   import TurnaroundPanel from "./TurnaroundPanel.svelte";
 
@@ -27,9 +27,11 @@
   let error = $state<string | null>(null);
   let importing = $state(false);
   let importError = $state<string | null>(null);
-  let editing = $state<{ mode: "new" } | { mode: "edit"; pose: Pose } | null>(
-    null,
-  );
+  let editing = $state<
+    | { mode: "new"; modelId?: number | null }
+    | { mode: "edit"; pose: Pose }
+    | null
+  >(null);
   let pickingExtract = $state(false);
   let shelfFinals = $state<Final[]>([]);
   let shelfLoading = $state(false);
@@ -83,6 +85,10 @@
 
   onMount(() => {
     void load();
+    const pendingModel = consumePoseModelId();
+    if (pendingModel !== null) {
+      editing = { mode: "new", modelId: pendingModel };
+    }
   });
 
   function sendToGacha(pose: Pose) {
@@ -214,6 +220,7 @@
   {#if editing !== null}
     <PoseEditor
       initial={editing.mode === "edit" ? editing.pose : null}
+      initialModelId={editing.mode === "new" ? (editing.modelId ?? null) : null}
       onsaved={(saved) => {
         poses = [saved, ...poses.filter((p) => p.id !== saved.id)];
         editing = null;

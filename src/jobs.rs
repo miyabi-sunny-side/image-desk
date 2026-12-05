@@ -212,6 +212,17 @@ impl Jobs {
             .join(id.to_string())
     }
 
+    /// Directory holding artifacts of 3D model `id`: `<state>/models3d/{id}`.
+    #[must_use]
+    pub fn model3d_dir(&self, id: i64) -> PathBuf {
+        self.shared
+            .pictures
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(image_desk_paths::in_state::MODELS_3D)
+            .join(id.to_string())
+    }
+
     /// Stores a `ControlNet` guidance image (normalized PNG, deduplicated by SHA-256).
     ///
     /// # Errors
@@ -1435,6 +1446,272 @@ impl Jobs {
         std::fs::read(self.turnaround_dir(id).join(rel)).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 Refused::NotFound(format!("VGGT cameras of turnaround {id} are missing"))
+            } else {
+                Refused::Failed(e.to_string())
+            }
+        })
+    }
+
+    /// Lists 3D models, optionally filtered by `character_id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] on database error.
+    pub fn list_models_3d(
+        &self,
+        character_id: Option<i64>,
+    ) -> Result<Vec<crate::models3d::Model3d>, Refused> {
+        crate::models3d::list(&self.db(), character_id)
+    }
+
+    /// Fetches 3D model `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] on database error.
+    pub fn model_3d(&self, id: i64) -> Result<Option<crate::models3d::Model3d>, Refused> {
+        crate::models3d::get(&self.db(), id)
+    }
+
+    /// Queues a new 3D model generation job (`meshing` -> `rigging`).
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`], [`Refused::Conflict`], or [`Refused::Failed`].
+    pub fn create_generated_model_3d(
+        &self,
+        input: &crate::models3d::NewGenerated<'_>,
+    ) -> Result<crate::models3d::Model3d, Refused> {
+        let db = self.db();
+        if let Some(pic) = input.source_picture
+            && store::final_view(&db, pic)?.is_none()
+        {
+            return Err(Refused::NotFound(format!("there is no picture {pic}")));
+        }
+        if let Some(ta) = input.source_turnaround
+            && crate::turnarounds::get(&db, ta)?.is_none()
+        {
+            return Err(Refused::NotFound(format!("there is no turnaround {ta}")));
+        }
+        let item = crate::models3d::create_generated(&db, input, now())?;
+        drop(db);
+        self.changed();
+        Ok(item)
+    }
+
+    /// Imports an external `.glb`, `.fbx`, or `.vrm` file and stores it in `<state>/models3d/{id}/`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Conflict`], [`Refused::NotFound`], or [`Refused::Failed`].
+    pub fn import_model_3d(
+        &self,
+        name: &str,
+        reading: &str,
+        character_id: Option<i64>,
+        format: &str,
+        rigged: bool,
+        bytes: &[u8],
+    ) -> Result<crate::models3d::Model3d, Refused> {
+        let db = self.db();
+        let unique = crate::models3d::unique_name(&db, name)?;
+        let item = crate::models3d::create_imported(
+            &db,
+            &unique,
+            reading,
+            character_id,
+            format,
+            rigged,
+            now(),
+        )?;
+        drop(db);
+        let dir = self.model3d_dir(item.id);
+        let target = if rigged {
+            dir.join(format!("rigged.{format}"))
+        } else {
+            dir.join("raw.glb")
+        };
+        if let Err(err) = write(&target, bytes) {
+            let _ = crate::models3d::delete(&self.db(), item.id);
+            return Err(Refused::Failed(err.to_string()));
+        }
+        self.changed();
+        Ok(item)
+    }
+
+    /// Updates 3D model `id` metadata.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`], [`Refused::Conflict`], or [`Refused::Failed`].
+    pub fn update_model_3d(
+        &self,
+        id: i64,
+        patch: &crate::models3d::UpdateModel3d,
+    ) -> Result<crate::models3d::Model3d, Refused> {
+        let item = crate::models3d::update(&self.db(), id, patch, now())?;
+        self.changed();
+        Ok(item)
+    }
+
+    /// Deletes 3D model `id` and removes `<state>/models3d/{id}/`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] or [`Refused::Failed`].
+    pub fn delete_model_3d(&self, id: i64) -> Result<(), Refused> {
+        crate::models3d::delete(&self.db(), id)?;
+        let dir = self.model3d_dir(id);
+        if dir.exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// Queues Step 2 (re-rigging) for 3D model `id` using its saved `raw.glb`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`], [`Refused::Conflict`] if `raw.glb` is absent, or [`Refused::Failed`].
+    pub fn queue_model_3d_rig(
+        &self,
+        id: i64,
+        rig_backend: &str,
+    ) -> Result<crate::models3d::Model3d, Refused> {
+        let raw_path = self.model3d_dir(id).join("raw.glb");
+        if !raw_path.exists() {
+            return Err(Refused::Conflict(
+                "model has no raw.glb mesh to re-rig".into(),
+            ));
+        }
+        let item = crate::models3d::queue_rig(&self.db(), id, rig_backend, now())?;
+        self.changed();
+        Ok(item)
+    }
+
+    /// Claims the next 3D model needing Step 1 (mesh generation).
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] on database error.
+    pub fn next_model_3d_meshing(&self) -> Result<Option<crate::models3d::Model3d>, Refused> {
+        let item = crate::models3d::claim_next_meshing(&self.db(), now())?;
+        if item.is_some() {
+            self.changed();
+        }
+        Ok(item)
+    }
+
+    /// Saves `raw.glb` (and optional `preview.webp`) and completes Step 1 for 3D model `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] or [`Refused::Failed`].
+    pub fn finish_model_3d_meshing(
+        &self,
+        id: i64,
+        raw_glb: &[u8],
+        preview_webp: Option<&[u8]>,
+    ) -> Result<crate::models3d::Model3d, Refused> {
+        let dir = self.model3d_dir(id);
+        write(&dir.join("raw.glb"), raw_glb).map_err(|e| Refused::Failed(e.to_string()))?;
+        if let Some(preview) = preview_webp {
+            let _ = write(&dir.join("preview.webp"), preview);
+        }
+        let item = crate::models3d::finish_meshing(&self.db(), id, now())?;
+        self.changed();
+        Ok(item)
+    }
+
+    /// Claims the next 3D model needing Step 2 (auto-rigging).
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] on database error.
+    pub fn next_model_3d_rigging(&self) -> Result<Option<crate::models3d::Model3d>, Refused> {
+        crate::models3d::claim_next_rigging(&self.db())
+    }
+
+    /// Saves `rigged.<format>` and completes Step 2 for 3D model `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] or [`Refused::Failed`].
+    pub fn finish_model_3d_rigging(
+        &self,
+        id: i64,
+        format: &str,
+        bytes: &[u8],
+    ) -> Result<crate::models3d::Model3d, Refused> {
+        let dir = self.model3d_dir(id);
+        write(&dir.join(format!("rigged.{format}")), bytes)
+            .map_err(|e| Refused::Failed(e.to_string()))?;
+        let item = crate::models3d::finish_rigging(&self.db(), id, format, now())?;
+        self.changed();
+        Ok(item)
+    }
+
+    /// Marks 3D model `id` as failed while keeping `raw.glb` intact.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`] on database error.
+    pub fn fail_model_3d(&self, id: i64, error: &str) -> Result<(), Refused> {
+        crate::models3d::fail(&self.db(), id, error, now())?;
+        self.changed();
+        Ok(())
+    }
+
+    /// Reads the 3D model binary (`rigged.<format>` preferred unless `raw` is true).
+    /// Returns `(filename, content_type, bytes)`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] or [`Refused::Failed`].
+    pub fn model_3d_file(
+        &self,
+        id: i64,
+        raw: bool,
+    ) -> Result<(String, &'static str, Vec<u8>), Refused> {
+        let item = self
+            .model_3d(id)?
+            .ok_or_else(|| Refused::NotFound(format!("there is no 3D model {id}")))?;
+        let dir = self.model3d_dir(id);
+        let (path, ext) = if raw {
+            (dir.join("raw.glb"), "glb")
+        } else {
+            let rigged_path = dir.join(format!("rigged.{}", item.format));
+            if rigged_path.exists() {
+                (rigged_path, item.format.as_str())
+            } else {
+                (dir.join("raw.glb"), "glb")
+            }
+        };
+        let bytes = std::fs::read(&path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Refused::NotFound(format!("3D model {id} file is not ready yet"))
+            } else {
+                Refused::Failed(e.to_string())
+            }
+        })?;
+        let mime = match ext {
+            "glb" | "vrm" => "model/gltf-binary",
+            _ => "application/octet-stream",
+        };
+        Ok((format!("model-{id}.{ext}"), mime, bytes))
+    }
+
+    /// Reads the `preview.webp` thumbnail of 3D model `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] or [`Refused::Failed`].
+    pub fn model_3d_preview(&self, id: i64) -> Result<Vec<u8>, Refused> {
+        let path = self.model3d_dir(id).join("preview.webp");
+        std::fs::read(&path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Refused::NotFound(format!("3D model {id} has no preview"))
             } else {
                 Refused::Failed(e.to_string())
             }

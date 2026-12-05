@@ -243,6 +243,18 @@ pub enum ToolKind {
     /// images.
     #[serde(rename = "vggt-geometry")]
     VggtGeometry,
+    /// TRELLIS.2: generates a textured 3D mesh (`.glb`) from single or multiview images.
+    #[serde(rename = "trellis2")]
+    Trellis2,
+    /// `Hunyuan3D`: generates a textured 3D mesh (`.glb`) from single or multiview images.
+    #[serde(rename = "hunyuan3d")]
+    Hunyuan3d,
+    /// `UniRig`: automatic skeleton extraction and skinning for arbitrary 3D character meshes.
+    #[serde(rename = "unirig")]
+    UniRig,
+    /// Make-It-Animatable (MIA): fast Mixamo-compatible humanoid auto-rigging.
+    #[serde(rename = "make-it-animatable")]
+    MakeItAnimatable,
 }
 
 /// What a tool does with a picture.
@@ -259,6 +271,10 @@ pub enum Operation {
     Turnaround,
     /// Estimates cameras, depth, and a 3D point cloud from multiview frames.
     Vggt,
+    /// Generates a 3D mesh from single or multiview images.
+    Mesh3d,
+    /// Automatically rigs a 3D mesh with a humanoid skeleton.
+    Rig3d,
 }
 
 impl ToolKind {
@@ -270,6 +286,8 @@ impl ToolKind {
             Self::Sam3dBody => Operation::PoseExtract,
             Self::MiniminiH3Turnaround => Operation::Turnaround,
             Self::VggtGeometry => Operation::Vggt,
+            Self::Trellis2 | Self::Hunyuan3d => Operation::Mesh3d,
+            Self::UniRig | Self::MakeItAnimatable => Operation::Rig3d,
         }
     }
 
@@ -281,6 +299,10 @@ impl ToolKind {
             Self::Ben3 => "ben3",
             Self::Sam3dBody => "sam3d_body",
             Self::VggtGeometry => "vggt",
+            Self::Trellis2 => "trellis2",
+            Self::Hunyuan3d => "hunyuan3d",
+            Self::UniRig => "unirig",
+            Self::MakeItAnimatable => "make_it_animatable",
         }
     }
 
@@ -290,7 +312,13 @@ impl ToolKind {
         match self {
             Self::KandinskyImageSr => &[Role::Vae],
             Self::MiniminiH3Turnaround => &[Role::Lora],
-            Self::Ben3 | Self::Sam3dBody | Self::VggtGeometry => &[],
+            Self::Ben3
+            | Self::Sam3dBody
+            | Self::VggtGeometry
+            | Self::Trellis2
+            | Self::Hunyuan3d
+            | Self::UniRig
+            | Self::MakeItAnimatable => &[],
         }
     }
 }
@@ -540,6 +568,10 @@ pub const fn folders(role: Role) -> &'static [&'static str] {
             "ben3",
             "sam3d_body",
             "vggt",
+            "trellis2",
+            "hunyuan3d",
+            "unirig",
+            "make_it_animatable",
         ],
         Role::TextEncoder => &["text_encoders", "clip"],
         Role::Vae => &["vae"],
@@ -780,7 +812,11 @@ impl Catalog {
             file.role == Role::Model
                 && (used.path.starts_with("ben3/")
                     || used.path.starts_with("sam3d_body/")
-                    || used.path.starts_with("vggt/"))
+                    || used.path.starts_with("vggt/")
+                    || used.path.starts_with("trellis2/")
+                    || used.path.starts_with("hunyuan3d/")
+                    || used.path.starts_with("unirig/")
+                    || used.path.starts_with("make_it_animatable/"))
         }) {
             return Err(format!(
                 "file `{}`: the model file of a model lies in checkpoints/, diffusion_models/ \

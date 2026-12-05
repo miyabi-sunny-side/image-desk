@@ -631,6 +631,14 @@ impl Worker {
             self.run_turnaround_vggt(ta, memory).await;
             return true;
         }
+        if let Ok(Some(model)) = self.jobs.next_model_3d_meshing() {
+            self.run_model_3d_meshing(model, memory).await;
+            return true;
+        }
+        if let Ok(Some(model)) = self.jobs.next_model_3d_rigging() {
+            self.run_model_3d_rigging(model, memory).await;
+            return true;
+        }
         false
     }
 
@@ -1008,6 +1016,181 @@ impl Worker {
             }
         }
         None
+    }
+
+    async fn upload_model_3d_inputs(
+        &self,
+        model: &crate::models3d::Model3d,
+        memory: &mut Memory,
+    ) -> Result<(Vec<String>, Option<String>, Option<Vec<u8>>), String> {
+        let mut uploaded = Vec::new();
+        let mut cameras_json = None;
+        let mut preview_webp = None;
+        if let Some(ta_id) = model.source_turnaround {
+            let ta = self
+                .jobs
+                .turnaround(ta_id)
+                .map_err(|e| format!("{e:?}"))?
+                .ok_or_else(|| format!("turnaround {ta_id} not found"))?;
+            for idx in 0..ta.frames.len() {
+                let bytes = self
+                    .jobs
+                    .turnaround_frame(ta_id, idx)
+                    .map_err(|e| format!("frame {idx} unreadable: {e:?}"))?;
+                if preview_webp.is_none() {
+                    preview_webp = picture::small(&bytes).ok();
+                }
+                let name = self
+                    .upload(&bytes, memory)
+                    .await
+                    .map_err(|step| format!("{step:?}"))?;
+                uploaded.push(name);
+            }
+            if let Ok(cam_bytes) = self.jobs.turnaround_vggt_cameras(ta_id) {
+                cameras_json = String::from_utf8(cam_bytes).ok();
+            }
+            Ok((uploaded, cameras_json, preview_webp))
+        } else if let Some(pic_id) = model.source_picture {
+            let png = self
+                .jobs
+                .picture(Kind::Final, pic_id, crate::jobs::Size::Whole)
+                .map_err(|e| format!("picture {pic_id} unreadable: {e:?}"))?;
+            preview_webp = picture::small(&png).ok();
+            let name = self
+                .upload(&png, memory)
+                .await
+                .map_err(|step| format!("{step:?}"))?;
+            uploaded.push(name);
+            Ok((uploaded, None, preview_webp))
+        } else {
+            Err("3D model has neither source_picture nor source_turnaround".into())
+        }
+    }
+
+    /// Executes Step 1 of 3D model generation (`TRELLIS.2` or `Hunyuan3D`): produces `raw.glb`
+    /// and transitions to `rigging` (or `ready` if `rig_backend == "none"`).
+    async fn run_model_3d_meshing(&self, model: crate::models3d::Model3d, memory: &mut Memory) {
+        let result: Result<(Vec<u8>, Option<Vec<u8>>), String> = async {
+            let kind = match model.mesh_backend.as_str() {
+                "trellis2" => image_desk_catalog::ToolKind::Trellis2,
+                "hunyuan3d" => image_desk_catalog::ToolKind::Hunyuan3d,
+                other => return Err(format!("unsupported mesh_backend `{other}`")),
+            };
+            let tool = self
+                .catalog
+                .tools
+                .iter()
+                .find(|t| t.kind == kind)
+                .ok_or_else(|| format!("no {kind:?} tool in catalog"))?;
+            let cutout_tool = self
+                .catalog
+                .tools
+                .iter()
+                .find(|t| t.kind == image_desk_catalog::ToolKind::Ben3);
+            let files = tool
+                .files
+                .iter()
+                .chain(cutout_tool.into_iter().flat_map(|t| t.files.iter()))
+                .map(|u| u.path.as_str());
+            let installed = self.comfyui.installed(files).await?;
+            let (uploaded, cameras_json, preview_webp) =
+                self.upload_model_3d_inputs(&model, memory).await?;
+
+            let listed = |p: &str| installed.name(p).map(str::to_owned);
+            let ben3 = cutout_tool.filter(|t| t.missing(|p| installed.has(p)).is_empty());
+            let graph = graph::mesh_3d(
+                &self.catalog,
+                tool,
+                &uploaded,
+                cameras_json.as_deref(),
+                ben3,
+                &listed,
+            )?;
+            self.prepare_holds(
+                crate::orders::Holds::Tool(image_desk_catalog::Operation::Mesh3d),
+                memory,
+            )
+            .await?;
+            let prompt = comfyui::prompt_id(queue::prompt_bits(
+                self.jobs.instance() ^ 0x3D00_0001,
+                model.id,
+            ));
+            let (_pics, outputs) = self.execute_aux_graph(&graph, &prompt, || true).await?;
+            let glb = self
+                .fetch_named_artifact(&outputs, ".glb")
+                .await
+                .ok_or_else(|| "mesh generation produced no .glb artifact".to_owned())?;
+            Ok((glb, preview_webp))
+        }
+        .await;
+        match result {
+            Ok((raw_glb, preview_webp)) => {
+                let _ =
+                    self.jobs
+                        .finish_model_3d_meshing(model.id, &raw_glb, preview_webp.as_deref());
+            }
+            Err(why) => {
+                let _ = self.jobs.fail_model_3d(model.id, &why);
+            }
+        }
+    }
+
+    /// Executes Step 2 of 3D model generation (`UniRig` or `Make-It-Animatable`): loads the
+    /// saved `raw.glb`, runs auto-rigging, and writes `rigged.<ext>`. Preserves `raw.glb` on
+    /// failure so the user can retry with another backend.
+    async fn run_model_3d_rigging(&self, model: crate::models3d::Model3d, memory: &mut Memory) {
+        let result: Result<(&'static str, Vec<u8>), String> = async {
+            let (kind, out_ext, dot_ext) = match model.rig_backend.as_str() {
+                "unirig" => (image_desk_catalog::ToolKind::UniRig, "fbx", ".fbx"),
+                "make-it-animatable" => (
+                    image_desk_catalog::ToolKind::MakeItAnimatable,
+                    "glb",
+                    ".glb",
+                ),
+                other => return Err(format!("unsupported rig_backend `{other}`")),
+            };
+            let tool = self
+                .catalog
+                .tools
+                .iter()
+                .find(|t| t.kind == kind)
+                .ok_or_else(|| format!("no {kind:?} tool in catalog"))?;
+            let installed = self
+                .comfyui
+                .installed(tool.files.iter().map(|u| u.path.as_str()))
+                .await?;
+            let raw_path = self.jobs.model3d_dir(model.id).join("raw.glb");
+            if !raw_path.exists() {
+                return Err("raw.glb is missing".into());
+            }
+            let listed = |p: &str| installed.name(p).map(str::to_owned);
+            let graph = graph::rig_3d(&self.catalog, tool, &raw_path.to_string_lossy(), &listed)?;
+            self.prepare_holds(
+                crate::orders::Holds::Tool(image_desk_catalog::Operation::Rig3d),
+                memory,
+            )
+            .await?;
+            let prompt = comfyui::prompt_id(queue::prompt_bits(
+                self.jobs.instance() ^ 0x3D00_0002,
+                model.id,
+            ));
+            let (_pics, outputs) = self.execute_aux_graph(&graph, &prompt, || true).await?;
+            let rigged = self
+                .fetch_named_artifact(&outputs, dot_ext)
+                .await
+                .or(self.fetch_named_artifact(&outputs, ".glb").await)
+                .ok_or_else(|| format!("auto-rigging produced no {dot_ext} artifact"))?;
+            Ok((out_ext, rigged))
+        }
+        .await;
+        match result {
+            Ok((format, bytes)) => {
+                let _ = self.jobs.finish_model_3d_rigging(model.id, format, &bytes);
+            }
+            Err(why) => {
+                let _ = self.jobs.fail_model_3d(model.id, &why);
+            }
+        }
     }
 }
 

@@ -479,6 +479,28 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX pose_extractions_open ON pose_extractions(state);
     ",
+    // 19: 3D character models (mesh generation + UniRig / Make-It-Animatable auto-rigging + import)
+    "
+    CREATE TABLE models_3d (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        folded TEXT NOT NULL UNIQUE,
+        reading TEXT NOT NULL DEFAULT '',
+        character_id INTEGER REFERENCES characters(id) ON DELETE SET NULL,
+        source_picture INTEGER,
+        source_turnaround INTEGER REFERENCES turnarounds(id) ON DELETE SET NULL,
+        mesh_backend TEXT CHECK (mesh_backend IN ('trellis2', 'hunyuan3d', 'import')),
+        rig_backend TEXT CHECK (rig_backend IN ('unirig', 'make-it-animatable', 'none')),
+        format TEXT NOT NULL CHECK (format IN ('glb', 'fbx', 'vrm')),
+        rigged INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL CHECK (state IN ('waiting', 'meshing', 'rigging', 'ready', 'failed', 'cancelled')),
+        error TEXT,
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL
+    );
+    CREATE INDEX models_3d_character ON models_3d(character_id);
+    CREATE INDEX models_3d_open ON models_3d(state);
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the

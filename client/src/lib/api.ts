@@ -1572,6 +1572,11 @@ export function turnaroundFrameUrl(id: number, idx: number): string {
   return `/api/turnarounds/${id}/frames/${idx}`;
 }
 
+/** URL of the generated `turnaround.mp4` video for turnaround `id`. */
+export function turnaroundVideoUrl(id: number): string {
+  return `/api/turnarounds/${id}/video`;
+}
+
 /** Fetches VGGT camera parameters JSON for turnaround `id`. */
 export function fetchTurnaroundCameras(id: number): Promise<unknown> {
   return requestJson(`/api/turnarounds/${id}/vggt/cameras`);
@@ -1621,7 +1626,7 @@ export function generateModel3d(body: {
   picture?: number;
   turnaround_id?: number;
   mesh_backend: "trellis2" | "hunyuan3d";
-  rig_backend: "unirig" | "make-it-animatable";
+  rig_backend: RigBackend;
 }): Promise<Model3d> {
   return send("POST", "/api/models-3d/generate", body);
 }

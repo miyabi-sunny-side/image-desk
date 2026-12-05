@@ -33,16 +33,12 @@ pub fn lister(path: &str) -> Option<(Lister, String)> {
         "diffusion_models" | "unet" => lister("UNETLoader", "unet_name"),
         "text_encoders" | "clip" if gguf => lister("CLIPLoaderGGUF", "clip_name"),
         "text_encoders" | "clip" => lister("CLIPLoader", "clip_name"),
+        "clip_vision" => lister("CLIPVisionLoader", "clip_name"),
         "vae" => lister("VAELoader", "vae_name"),
         "vae_approx" => return Some((lister("VAELoader", "vae_name"), tiny(inside))),
         "loras" => lister("LoraLoaderModelOnly", "lora_name"),
         "ben3" => lister("BEN3RemoveBackground", "model_name"),
-        "sam3d_body" => lister("LoadSAM3DBodyModel", "model_path"),
-        "vggt" => lister("VGGTModelLoader", "model_name"),
-        "trellis2" => lister("TRELLIS2ModelLoader", "model_name"),
-        "hunyuan3d" => lister("Hunyuan3DModelLoader", "model_name"),
-        "unirig" => lister("UniRigModelLoader", "model_name"),
-        "make_it_animatable" => lister("MakeItAnimatableModelLoader", "model_name"),
+        "detection" => lister("SAM3DBody_Loader", "model_file"),
         "controlnet" => lister("ControlNetLoader", "control_net_name"),
         _ => return None,
     };
@@ -205,7 +201,21 @@ pub fn progress(history: &Value, id: &str) -> Progress {
     Progress::Working
 }
 
-/// The pictures the output nodes of a prompt showed or saved.
+/// Whether `filename` is a saved video artifact (e.g. from `SaveVideo`, which ComfyUI emits
+/// under `"images"` alongside `"animated": [true]`) rather than a still picture.
+fn is_video_filename(filename: &str) -> bool {
+    std::path::Path::new(filename)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("mp4")
+                || ext.eq_ignore_ascii_case("webm")
+                || ext.eq_ignore_ascii_case("mov")
+                || ext.eq_ignore_ascii_case("mkv")
+        })
+}
+
+/// The pictures the output nodes of a prompt showed or saved (excluding video files).
 fn pictures(outputs: &Value) -> Vec<Picture> {
     let images = outputs
         .as_object()
@@ -214,13 +224,67 @@ fn pictures(outputs: &Value) -> Vec<Picture> {
         .flat_map(|output| output["images"].as_array().into_iter().flatten());
     images
         .filter_map(|image| {
+            let filename = image["filename"].as_str()?;
+            if is_video_filename(filename) {
+                return None;
+            }
             Some(Picture {
-                filename: image["filename"].as_str()?.to_owned(),
+                filename: filename.to_owned(),
                 subfolder: image["subfolder"].as_str().unwrap_or_default().to_owned(),
                 kind: image["type"].as_str().unwrap_or("output").to_owned(),
             })
         })
         .collect()
+}
+
+/// Extracts saved artifact descriptors from a ComfyUI `/history/{id}` `outputs` object whose
+/// filenames end with `ext` (case-insensitive, e.g. `".glb"`, `".mp4"`, `".fbx"`, `".json"`).
+///
+/// Inspects ComfyUI `v0.47.1` `"3d"` (`SaveGLB` / `UI.Saved3DModels`), `"images"` (`SaveVideo`),
+/// and custom-node artifact keys (`"files"`, `"pointcloud"`, `"cameras"`, `"skeleton"`, `"json"`,
+/// `"text"`).
+#[must_use]
+pub fn artifact_entries(outputs: &Value, ext: &str) -> Vec<Picture> {
+    let wanted = ext.to_ascii_lowercase();
+    let mut found = Vec::new();
+    let Some(nodes) = outputs.as_object() else {
+        return found;
+    };
+    for node_out in nodes.values() {
+        for key in [
+            "3d",
+            "images",
+            "files",
+            "pointcloud",
+            "cameras",
+            "skeleton",
+            "json",
+            "text",
+        ] {
+            if let Some(arr) = node_out.get(key).and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(filename) = item.get("filename").and_then(Value::as_str)
+                        && filename.to_ascii_lowercase().ends_with(&wanted)
+                    {
+                        found.push(Picture {
+                            filename: filename.to_owned(),
+                            subfolder: item
+                                .get("subfolder")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned(),
+                            kind: item
+                                .get("type")
+                                .and_then(Value::as_str)
+                                .unwrap_or("output")
+                                .to_owned(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    found
 }
 
 /// Why a prompt failed, from the messages of its status.
@@ -591,7 +655,6 @@ impl ComfyUi {
             .map_err(|error| format!("{url}: {}", crate::whole(&error)))
     }
 
-    /// Posts `body` to `path`.
     /// Uploads `png` into the folder `folder` of the input of `ComfyUI`, named `name`, in place
     /// of a file of that name, and answers with the name `LoadImage` loads it by.
     ///
@@ -599,6 +662,22 @@ impl ComfyUi {
     ///
     /// Tells why `ComfyUI` did not take it.
     pub async fn upload(&self, folder: &str, name: &str, png: &[u8]) -> Result<String, String> {
+        self.upload_file(folder, name, "image/png", png).await
+    }
+
+    /// Uploads arbitrary file bytes (e.g. PNG image or `.glb` 3D mesh) into `input/{folder}/{name}`
+    /// via `POST /upload/image` and returns the relative path inside ComfyUI's `input/` directory.
+    ///
+    /// # Errors
+    ///
+    /// Tells why `ComfyUI` did not take it.
+    pub async fn upload_file(
+        &self,
+        folder: &str,
+        name: &str,
+        content_type: &str,
+        bytes: &[u8],
+    ) -> Result<String, String> {
         let url = format!("{}/upload/image", self.base);
         let boundary = format!("image-desk-{}", crate::jobs::now());
         let fields = [
@@ -606,7 +685,7 @@ impl ComfyUi {
             ("subfolder", folder),
             ("overwrite", "true"),
         ];
-        let body = crate::multipart::form(&boundary, &fields, ("image", name, "image/png", png));
+        let body = crate::multipart::form(&boundary, &fields, ("image", name, content_type, bytes));
         let answer: Value = self
             .http
             .post(&url)
@@ -615,7 +694,7 @@ impl ComfyUi {
                 format!("multipart/form-data; boundary={boundary}"),
             )
             .body(body)
-            .timeout(QUICK)
+            .timeout(FETCH)
             .send()
             .await
             .and_then(reqwest::Response::error_for_status)
@@ -694,7 +773,7 @@ pub const INPAINT_NODES: [&str; 2] = ["InpaintCropImproved", "InpaintStitchImpro
 pub const INPAINT_PACKAGE: &str =
     "lquesada/ComfyUI-Inpaint-CropAndStitch at 6005efc02f7745649118edd89cdd084c2b9bd3ae";
 
-/// The nodes a tool of `kind` is run by, which ComfyUI does not bring.
+/// The nodes a tool of `kind` is run by, checked via `GET /object_info/{node}`.
 #[must_use]
 pub const fn tool_nodes(kind: image_desk_catalog::ToolKind) -> &'static [&'static str] {
     match kind {
@@ -703,30 +782,51 @@ pub const fn tool_nodes(kind: image_desk_catalog::ToolKind) -> &'static [&'stati
         }
         image_desk_catalog::ToolKind::Ben3 => &["BEN3RemoveBackground"],
         image_desk_catalog::ToolKind::Sam3dBody => &[
-            "LoadSAM3DBodyModel",
-            "SAM3DBodyProcess",
-            "SAM3DBodySaveSkeleton",
+            "SAM3DBody_Loader",
+            "SAM3DBody_Predict",
+            "SAM3DBody_Render",
+            "BuildPoseFile",
+            "SaveGLB",
         ],
-        image_desk_catalog::ToolKind::MiniminiH3Turnaround => {
-            &["OrbitX2VLoadH3UNET", "LoraLoaderModelOnly"]
-        }
-        image_desk_catalog::ToolKind::VggtGeometry => &["VGGTModelLoader", "VideoPoseEstimator"],
-        image_desk_catalog::ToolKind::Trellis2 => &["TRELLIS2ModelLoader", "TRELLIS2ImageToGLB"],
-        image_desk_catalog::ToolKind::Hunyuan3d => {
-            &["Hunyuan3DModelLoader", "Hunyuan3Dv2Conditioning", "SaveGLB"]
-        }
-        image_desk_catalog::ToolKind::UniRig => &[
-            "UniRigModelLoader",
-            "UniRigSkeletonExtractor",
-            "UniRigExportPosedFBX",
+        image_desk_catalog::ToolKind::MiniminiH3Turnaround => &[
+            "OrbitX2VLoadH3UNET",
+            "LoraLoaderModelOnly",
+            "MiniMaxH3ImageToVideo",
+            "CreateVideo",
+            "SaveVideo",
         ],
-        image_desk_catalog::ToolKind::MakeItAnimatable => {
-            &["MakeItAnimatableModelLoader", "MakeItAnimatableRig"]
+        image_desk_catalog::ToolKind::VggtGeometry => &["VideoPoseEstimator"],
+        image_desk_catalog::ToolKind::Trellis2 => &[
+            "CLIPVisionLoader",
+            "Trellis2Conditioning",
+            "EmptyTrellis2LatentStructure",
+            "VaeDecodeStructureTrellis2",
+            "Trellis2ShapeStage",
+            "VaeDecodeShapeTrellis",
+            "Trellis2TextureStage",
+            "VaeDecodeTextureTrellis",
+            "MeshSmoothNormals",
+            "PaintMesh",
+            "SaveGLB",
+        ],
+        image_desk_catalog::ToolKind::Hunyuan3d => &[
+            "ImageOnlyCheckpointLoader",
+            "CLIPVisionEncode",
+            "Hunyuan3Dv2Conditioning",
+            "Hunyuan3Dv2ConditioningMultiView",
+            "EmptyLatentHunyuan3Dv2",
+            "VAEDecodeHunyuan3D",
+            "VoxelToMesh",
+            "SaveGLB",
+        ],
+        image_desk_catalog::ToolKind::UniRig => {
+            &["UniRigLoadMesh", "UniRigLoadModel", "UniRigAutoRig"]
         }
+        image_desk_catalog::ToolKind::MakeItAnimatable => &["MakeItAnimatableRig"],
     }
 }
 
-/// The custom nodes a tool of `kind` needs, at the commit the desk is run with.
+/// The custom nodes (or built-in ComfyUI version) a tool of `kind` requires.
 #[must_use]
 pub const fn tool_package(kind: image_desk_catalog::ToolKind) -> &'static str {
     match kind {
@@ -736,15 +836,36 @@ pub const fn tool_package(kind: image_desk_catalog::ToolKind) -> &'static str {
         image_desk_catalog::ToolKind::Ben3 => {
             "custom nodes that have BEN3RemoveBackground, as the README tells"
         }
-        image_desk_catalog::ToolKind::Sam3dBody => "PozzettiAndrea/ComfyUI-SAM3DBody",
+        image_desk_catalog::ToolKind::Sam3dBody
+        | image_desk_catalog::ToolKind::Trellis2
+        | image_desk_catalog::ToolKind::Hunyuan3d => "ComfyUI v0.47.1 built-in",
         image_desk_catalog::ToolKind::MiniminiH3Turnaround => {
-            "OrientLuna/MiniMini-H3-FL2VA + ComfyUI-OrbitX2V"
+            "OrientLuna/ComfyUI-OrbitX2V at db90cf62ea7555850404285af5f97d8863bd66ad"
         }
-        image_desk_catalog::ToolKind::VggtGeometry => "VGGT ComfyUI nodes (camera-comfyUI)",
-        image_desk_catalog::ToolKind::Trellis2 => "ComfyUI-TRELLIS2",
-        image_desk_catalog::ToolKind::Hunyuan3d => "ComfyUI-Hunyuan3D / Hunyuan3D-2mv",
-        image_desk_catalog::ToolKind::UniRig => "PozzettiAndrea/ComfyUI-UniRig",
-        image_desk_catalog::ToolKind::MakeItAnimatable => "speige/ComfyUI_Make-It-Animatable",
+        image_desk_catalog::ToolKind::VggtGeometry => {
+            "Alexankharin/camera-comfyUI at a2f48da1a4a282eae08966c58ca243658a4f7e84"
+        }
+        image_desk_catalog::ToolKind::UniRig => {
+            "PozzettiAndrea/ComfyUI-UniRig at 69ee59dc459d2da7cb0291930c1f944886c31d7c"
+        }
+        image_desk_catalog::ToolKind::MakeItAnimatable => {
+            "speige/ComfyUI_Make-It-Animatable at 486409c0843b66bd548a787516f0f987effe9aa1"
+        }
+    }
+}
+
+/// Whether `ComfyUI` has the model file at `path` for a tool whose nodes are `nodes_present`.
+///
+/// Folders backed by a ComfyUI `/object_info` loader combo (`lister(path).is_some()`) are checked
+/// strictly against `installed`. Custom-node folders whose upstream nodes manage their own weights
+/// internally without exposing a file combo (`vggt/`, `unirig/`, `make_it_animatable/`) are
+/// considered satisfied once `nodes_present` is true.
+#[must_use]
+pub fn tool_has_file(installed: &Installed, nodes_present: bool, path: &str) -> bool {
+    if lister(path).is_some() {
+        installed.has(path)
+    } else {
+        nodes_present
     }
 }
 
@@ -1196,5 +1317,56 @@ mod tests {
         ] {
             assert_eq!(installed.has(path), there, "{path}");
         }
+    }
+
+    #[test]
+    fn detection_and_clip_vision_use_comfyui_core_listers_and_artifacts_read_3d_and_video() {
+        assert_eq!(
+            lister("detection/sam_3d_body_dinov3_bf16.safetensors"),
+            Some((
+                Lister {
+                    node: "SAM3DBody_Loader",
+                    input: "model_file",
+                },
+                "sam_3d_body_dinov3_bf16.safetensors".to_owned(),
+            ))
+        );
+        assert_eq!(
+            lister("clip_vision/dino_v3_L_naf_fp32.safetensors"),
+            Some((
+                Lister {
+                    node: "CLIPVisionLoader",
+                    input: "clip_name",
+                },
+                "dino_v3_L_naf_fp32.safetensors".to_owned(),
+            ))
+        );
+
+        let outputs = json!({
+            "mesh": {
+                "3d": [{"filename": "image-desk-mesh_00001_.glb", "subfolder": "", "type": "output"}]
+            },
+            "video": {
+                "images": [{"filename": "image-desk-turnaround_00001_.mp4", "subfolder": "video", "type": "output"}],
+                "animated": [true]
+            },
+            "picture": {
+                "images": [{"filename": "frame_00001_.png", "subfolder": "", "type": "temp"}]
+            }
+        });
+        // `pictures` returns still PNG frames only, not SaveVideo `.mp4` outputs.
+        let pics = pictures(&outputs);
+        assert_eq!(pics.len(), 1);
+        assert_eq!(pics[0].filename, "frame_00001_.png");
+
+        let glbs = artifact_entries(&outputs, ".glb");
+        assert_eq!(glbs.len(), 1);
+        assert_eq!(glbs[0].filename, "image-desk-mesh_00001_.glb");
+        assert_eq!(glbs[0].kind, "output");
+
+        let mp4s = artifact_entries(&outputs, ".mp4");
+        assert_eq!(mp4s.len(), 1);
+        assert_eq!(mp4s[0].filename, "image-desk-turnaround_00001_.mp4");
+        assert_eq!(mp4s[0].subfolder, "video");
     }
 }

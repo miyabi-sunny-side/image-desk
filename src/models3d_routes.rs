@@ -61,6 +61,10 @@ struct ImportQuery {
     character_id: Option<i64>,
 }
 
+fn default_rig_none() -> String {
+    "none".to_owned()
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GenerateAsked {
@@ -74,6 +78,7 @@ struct GenerateAsked {
     #[serde(default)]
     turnaround_id: Option<i64>,
     mesh_backend: String,
+    #[serde(default = "default_rig_none")]
     rig_backend: String,
 }
 
@@ -88,6 +93,17 @@ fn mesh_tool_kind(backend: &str) -> Result<ToolKind, Failure> {
         "trellis2" => Ok(ToolKind::Trellis2),
         "hunyuan3d" => Ok(ToolKind::Hunyuan3d),
         _ => Err(bad("mesh_backend: must be `trellis2` or `hunyuan3d`")),
+    }
+}
+
+fn optional_rig_tool_kind(backend: &str) -> Result<Option<ToolKind>, Failure> {
+    match backend {
+        "none" => Ok(None),
+        "unirig" => Ok(Some(ToolKind::UniRig)),
+        "make-it-animatable" => Ok(Some(ToolKind::MakeItAnimatable)),
+        _ => Err(bad(
+            "rig_backend: must be `none`, `unirig`, or `make-it-animatable`",
+        )),
     }
 }
 
@@ -131,9 +147,11 @@ async fn generate_model(
         return Err(bad("either `picture` or `turnaround_id` is required"));
     }
     let mesh_kind = mesh_tool_kind(&input.mesh_backend)?;
-    let rig_kind = rig_tool_kind(&input.rig_backend)?;
+    let rig_kind = optional_rig_tool_kind(&input.rig_backend)?;
     crate::turnaround_routes::require_tool(&desk, mesh_kind).await?;
-    crate::turnaround_routes::require_tool(&desk, rig_kind).await?;
+    if let Some(rig_kind) = rig_kind {
+        crate::turnaround_routes::require_tool(&desk, rig_kind).await?;
+    }
 
     let item = desk.jobs.create_generated_model_3d(&NewGenerated {
         name: trimmed,

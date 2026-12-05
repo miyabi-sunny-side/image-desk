@@ -589,22 +589,52 @@
     }
   }
 
-  async function startTurnaround(pictureId: number) {
+  let turnaroundAsk = $state<{
+    pictureId: number;
+    frameCount: number;
+    cutout: boolean;
+    runVggt: boolean;
+    submitting: boolean;
+  } | null>(null);
+
+  const ben3Available = $derived(
+    models.tools.some((t) => t.kind === "ben3" && t.available),
+  );
+  const vggtAvailable = $derived(
+    models.tools.some((t) => t.kind === "vggt-geometry" && t.available),
+  );
+
+  function openTurnaroundDialog(pictureId: number) {
     auxNotice = null;
-    const hasVggt = models.tools.some(
-      (t) => t.kind === "vggt-geometry" && t.available,
-    );
+    turnaroundAsk = {
+      pictureId,
+      frameCount: 12,
+      cutout: false,
+      runVggt: false,
+      submitting: false,
+    };
+  }
+
+  async function submitTurnaround(event: Event) {
+    event.preventDefault();
+    if (turnaroundAsk === null || turnaroundAsk.submitting) return;
+    const req = { ...turnaroundAsk, submitting: true };
+    turnaroundAsk = req;
+    auxNotice = null;
     try {
       const job = await createTurnaround({
-        picture: pictureId,
-        frame_count: 12,
-        run_vggt: hasVggt,
+        picture: req.pictureId,
+        frame_count: req.frameCount,
+        cutout: req.cutout && ben3Available,
+        run_vggt: req.runVggt && vggtAvailable,
       });
+      turnaroundAsk = null;
       auxNotice = {
-        text: `画像 #${pictureId} の 360 度ターンアラウンドを開始しました（#${job.id}${hasVggt ? "・VGGT 自動実行" : ""}）。`,
+        text: `画像 #${req.pictureId} の 360 度ターンアラウンドを開始しました（#${job.id}・${req.frameCount}フレーム${req.runVggt && vggtAvailable ? "・VGGT 自動実行" : ""}）。`,
         linkToPoses: true,
       };
     } catch (error) {
+      turnaroundAsk = null;
       auxNotice = {
         text: `ターンアラウンドを開始できませんでした: ${error instanceof Error ? error.message : String(error)}`,
         failed: true,
@@ -638,7 +668,7 @@
         bundle: () => bundling.add([id], "menu"),
         tool: (work) => void working.ask(work, [id], "menu"),
         extractPose: () => void startPoseExtract(id),
-        turnaround: () => void startTurnaround(id),
+        turnaround: () => openTurnaroundDialog(id),
         apply: () => applying.open([id], "menu"),
         save: () => save(id),
         cancel: () => void feed.attempt(() => feed.cancelFinal(id)),
@@ -1294,8 +1324,75 @@
     onimg2img={(final) => void openImg2Img(final)}
     onbundle={(id) => bundling.add([id], "viewer")}
     onextractpose={(id) => void startPoseExtract(id)}
-    onturnaround={(id) => void startTurnaround(id)}
+    onturnaround={(id) => openTurnaroundDialog(id)}
   />
+{/if}
+
+{#if turnaroundAsk !== null}
+  <div class="modal-backdrop">
+    <div
+      class="card turnaround-modal"
+      role="dialog"
+      aria-label="360度ターンアラウンドの設定"
+    >
+      <form onsubmit={(e) => void submitTurnaround(e)}>
+        <h2>360 度ターンアラウンドを作成（画像 #{turnaroundAsk.pictureId}）</h2>
+        <label class="field">
+          <span>切り出しフレーム数（8〜16）</span>
+          <input
+            type="number"
+            min="8"
+            max="16"
+            step="1"
+            bind:value={turnaroundAsk.frameCount}
+          />
+        </label>
+        <label class="check-row" class:disabled={!ben3Available}>
+          <input
+            type="checkbox"
+            disabled={!ben3Available}
+            bind:checked={turnaroundAsk.cutout}
+          />
+          <span>
+            BEN3 で事前に背景を切り抜く
+            {#if !ben3Available}
+              <small>（BEN3 未導入）</small>
+            {/if}
+          </span>
+        </label>
+        <label class="check-row" class:disabled={!vggtAvailable}>
+          <input
+            type="checkbox"
+            disabled={!vggtAvailable}
+            bind:checked={turnaroundAsk.runVggt}
+          />
+          <span>
+            完了後に VGGT カメラ推定を自動実行する
+            {#if !vggtAvailable}
+              <small>（VGGT 未導入）</small>
+            {/if}
+          </span>
+        </label>
+        <div class="modal-actions">
+          <button
+            type="button"
+            class="btn small"
+            onclick={() => (turnaroundAsk = null)}
+          >
+            キャンセル
+          </button>
+          <button
+            type="submit"
+            class="btn small primary"
+            data-submit-turnaround
+            disabled={turnaroundAsk.submitting}
+          >
+            {turnaroundAsk.submitting ? "開始中…" : "作成を開始"}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
 {/if}
 
 {#if activeToast !== null}
@@ -1518,6 +1615,46 @@
     &.failed
       border-color: var(--c-danger)
       color: var(--c-danger)
+
+  .modal-backdrop
+    position: fixed
+    inset: 0
+    z-index: 50
+    display: flex
+    align-items: center
+    justify-content: center
+    background: rgba(0, 0, 0, 0.5)
+    padding: var(--sp-4)
+
+  .turnaround-modal
+    width: min(420px, 100%)
+    display: flex
+    flex-direction: column
+    gap: var(--sp-3)
+
+    h2
+      margin: 0
+      font-size: var(--fs-md)
+
+    .field
+      display: flex
+      flex-direction: column
+      gap: var(--sp-1)
+      font-size: var(--fs-sm)
+
+    .check-row
+      display: flex
+      align-items: center
+      gap: var(--sp-2)
+      font-size: var(--fs-sm)
+
+      &.disabled
+        opacity: 0.6
+
+    .modal-actions
+      display: flex
+      justify-content: flex-end
+      gap: var(--sp-2)
 
   // a narrow window lets the end of the page come above the panel at the bottom
   @media (max-width: 1023px)

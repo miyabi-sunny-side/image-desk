@@ -852,8 +852,12 @@ impl Worker {
                 job.id,
             ));
             let (pics, outputs) = self.execute_aux_graph(&graph, &prompt, active).await?;
-            let raw_skeleton = self.fetch_skeleton_json(&outputs).await?;
-            let pose_doc = crate::poses::sam3d_to_pose_doc(&raw_skeleton)?;
+            let pose_doc = if let Some(glb) = self.fetch_named_artifact(&outputs, ".glb").await {
+                crate::poses::openpose_glb_to_pose_doc(&glb)?
+            } else {
+                let raw_skeleton = self.fetch_skeleton_json(&outputs).await?;
+                crate::poses::sam3d_to_pose_doc(&raw_skeleton)?
+            };
             if !active() {
                 return Err(AuxError::Cancelled);
             }
@@ -947,8 +951,9 @@ impl Worker {
 
     /// Executes Step 1 of a turnaround job (MiniMini-H3 + 360-degree LoRA).
     async fn run_turnaround_step1(&self, ta: crate::turnarounds::Turnaround, memory: &mut Memory) {
+        type Step1Output = (Option<Vec<u8>>, Vec<Vec<u8>>);
         let mut tracked_uploads = Vec::new();
-        let result: Result<(Option<String>, Vec<Vec<u8>>), AuxError> = async {
+        let result: Result<Step1Output, AuxError> = async {
             let tool = self
                 .catalog
                 .tools
@@ -997,7 +1002,7 @@ impl Worker {
                 self.jobs.instance() ^ 0x3600_0001,
                 ta.id,
             ));
-            let (pics, _outputs) = self
+            let (pics, outputs) = self
                 .execute_aux_graph(&graph, &prompt, || {
                     self.jobs
                         .turnaround(ta.id)
@@ -1006,6 +1011,7 @@ impl Worker {
                         .is_some_and(|t| t.state == "running")
                 })
                 .await?;
+            let video_mp4 = self.fetch_named_artifact(&outputs, ".mp4").await;
             let indices = crate::turnarounds::select_frame_indices(
                 pics.len(),
                 usize::try_from(ta.frame_count).unwrap_or(12),
@@ -1019,15 +1025,15 @@ impl Worker {
             if frames.is_empty() {
                 return Err(AuxError::Failed("turnaround produced no frames".into()));
             }
-            Ok((None, frames))
+            Ok((video_mp4, frames))
         }
         .await;
         self.blank_aux_uploads(&tracked_uploads, memory).await;
         match result {
-            Ok((video, frames)) => {
+            Ok((video_mp4, frames)) => {
                 let _ = self
                     .jobs
-                    .finish_turnaround_step1(ta.id, video.as_deref(), &frames);
+                    .finish_turnaround_step1(ta.id, video_mp4.as_deref(), &frames);
             }
             Err(AuxError::Cancelled) => {}
             Err(AuxError::Failed(why)) => {
@@ -1115,33 +1121,9 @@ impl Worker {
         outputs: &serde_json::Value,
         ext: &str,
     ) -> Option<Vec<u8>> {
-        for node_out in outputs.as_object()?.values() {
-            for key in ["files", "pointcloud", "cameras", "text"] {
-                if let Some(arr) = node_out.get(key).and_then(serde_json::Value::as_array) {
-                    for item in arr {
-                        if let Some(filename) =
-                            item.get("filename").and_then(serde_json::Value::as_str)
-                            && filename.to_ascii_lowercase().ends_with(ext)
-                        {
-                            let pic = comfyui::Picture {
-                                filename: filename.to_owned(),
-                                subfolder: item
-                                    .get("subfolder")
-                                    .and_then(serde_json::Value::as_str)
-                                    .unwrap_or_default()
-                                    .to_owned(),
-                                kind: item
-                                    .get("type")
-                                    .and_then(serde_json::Value::as_str)
-                                    .unwrap_or("output")
-                                    .to_owned(),
-                            };
-                            if let Ok(Some(bytes)) = self.comfyui.picture(&pic).await {
-                                return Some(bytes);
-                            }
-                        }
-                    }
-                }
+        for pic in comfyui::artifact_entries(outputs, ext) {
+            if let Ok(Some(bytes)) = self.comfyui.picture(&pic).await {
+                return Some(bytes);
             }
         }
         None
@@ -1275,10 +1257,11 @@ impl Worker {
         }
     }
 
-    /// Executes Step 2 of 3D model generation (`UniRig` or `Make-It-Animatable`): loads the
-    /// saved `raw.glb`, runs auto-rigging, and writes `rigged.<ext>`. Preserves `raw.glb` on
-    /// failure so the user can retry with another backend.
+    /// Executes Step 2 of 3D model generation (`UniRig` or `Make-It-Animatable`): uploads the
+    /// saved `raw.glb` to ComfyUI's `input/3d/` folder, runs auto-rigging, and writes
+    /// `rigged.<ext>`. Preserves `raw.glb` on failure so the user can retry with another backend.
     async fn run_model_3d_rigging(&self, model: crate::models3d::Model3d, memory: &mut Memory) {
+        let mut uploaded_mesh_name: Option<String> = None;
         let result: Result<(&'static str, Vec<u8>), AuxError> = async {
             let (kind, out_ext, dot_ext) = match model.rig_backend.as_str() {
                 "unirig" => (image_desk_catalog::ToolKind::UniRig, "fbx", ".fbx"),
@@ -1304,11 +1287,17 @@ impl Worker {
                 .installed(tool.files.iter().map(|u| u.path.as_str()))
                 .await?;
             let raw_path = self.jobs.model3d_dir(model.id).join("raw.glb");
-            if !raw_path.exists() {
-                return Err(AuxError::Failed("raw.glb is missing".into()));
-            }
+            let raw_bytes = std::fs::read(&raw_path)
+                .map_err(|_| AuxError::Failed("raw.glb is missing".into()))?;
+            let mesh_file_name =
+                format!("image-desk-{:016x}-{}.glb", self.jobs.instance(), model.id);
+            let uploaded_path = self
+                .comfyui
+                .upload_file("3d", &mesh_file_name, "model/gltf-binary", &raw_bytes)
+                .await?;
+            uploaded_mesh_name = Some(mesh_file_name);
             let listed = |p: &str| installed.name(p).map(str::to_owned);
-            let graph = graph::rig_3d(&self.catalog, tool, &raw_path.to_string_lossy(), &listed)?;
+            let graph = graph::rig_3d(&self.catalog, tool, &uploaded_path, &listed)?;
             self.prepare_holds(
                 crate::orders::Holds::Tool(image_desk_catalog::Operation::Rig3d),
                 memory,
@@ -1341,6 +1330,12 @@ impl Worker {
             Ok((actual_format, rigged))
         }
         .await;
+        if let Some(mesh_file_name) = uploaded_mesh_name {
+            let _ = self
+                .comfyui
+                .upload_file("3d", &mesh_file_name, "application/octet-stream", &[])
+                .await;
+        }
         match result {
             Ok((format, bytes)) => {
                 let _ = self.jobs.finish_model_3d_rigging(model.id, format, &bytes);
@@ -1420,18 +1415,43 @@ mod tests {
             image_desk_catalog::parse(&format!(
                 "\
 files:
-  trellis2/trellis2.safetensors: {{url: https://example.com/t2, sha256: {sum}, size: 1, role: model}}
-  unirig/unirig.safetensors: {{url: https://example.com/ur, sha256: {sum}, size: 1, role: model}}
+  detection/sam_3d_body_dinov3_bf16.safetensors: {{url: https://example.com/sam3d, sha256: {sum}, size: 1, role: model}}
+  diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors: {{url: https://example.com/h3, sha256: {sum}, size: 1, role: model}}
+  loras/minimax_h3_flf2v_lora_v1.safetensors: {{url: https://example.com/lora, sha256: {sum}, size: 1, role: lora}}
+  text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors: {{url: https://example.com/clip, sha256: {sum}, size: 1, role: text_encoder}}
+  vae/minimax_h3_video_vae_fp16.safetensors: {{url: https://example.com/h3vae, sha256: {sum}, size: 1, role: vae}}
+  diffusion_models/trellis_2_int8_convrot.safetensors: {{url: https://example.com/t2, sha256: {sum}, size: 1, role: model}}
+  clip_vision/dino_v3_L_naf_fp32.safetensors: {{url: https://example.com/dino, sha256: {sum}, size: 1, role: clip_vision}}
+  vae/trellis_2_shape_vae_bf16.safetensors: {{url: https://example.com/t2shape, sha256: {sum}, size: 1, role: vae}}
+  vae/trellis_2_texture_vae_bf16.safetensors: {{url: https://example.com/t2tex, sha256: {sum}, size: 1, role: vae}}
+  unirig/skeleton.safetensors: {{url: https://example.com/ur-skel, sha256: {sum}, size: 1, role: model}}
+  unirig/skin.safetensors: {{url: https://example.com/ur-skin, sha256: {sum}, size: 1, role: model}}
   make_it_animatable/mia.safetensors: {{url: https://example.com/mia, sha256: {sum}, size: 1, role: model}}
 tools:
+  - id: sam3d
+    kind: sam-3d-body
+    name: SAM 3D Body
+    files: [{{path: detection/sam_3d_body_dinov3_bf16.safetensors}}]
+  - id: turnaround
+    kind: minimini-h3-turnaround
+    name: MiniMini-H3 360
+    files:
+      - path: diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors
+      - path: loras/minimax_h3_flf2v_lora_v1.safetensors
+      - path: text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+      - path: vae/minimax_h3_video_vae_fp16.safetensors
   - id: trellis2
     kind: trellis2
     name: TRELLIS.2
-    files: [{{path: trellis2/trellis2.safetensors}}]
+    files:
+      - path: diffusion_models/trellis_2_int8_convrot.safetensors
+      - path: clip_vision/dino_v3_L_naf_fp32.safetensors
+      - path: vae/trellis_2_shape_vae_bf16.safetensors
+      - path: vae/trellis_2_texture_vae_bf16.safetensors
   - id: unirig
     kind: unirig
     name: UniRig
-    files: [{{path: unirig/unirig.safetensors}}]
+    files: [{{path: unirig/skeleton.safetensors}}, {{path: unirig/skin.safetensors}}]
   - id: mia
     kind: make-it-animatable
     name: Make-It-Animatable
@@ -1501,14 +1521,23 @@ tools:
 
     async fn mock_object_info(Path(node): Path<String>) -> Json<Value> {
         let body = match node.as_str() {
-            "TRELLIS2ModelLoader" => json!({
-                "TRELLIS2ModelLoader": {"input": {"required": {"model_name": [["trellis2.safetensors"]]}}}
+            "SAM3DBody_Loader" => json!({
+                "SAM3DBody_Loader": {"input": {"required": {"model_file": [["sam_3d_body_dinov3_bf16.safetensors"]]}}}
             }),
-            "UniRigModelLoader" => json!({
-                "UniRigModelLoader": {"input": {"required": {"model_name": [["unirig.safetensors"]]}}}
+            "UNETLoader" => json!({
+                "UNETLoader": {"input": {"required": {"unet_name": [["trellis_2_int8_convrot.safetensors", "minimini-h3-fl2va-svdq-v1.0.safetensors"]]}}}
             }),
-            "MakeItAnimatableModelLoader" => json!({
-                "MakeItAnimatableModelLoader": {"input": {"required": {"model_name": [["mia.safetensors"]]}}}
+            "CLIPVisionLoader" => json!({
+                "CLIPVisionLoader": {"input": {"required": {"clip_name": [["dino_v3_L_naf_fp32.safetensors"]]}}}
+            }),
+            "CLIPLoader" => json!({
+                "CLIPLoader": {"input": {"required": {"clip_name": [["qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"]]}}}
+            }),
+            "VAELoader" => json!({
+                "VAELoader": {"input": {"required": {"vae_name": [["trellis_2_shape_vae_bf16.safetensors", "trellis_2_texture_vae_bf16.safetensors", "minimax_h3_video_vae_fp16.safetensors"]]}}}
+            }),
+            "LoraLoaderModelOnly" => json!({
+                "LoraLoaderModelOnly": {"input": {"required": {"lora_name": [["minimax_h3_flf2v_lora_v1.safetensors"]]}}}
             }),
             _ => json!({}),
         };
@@ -1861,6 +1890,109 @@ tools:
             vec!["out.fbx".to_owned()],
             "fallback .glb must not be eagerly fetched when .fbx succeeded"
         );
+        // Rigging uploaded `raw.glb` to ComfyUI `input/3d/` and cleared it afterward.
+        assert!(
+            st.uploads.keys().any(|k| {
+                k.starts_with("3d/")
+                    && std::path::Path::new(k)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"))
+            }),
+            "raw.glb must be uploaded to ComfyUI input/3d/: {:?}",
+            st.uploads.keys().collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn comfyui_3d_output_key_and_turnaround_mp4_are_fetched_by_worker() {
+        let mut gltf_json = serde_json::to_vec(&json!({
+            "asset": {"version": "2.0"},
+            "nodes": [
+                {"name": "openpose_Neck", "translation": [0.0, 1.42, 0.0]},
+                {"name": "openpose_LShoulder", "translation": [0.17, 1.42, 0.0]},
+                {"name": "openpose_LElbow", "translation": [0.17, 1.69, 0.0]},
+                {"name": "openpose_RShoulder", "translation": [-0.17, 1.42, 0.0]},
+                {"name": "openpose_LHip", "translation": [0.10, 0.94, 0.0]},
+                {"name": "openpose_RHip", "translation": [-0.10, 0.94, 0.0]}
+            ]
+        }))
+        .unwrap();
+        while !gltf_json.len().is_multiple_of(4) {
+            gltf_json.push(b' ');
+        }
+        let mut pose_glb = Vec::new();
+        pose_glb.extend_from_slice(b"glTF");
+        pose_glb.extend_from_slice(&2u32.to_le_bytes());
+        pose_glb.extend_from_slice(&(u32::try_from(20 + gltf_json.len()).unwrap()).to_le_bytes());
+        pose_glb.extend_from_slice(&(u32::try_from(gltf_json.len()).unwrap()).to_le_bytes());
+        pose_glb.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+        pose_glb.extend_from_slice(&gltf_json);
+
+        let png_bytes = sample_png();
+        let mp4_bytes = b"\x00\x00\x00\x18ftypmp42testmp4".to_vec();
+        let mut artifacts = HashMap::new();
+        artifacts.insert("pose.glb".to_owned(), pose_glb);
+        artifacts.insert("frame0.png".to_owned(), png_bytes.clone());
+        artifacts.insert("orbit.mp4".to_owned(), mp4_bytes.clone());
+
+        let state = Arc::new(Mutex::new(MockComfyState {
+            mode: MockMode::CompleteAfterOutage { fail_history: 0 },
+            prompts_submitted: 0,
+            history_calls: 0,
+            stopped: Vec::new(),
+            viewed: Vec::new(),
+            uploads: HashMap::new(),
+            running: None,
+            outputs: json!({
+                "save-pose": {"3d": [{"filename": "pose.glb", "subfolder": "", "type": "output"}]},
+                "picture": {"images": [{"filename": "frame0.png", "subfolder": "", "type": "temp"}]}
+            }),
+            artifacts,
+        }));
+        let base = start_mock_comfy(state.clone()).await;
+        let (_dir, jobs, worker, pic_id) = test_worker(&base);
+        let mut memory = Memory::default();
+
+        // 1. SAM 3D Body reads `"3d"` GLB output from ComfyUI v0.47.1 SaveGLB.
+        let ext = jobs.create_pose_extraction(pic_id, "Core SAM3D").unwrap();
+        let claimed = jobs.next_pose_extraction().unwrap().unwrap();
+        assert_eq!(claimed.id, ext.id);
+        worker.run_pose_extraction(claimed, &mut memory).await;
+        let finished = jobs.pose_extraction(ext.id).unwrap().unwrap();
+        assert_eq!(finished.state, "done", "error={:?}", finished.error);
+        let pose_id = finished.pose_id.expect("pose created");
+        let pose = jobs.pose(pose_id).unwrap().unwrap();
+        let doc = pose.pose_json.expect("pose_json");
+        let l_arm = doc["actors"][0]["bones"]["leftUpperArm"]
+            .as_array()
+            .unwrap();
+        assert!(
+            l_arm[2].as_f64().unwrap() > 0.7,
+            "left arm raised rotation solved from GLB: {l_arm:?}"
+        );
+
+        // 2. Turnaround saves both `turnaround.mp4` (from SaveVideo) and PNG frames (from PreviewImage).
+        {
+            let mut st = state.lock().unwrap();
+            st.outputs = json!({
+                "video": {
+                    "images": [{"filename": "orbit.mp4", "subfolder": "", "type": "output"}],
+                    "animated": [true]
+                },
+                "picture": {
+                    "images": [{"filename": "frame0.png", "subfolder": "", "type": "temp"}]
+                }
+            });
+        }
+        let ta = jobs.create_turnaround(pic_id, 8, false, false).unwrap();
+        let claimed_ta = jobs.next_turnaround_step1().unwrap().unwrap();
+        assert_eq!(claimed_ta.id, ta.id);
+        worker.run_turnaround_step1(claimed_ta, &mut memory).await;
+        let done_ta = jobs.turnaround(ta.id).unwrap().unwrap();
+        assert_eq!(done_ta.state, "done", "error={:?}", done_ta.error);
+        assert_eq!(done_ta.video_file.as_deref(), Some("turnaround.mp4"));
+        assert_eq!(jobs.turnaround_video(ta.id).unwrap(), mp4_bytes);
+        assert_eq!(done_ta.frames.len(), 1);
     }
 
     #[tokio::test]

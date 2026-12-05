@@ -1410,7 +1410,7 @@ impl Jobs {
     pub fn finish_turnaround_step1(
         &self,
         id: i64,
-        video_file: Option<&str>,
+        video_mp4: Option<&[u8]>,
         frames: &[Vec<u8>],
     ) -> Result<crate::turnarounds::Turnaround, Refused> {
         let db = self.db();
@@ -1423,13 +1423,20 @@ impl Jobs {
             )));
         }
         let dir = self.turnaround_dir(id);
+        let video_rel = if let Some(bytes) = video_mp4 {
+            let rel = "turnaround.mp4";
+            write(&dir.join(rel), bytes).map_err(|e| Refused::Failed(e.to_string()))?;
+            Some(rel)
+        } else {
+            None
+        };
         let mut rel_paths = Vec::with_capacity(frames.len());
         for (idx, bytes) in frames.iter().enumerate() {
             let rel = format!("frames/{idx:03}.png");
             write(&dir.join(&rel), bytes).map_err(|e| Refused::Failed(e.to_string()))?;
             rel_paths.push(rel);
         }
-        let item = crate::turnarounds::finish_step1(&db, id, video_file, &rel_paths, now())?;
+        let item = crate::turnarounds::finish_step1(&db, id, video_rel, &rel_paths, now())?;
         drop(db);
         self.changed();
         Ok(item)
@@ -1534,6 +1541,28 @@ impl Jobs {
         std::fs::read(self.turnaround_dir(id).join(rel)).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 Refused::NotFound(format!("frame {idx} of turnaround {id} is missing"))
+            } else {
+                Refused::Failed(e.to_string())
+            }
+        })
+    }
+
+    /// Reads the generated `turnaround.mp4` video bytes of turnaround `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] or [`Refused::Failed`].
+    pub fn turnaround_video(&self, id: i64) -> Result<Vec<u8>, Refused> {
+        let item = self
+            .turnaround(id)?
+            .ok_or_else(|| Refused::NotFound(format!("there is no turnaround {id}")))?;
+        let rel = item
+            .video_file
+            .as_deref()
+            .ok_or_else(|| Refused::NotFound(format!("turnaround {id} has no video file")))?;
+        std::fs::read(self.turnaround_dir(id).join(rel)).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Refused::NotFound(format!("video of turnaround {id} is missing"))
             } else {
                 Refused::Failed(e.to_string())
             }

@@ -24,21 +24,25 @@ fn catalog() -> String {
     format!(
         "\
 files:
-  sam3d_body/sam3d-body.safetensors: {model}
+  detection/sam_3d_body_dinov3_bf16.safetensors: {model}
   diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors: {model}
-  loras/turnaround-360.safetensors: {lora}
+  loras/minimax_h3_flf2v_lora_v1.safetensors: {lora}
+  text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors: {te}
+  vae/minimax_h3_video_vae_fp16.safetensors: {vae}
   vggt/vggt-1b.safetensors: {model}
 tools:
   - id: sam3d
     kind: sam-3d-body
     name: SAM 3D Body
-    files: [{{path: sam3d_body/sam3d-body.safetensors}}]
+    files: [{{path: detection/sam_3d_body_dinov3_bf16.safetensors}}]
   - id: turnaround
     kind: minimini-h3-turnaround
     name: MiniMini-H3 360
     files:
       - path: diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors
-      - path: loras/turnaround-360.safetensors
+      - path: loras/minimax_h3_flf2v_lora_v1.safetensors
+      - path: text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+      - path: vae/minimax_h3_video_vae_fp16.safetensors
   - id: vggt
     kind: vggt-geometry
     name: VGGT
@@ -46,6 +50,8 @@ tools:
 ",
         model = file("model"),
         lora = file("lora"),
+        te = file("text_encoder"),
+        vae = file("vae"),
     )
 }
 
@@ -53,12 +59,14 @@ const LISTS_EMPTY: &[Listed] = &[];
 
 const LISTS_FULL: &[Listed] = &[
     (
-        "LoadSAM3DBodyModel",
-        "model_path",
-        &["sam3d-body.safetensors"],
+        "SAM3DBody_Loader",
+        "model_file",
+        &["sam_3d_body_dinov3_bf16.safetensors"],
     ),
-    ("SAM3DBodyProcess", "inference_type", &["full"]),
-    ("SAM3DBodySaveSkeleton", "format", &["json"]),
+    ("SAM3DBody_Predict", "image", &[]),
+    ("SAM3DBody_Render", "pose_data", &[]),
+    ("BuildPoseFile", "pose_data", &[]),
+    ("SaveGLB", "mesh", &[]),
     (
         "UNETLoader",
         "unet_name",
@@ -72,10 +80,22 @@ const LISTS_FULL: &[Listed] = &[
     (
         "LoraLoaderModelOnly",
         "lora_name",
-        &["turnaround-360.safetensors"],
+        &["minimax_h3_flf2v_lora_v1.safetensors"],
     ),
-    ("VGGTModelLoader", "model_name", &["vggt-1b.safetensors"]),
-    ("VideoPoseEstimator", "model", &[]),
+    (
+        "CLIPLoader",
+        "clip_name",
+        &["qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"],
+    ),
+    (
+        "VAELoader",
+        "vae_name",
+        &["minimax_h3_video_vae_fp16.safetensors"],
+    ),
+    ("MiniMaxH3ImageToVideo", "prompt", &[]),
+    ("CreateVideo", "images", &[]),
+    ("SaveVideo", "video", &[]),
+    ("VideoPoseEstimator", "frames", &[]),
 ];
 
 fn png() -> Vec<u8> {

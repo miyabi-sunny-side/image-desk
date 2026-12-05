@@ -104,8 +104,12 @@ pub fn answer<'a>(
             .tools
             .iter()
             .map(|tool| {
-                let missing = tool.missing(has);
                 let nodes = installed.is_ok() && nodes(tool.kind);
+                let missing = tool.missing(|path| {
+                    installed
+                        .as_ref()
+                        .is_ok_and(|inst| crate::comfyui::tool_has_file(inst, nodes, path))
+                });
                 ListedTool {
                     id: &tool.id,
                     kind: tool.kind,

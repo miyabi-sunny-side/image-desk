@@ -87,6 +87,123 @@ fn axis_angle_to_quat(aa: [f64; 3]) -> [f64; 4] {
     normalize_quat([aa[0] * s, aa[1] * s, aa[2] * s, half.cos()])
 }
 
+/// Converts a 3x3 column-or-row-major rotation matrix `m[row][col]` to a unit quaternion
+/// `[x, y, z, w]`.
+fn rotmat_to_quat(m: [[f64; 3]; 3]) -> [f64; 4] {
+    let trace = m[0][0] + m[1][1] + m[2][2];
+    let q = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        [
+            (m[2][1] - m[1][2]) / s,
+            (m[0][2] - m[2][0]) / s,
+            (m[1][0] - m[0][1]) / s,
+            0.25 * s,
+        ]
+    } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
+        let s = (1.0 + m[0][0] - m[1][1] - m[2][2]).sqrt() * 2.0;
+        [
+            0.25 * s,
+            (m[0][1] + m[1][0]) / s,
+            (m[0][2] + m[2][0]) / s,
+            (m[2][1] - m[1][2]) / s,
+        ]
+    } else if m[1][1] > m[2][2] {
+        let s = (1.0 + m[1][1] - m[0][0] - m[2][2]).sqrt() * 2.0;
+        [
+            (m[0][1] + m[1][0]) / s,
+            0.25 * s,
+            (m[1][2] + m[2][1]) / s,
+            (m[0][2] - m[2][0]) / s,
+        ]
+    } else {
+        let s = (1.0 + m[2][2] - m[0][0] - m[1][1]).sqrt() * 2.0;
+        [
+            (m[0][2] + m[2][0]) / s,
+            (m[1][2] + m[2][1]) / s,
+            0.25 * s,
+            (m[1][0] - m[0][1]) / s,
+        ]
+    };
+    normalize_quat(q)
+}
+
+fn vec3_sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn vec3_mid(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        0.5 * (a[0] + b[0]),
+        0.5 * (a[1] + b[1]),
+        0.5 * (a[2] + b[2]),
+    ]
+}
+
+fn vec3_dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn vec3_cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn vec3_normalize(v: [f64; 3]) -> Option<[f64; 3]> {
+    let len = vec3_dot(v, v).sqrt();
+    if !len.is_finite() || len < 1e-8 {
+        None
+    } else {
+        Some([v[0] / len, v[1] / len, v[2] / len])
+    }
+}
+
+fn quat_conj(q: [f64; 4]) -> [f64; 4] {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    normalize_quat([
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ])
+}
+
+fn quat_rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+    let qv = [q[0], q[1], q[2]];
+    let t = vec3_cross(qv, v);
+    let t2 = [2.0 * t[0], 2.0 * t[1], 2.0 * t[2]];
+    let c = vec3_cross(qv, t2);
+    [
+        v[0] + q[3] * t2[0] + c[0],
+        v[1] + q[3] * t2[1] + c[1],
+        v[2] + q[3] * t2[2] + c[2],
+    ]
+}
+
+/// Shortest-arc unit quaternion rotating unit vector `from` onto unit vector `to`.
+fn quat_from_to(from: [f64; 3], to: [f64; 3]) -> [f64; 4] {
+    let dot = vec3_dot(from, to).clamp(-1.0, 1.0);
+    if dot > 0.999_999 {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    if dot < -0.999_999 {
+        let ortho = if from[0].abs() < 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let axis = vec3_normalize(vec3_cross(from, ortho)).unwrap_or([0.0, 0.0, 1.0]);
+        return [axis[0], axis[1], axis[2], 0.0];
+    }
+    let c = vec3_cross(from, to);
+    normalize_quat([c[0], c[1], c[2], 1.0 + dot])
+}
+
 fn parse_vec3(v: &Value) -> Option<[f64; 3]> {
     let arr = v.as_array()?;
     if arr.len() != 3 {
@@ -109,13 +226,328 @@ fn parse_rotation(v: &Value) -> Option<[f64; 4]> {
             q.iter().all(|n| n.is_finite()).then(|| normalize_quat(q))
         }
         3 => {
+            if let (Some(r0), Some(r1), Some(r2)) = (
+                parse_vec3(&arr[0]),
+                parse_vec3(&arr[1]),
+                parse_vec3(&arr[2]),
+            ) {
+                return Some(rotmat_to_quat([r0, r1, r2]));
+            }
             let aa = [arr[0].as_f64()?, arr[1].as_f64()?, arr[2].as_f64()?];
             aa.iter()
                 .all(|n| n.is_finite())
                 .then(|| axis_angle_to_quat(aa))
         }
+        9 => {
+            let mut vals = [0.0; 9];
+            for (dst, src) in vals.iter_mut().zip(arr) {
+                let n = src.as_f64()?;
+                if !n.is_finite() {
+                    return None;
+                }
+                *dst = n;
+            }
+            Some(rotmat_to_quat([
+                [vals[0], vals[1], vals[2]],
+                [vals[3], vals[4], vals[5]],
+                [vals[6], vals[7], vals[8]],
+            ]))
+        }
         _ => None,
     }
+}
+
+/// COCO-18 `OpenPose` names matching ComfyUI `v0.47.1` `glb_shared.py::OPENPOSE_18_NAMES`.
+const OPENPOSE_18_NAMES: [&str; 18] = [
+    "Nose",
+    "Neck",
+    "RShoulder",
+    "RElbow",
+    "RWrist",
+    "LShoulder",
+    "LElbow",
+    "LWrist",
+    "RHip",
+    "RKnee",
+    "RAnkle",
+    "LHip",
+    "LKnee",
+    "LAnkle",
+    "REye",
+    "LEye",
+    "REar",
+    "LEar",
+];
+
+/// Mapping from OpenPose-18 keypoint index to MHR-70 joint index, matching ComfyUI `v0.47.1`
+/// `comfy_extras/sam3d_body/export/glb_shared.py::OPENPOSE18_TO_MHR70`.
+const OPENPOSE18_TO_MHR70: [usize; 18] = [
+    0,  // 0  Nose
+    69, // 1  Neck
+    6,  // 2  RShoulder
+    8,  // 3  RElbow
+    41, // 4  RWrist
+    5,  // 5  LShoulder
+    7,  // 6  LElbow
+    62, // 7  LWrist
+    10, // 8  RHip
+    12, // 9  RKnee
+    14, // 10 RAnkle
+    9,  // 11 LHip
+    11, // 12 LKnee
+    13, // 13 LAnkle
+    2,  // 14 REye
+    1,  // 15 LEye
+    4,  // 16 REar
+    3,  // 17 LEar
+];
+
+/// Converts `OpenCV` camera-space (`+Y` down, `+Z` forward) coordinates to right-handed Y-up glTF
+/// coordinates (`glb_shared.py::unflip`).
+fn unflip_cv_to_yup(p: [f64; 3]) -> [f64; 3] {
+    [p[0], -p[1], -p[2]]
+}
+
+type SolvedPose = ([f64; 3], [f64; 4], serde_json::Map<String, Value>);
+
+/// Computes the body root quaternion matching the Three.js mannequin frame (`+X` left, `+Y` up,
+/// `+Z` front) from hip/shoulder/neck keypoints.
+fn root_rotation_from_openpose18(
+    neck: Option<[f64; 3]>,
+    mid_hip: Option<[f64; 3]>,
+    l_hip: Option<[f64; 3]>,
+    r_hip: Option<[f64; 3]>,
+    l_shoulder: Option<[f64; 3]>,
+    r_shoulder: Option<[f64; 3]>,
+) -> [f64; 4] {
+    let up_hint = neck
+        .zip(mid_hip)
+        .and_then(|(n, h)| vec3_normalize(vec3_sub(n, h)))
+        .unwrap_or([0.0, 1.0, 0.0]);
+    let left_hint = l_hip
+        .zip(r_hip)
+        .and_then(|(l, r)| vec3_normalize(vec3_sub(l, r)))
+        .or_else(|| {
+            l_shoulder
+                .zip(r_shoulder)
+                .and_then(|(l, r)| vec3_normalize(vec3_sub(l, r)))
+        })
+        .unwrap_or([1.0, 0.0, 0.0]);
+    if let Some(z_axis) = vec3_normalize(vec3_cross(left_hint, up_hint)) {
+        let x_axis = vec3_normalize(vec3_cross(up_hint, z_axis)).unwrap_or(left_hint);
+        rotmat_to_quat([
+            [x_axis[0], up_hint[0], z_axis[0]],
+            [x_axis[1], up_hint[1], z_axis[1]],
+            [x_axis[2], up_hint[2], z_axis[2]],
+        ])
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+/// Solves hierarchical mannequin bone rotations (matching `client/src/lib/pose/skeleton.ts`
+/// `RIG_SPECS`) from Y-up 3D OpenPose-18 keypoint positions.
+fn solve_bones_from_openpose18(kp: &[Option<[f64; 3]>; 18]) -> Result<SolvedPose, String> {
+    const ID: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
+    let present = kp.iter().filter(|p| p.is_some()).count();
+    if present < 4 {
+        return Err(format!(
+            "sam3d skeleton: need at least 4 valid 3D keypoints, got {present}"
+        ));
+    }
+
+    let neck = kp[1].or_else(|| Some(vec3_mid(kp[5]?, kp[2]?)));
+    let mid_hip = match (kp[11], kp[8]) {
+        (Some(l), Some(r)) => Some(vec3_mid(l, r)),
+        (l, r) => l.or(r),
+    };
+    let root_rot = root_rotation_from_openpose18(neck, mid_hip, kp[11], kp[8], kp[5], kp[2]);
+
+    let mut world = std::collections::HashMap::<&str, [f64; 4]>::new();
+    let mut local = serde_json::Map::new();
+    for name in STANDARD_BONES {
+        local.insert(name.to_owned(), serde_json::json!(ID));
+    }
+    world.insert("hips", root_rot);
+
+    let mut solve = |bone: &'static str,
+                     parent: &'static str,
+                     rest_dir: [f64; 3],
+                     a: Option<[f64; 3]>,
+                     b: Option<[f64; 3]>| {
+        let parent_w = *world.get(parent).unwrap_or(&root_rot);
+        let q_local = if let (Some(pa), Some(pb)) = (a, b)
+            && let Some(dir_w) = vec3_normalize(vec3_sub(pb, pa))
+            && let Some(unit_local) = vec3_normalize(quat_rotate(quat_conj(parent_w), dir_w))
+        {
+            quat_from_to(rest_dir, unit_local)
+        } else {
+            ID
+        };
+        local.insert(bone.to_owned(), serde_json::json!(q_local));
+        world.insert(bone, quat_mul(parent_w, q_local));
+    };
+
+    let shoulder_mid = kp[5].zip(kp[2]).map(|(l, r)| vec3_mid(l, r));
+    let ear_mid = kp[16].zip(kp[17]).map(|(r, l)| vec3_mid(r, l));
+    solve("spine", "hips", [0.0, 1.0, 0.0], mid_hip, neck);
+    solve(
+        "chest",
+        "spine",
+        [0.0, 1.0, 0.0],
+        mid_hip,
+        shoulder_mid.or(neck),
+    );
+    solve("neck", "chest", [0.0, 1.0, 0.0], neck, kp[0]);
+    solve("head", "neck", [0.0, 0.0, 1.0], ear_mid, kp[0]);
+
+    solve("leftShoulder", "chest", [1.0, 0.0, 0.0], neck, kp[5]);
+    solve(
+        "leftUpperArm",
+        "leftShoulder",
+        [1.0, 0.0, 0.0],
+        kp[5],
+        kp[6],
+    );
+    solve(
+        "leftLowerArm",
+        "leftUpperArm",
+        [1.0, 0.0, 0.0],
+        kp[6],
+        kp[7],
+    );
+
+    solve("rightShoulder", "chest", [-1.0, 0.0, 0.0], neck, kp[2]);
+    solve(
+        "rightUpperArm",
+        "rightShoulder",
+        [-1.0, 0.0, 0.0],
+        kp[2],
+        kp[3],
+    );
+    solve(
+        "rightLowerArm",
+        "rightUpperArm",
+        [-1.0, 0.0, 0.0],
+        kp[3],
+        kp[4],
+    );
+
+    solve("leftUpperLeg", "hips", [0.0, -1.0, 0.0], kp[11], kp[12]);
+    solve(
+        "leftLowerLeg",
+        "leftUpperLeg",
+        [0.0, -1.0, 0.0],
+        kp[12],
+        kp[13],
+    );
+    solve("rightUpperLeg", "hips", [0.0, -1.0, 0.0], kp[8], kp[9]);
+    solve(
+        "rightLowerLeg",
+        "rightUpperLeg",
+        [0.0, -1.0, 0.0],
+        kp[9],
+        kp[10],
+    );
+
+    Ok(([0.0, 0.0, 0.0], root_rot, local))
+}
+
+/// Parses a ComfyUI `v0.47.1` `BuildPoseFile(format="glb", mesh_style="openpose")` GLB binary
+/// into a validated `PoseDocument` (version 1) by extracting the 18 `openpose_<Name>` 3D keypoint
+/// node translations from the glTF JSON chunk and solving hierarchical bone rotations.
+///
+/// # Errors
+///
+/// Returns an error when `glb` is not a valid GLB 2.0 binary or contains fewer than 4 `OpenPose`
+/// keypoint nodes.
+pub fn openpose_glb_to_pose_doc(glb: &[u8]) -> Result<Value, String> {
+    if glb.len() < 20 || &glb[0..4] != b"glTF" {
+        return Err("sam3d glb: not a valid GLB binary".into());
+    }
+    let chunk_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let chunk_type = u32::from_le_bytes([glb[16], glb[17], glb[18], glb[19]]);
+    if chunk_type != 0x4E4F_534A || 20 + chunk_len > glb.len() {
+        return Err("sam3d glb: missing or truncated JSON chunk".into());
+    }
+    let gltf: Value = serde_json::from_slice(&glb[20..20 + chunk_len])
+        .map_err(|e| format!("sam3d glb: invalid JSON chunk: {e}"))?;
+    let nodes = gltf
+        .get("nodes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "sam3d glb: missing nodes array".to_owned())?;
+
+    // Compute world translation for each node (OpenPose joint nodes are siblings under the track
+    // root with plain translations).
+    let mut parent_of = vec![None::<usize>; nodes.len()];
+    for (idx, node) in nodes.iter().enumerate() {
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            for child in children {
+                if let Some(ci) = child.as_u64().and_then(|u| usize::try_from(u).ok())
+                    && ci < nodes.len()
+                {
+                    parent_of[ci] = Some(idx);
+                }
+            }
+        }
+    }
+    let world_pos = |mut idx: usize| -> Option<[f64; 3]> {
+        let mut total = [0.0, 0.0, 0.0];
+        let mut has_translation = false;
+        let mut depth = 0;
+        while depth < 32 {
+            if let Some(t) = nodes[idx].get("translation").and_then(parse_vec3) {
+                total[0] += t[0];
+                total[1] += t[1];
+                total[2] += t[2];
+                has_translation = true;
+            }
+            if let Some(p) = parent_of[idx] {
+                idx = p;
+                depth += 1;
+            } else {
+                break;
+            }
+        }
+        has_translation.then_some(total)
+    };
+
+    let mut kp: [Option<[f64; 3]>; 18] = [None; 18];
+    for (idx, node) in nodes.iter().enumerate() {
+        let Some(name) = node.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let suffix = name
+            .strip_prefix("openpose_")
+            .or_else(|| name.rsplit_once("_openpose_").map(|(_, s)| s));
+        if let Some(kp_name) = suffix
+            && let Some(slot) = OPENPOSE_18_NAMES.iter().position(|&n| n == kp_name)
+            && kp[slot].is_none()
+        {
+            kp[slot] = world_pos(idx);
+        }
+    }
+
+    let (root_pos, root_rot, bones) = solve_bones_from_openpose18(&kp)?;
+    let doc = serde_json::json!({
+        "version": 1,
+        "camera": {
+            "position": [0.0, 1.15, 2.8],
+            "target": [0.0, 0.95, 0.0],
+            "fov": 40.0,
+        },
+        "actors": [{
+            "id": "actor-1",
+            "rig": "mannequin",
+            "root": {
+                "position": root_pos,
+                "rotation": root_rot,
+            },
+            "bones": Value::Object(bones),
+        }],
+    });
+    validate_pose_json(&doc)?;
+    Ok(doc)
 }
 
 /// Strips common rig namespace prefixes (Mixamo, Biped, `UniVRM` `J_Bip`, Blender/`UniRig`) from a
@@ -204,15 +636,122 @@ pub fn map_bone_name(raw: &str) -> Option<&'static str> {
     }
 }
 
+/// Extracts an OpenPose-18 array (in Y-up coordinates) from a raw JSON keypoint list (either
+/// MHR-70 with >= 70 points or OpenPose-18 with 18 points). Applies OpenCV->glTF Y/Z unflip when
+/// the input is in `OpenCV` Y-down camera coordinates (`neck.y < mid_hip.y` and not tagged `y_up`).
+fn openpose18_from_points_array(arr: &[Value], force_yup: bool) -> Option<[Option<[f64; 3]>; 18]> {
+    let points: Vec<Option<[f64; 3]>> = arr.iter().map(parse_vec3).collect();
+    let mut kp: [Option<[f64; 3]>; 18] = [None; 18];
+    if points.len() >= 70 {
+        for (slot, &mhr_idx) in OPENPOSE18_TO_MHR70.iter().enumerate() {
+            kp[slot] = points[mhr_idx];
+        }
+    } else if points.len() == 18 {
+        for (slot, pt) in points.into_iter().enumerate() {
+            kp[slot] = pt;
+        }
+    } else {
+        return None;
+    }
+    let valid = kp.iter().filter(|p| p.is_some()).count();
+    if valid < 4 {
+        return None;
+    }
+    if !force_yup {
+        let neck = kp[1].or_else(|| Some(vec3_mid(kp[5]?, kp[2]?)));
+        let mid_hip = kp[11].zip(kp[8]).map(|(l, r)| vec3_mid(l, r));
+        if let (Some(n), Some(h)) = (neck, mid_hip)
+            && n[1] < h[1]
+        {
+            for slot in &mut kp {
+                if let Some(p) = *slot {
+                    *slot = Some(unflip_cv_to_yup(p));
+                }
+            }
+        }
+    }
+    Some(kp)
+}
+
+fn apply_joints_field(
+    joints: &Value,
+    force_yup: bool,
+    already_solved: bool,
+    bones: &mut serde_json::Map<String, Value>,
+    solved_root: &mut Option<([f64; 3], [f64; 4])>,
+) -> bool {
+    if let Some(map) = joints.as_object() {
+        let mut matched_rot = false;
+        let mut named_kp: [Option<[f64; 3]>; 18] = [None; 18];
+        for (k, v) in map {
+            if let Some(rot) = v.get("rotation").and_then(parse_rotation)
+                && let Some(std_name) = map_bone_name(k)
+            {
+                bones.insert(std_name.to_owned(), serde_json::json!(rot));
+                matched_rot = true;
+            }
+            if let Some(pos) = v
+                .get("position")
+                .and_then(parse_vec3)
+                .or_else(|| parse_vec3(v))
+                && let Some(slot) = OPENPOSE_18_NAMES
+                    .iter()
+                    .position(|&n| n.eq_ignore_ascii_case(k.trim_start_matches("openpose_")))
+            {
+                named_kp[slot] = Some(pos);
+            }
+        }
+        if matched_rot {
+            return true;
+        }
+        if !already_solved
+            && let Ok((rp, rr, solved_bones)) = solve_bones_from_openpose18(&named_kp)
+        {
+            *solved_root = Some((rp, rr));
+            *bones = solved_bones;
+            return true;
+        }
+    } else if let Some(arr) = joints.as_array() {
+        if !already_solved
+            && let Some(kp) = openpose18_from_points_array(arr, force_yup)
+            && let Ok((rp, rr, solved_bones)) = solve_bones_from_openpose18(&kp)
+        {
+            *solved_root = Some((rp, rr));
+            *bones = solved_bones;
+            return true;
+        }
+        let mut matched = false;
+        for entry in arr {
+            if let Some(name) = entry.get("name").and_then(Value::as_str)
+                && let Some(std_name) = map_bone_name(name)
+                && let Some(rot) = entry.get("rotation").and_then(parse_rotation)
+            {
+                bones.insert(std_name.to_owned(), serde_json::json!(rot));
+                matched = true;
+            }
+        }
+        return matched;
+    }
+    false
+}
+
 /// Converts a SAM 3D Body skeleton JSON payload into a validated `PoseDocument` (version 1).
 ///
-/// Accepts bone rotations under `bones` or `rotations` (as `[x, y, z, w]` quaternions or
-/// `[rx, ry, rz]` Rodrigues axis-angle vectors), optional `root` / `global_orient` / `transl`,
-/// and optional `camera`. Also accepts a `joints` map/array as a valid skeleton payload.
+/// Accepts:
+/// - Real SAM 3D Body / MHR-70 3D keypoint arrays under `joint_positions`, `pred_keypoints_3d`,
+///   `pred_joint_coords`, `keypoints_3d`, or `joints` (70 MHR-70 or 18 OpenPose-18 `[x, y, z]`
+///   vectors) -> solves hierarchical 3D bone rotations.
+/// - Named bone rotations under `bones`, `rotations`, `body_pose`, `joint_rotations`, or `joints`
+///   map (as `[x, y, z, w]` quaternions, `[rx, ry, rz]` Rodrigues axis-angle, or 3x3 rotation
+///   matrices).
+/// - Optional `root` / `global_orient` / `global_rot` / `transl` and `camera` / `focal_length`.
+///
+/// Rejects payloads that contain no usable 3D keypoints or bone rotations (never falls back to a
+/// placeholder T-pose).
 ///
 /// # Errors
 ///
-/// Returns an error when `raw` is not an object or contains no recognizable skeleton fields.
+/// Returns an error when `raw` is not an object or contains no recognizable, usable pose data.
 pub fn sam3d_to_pose_doc(raw: &Value) -> Result<Value, String> {
     let Some(obj) = raw.as_object() else {
         return Err("sam3d skeleton: expected a JSON object".into());
@@ -221,32 +760,44 @@ pub fn sam3d_to_pose_doc(raw: &Value) -> Result<Value, String> {
     for name in STANDARD_BONES {
         bones.insert(name.to_owned(), serde_json::json!([0.0, 0.0, 0.0, 1.0]));
     }
+    let force_yup = obj
+        .get("coordinate_system")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.eq_ignore_ascii_case("y_up") || s.eq_ignore_ascii_case("gltf"));
 
+    let mut solved_root: Option<([f64; 3], [f64; 4])> = None;
     let mut recognized = false;
-    for field in ["bones", "rotations", "body_pose"] {
-        if let Some(map) = obj.get(field).and_then(Value::as_object) {
+
+    for field in [
+        "joint_positions",
+        "pred_keypoints_3d",
+        "pred_joint_coords",
+        "keypoints_3d",
+    ] {
+        if let Some(arr) = obj.get(field).and_then(Value::as_array)
+            && let Some(kp) = openpose18_from_points_array(arr, force_yup)
+            && let Ok((rp, rr, solved_bones)) = solve_bones_from_openpose18(&kp)
+        {
+            solved_root = Some((rp, rr));
+            bones = solved_bones;
             recognized = true;
+            break;
+        }
+    }
+    for field in ["bones", "rotations", "body_pose", "joint_rotations"] {
+        if let Some(map) = obj.get(field).and_then(Value::as_object) {
             for (k, v) in map {
                 if let (Some(std_name), Some(q)) = (map_bone_name(k), parse_rotation(v)) {
                     bones.insert(std_name.to_owned(), serde_json::json!(q));
+                    recognized = true;
                 }
             }
         }
     }
-
-    if let Some(joints) = obj.get("joints") {
-        if let Some(map) = joints.as_object() {
-            recognized = true;
-            for (k, v) in map {
-                if let Some(rot) = v.get("rotation").and_then(parse_rotation)
-                    && let Some(std_name) = map_bone_name(k)
-                {
-                    bones.insert(std_name.to_owned(), serde_json::json!(rot));
-                }
-            }
-        } else if joints.as_array().is_some_and(|arr| !arr.is_empty()) {
-            recognized = true;
-        }
+    if let Some(joints) = obj.get("joints")
+        && apply_joints_field(joints, force_yup, recognized, &mut bones, &mut solved_root)
+    {
+        recognized = true;
     }
 
     let root_pos = obj
@@ -254,20 +805,24 @@ pub fn sam3d_to_pose_doc(raw: &Value) -> Result<Value, String> {
         .and_then(|r| r.get("position"))
         .and_then(parse_vec3)
         .or_else(|| obj.get("transl").and_then(parse_vec3))
+        .or_else(|| solved_root.map(|(p, _)| p))
         .unwrap_or([0.0, 0.0, 0.0]);
     let root_rot = obj
         .get("root")
         .and_then(|r| r.get("rotation"))
         .and_then(parse_rotation)
         .or_else(|| obj.get("global_orient").and_then(parse_rotation))
+        .or_else(|| obj.get("global_rot").and_then(parse_rotation))
+        .or_else(|| solved_root.map(|(_, r)| r))
         .unwrap_or([0.0, 0.0, 0.0, 1.0]);
-
-    if obj.contains_key("global_orient") || obj.contains_key("transl") {
+    if obj.get("global_orient").and_then(parse_rotation).is_some()
+        || obj.get("global_rot").and_then(parse_rotation).is_some()
+        || obj.get("transl").and_then(parse_vec3).is_some()
+    {
         recognized = true;
     }
-
     if !recognized {
-        return Err("sam3d skeleton: missing bones, rotations, or joints".into());
+        return Err("sam3d skeleton: missing usable 3D keypoints or bone rotations".into());
     }
 
     let cam_obj = obj.get("camera").and_then(Value::as_object);
@@ -287,18 +842,11 @@ pub fn sam3d_to_pose_doc(raw: &Value) -> Result<Value, String> {
 
     let doc = serde_json::json!({
         "version": 1,
-        "camera": {
-            "position": cam_pos,
-            "target": cam_target,
-            "fov": cam_fov,
-        },
+        "camera": { "position": cam_pos, "target": cam_target, "fov": cam_fov },
         "actors": [{
             "id": "actor-1",
             "rig": "mannequin",
-            "root": {
-                "position": root_pos,
-                "rotation": root_rot,
-            },
+            "root": { "position": root_pos, "rotation": root_rot },
             "bones": Value::Object(bones),
         }],
     });
@@ -994,6 +1542,115 @@ mod tests {
 
         assert!(sam3d_to_pose_doc(&json!({})).is_err());
         assert!(sam3d_to_pose_doc(&json!("not-an-object")).is_err());
+        // Placeholder non-3D `joints` arrays must NOT silently produce a fake T-pose.
+        assert!(sam3d_to_pose_doc(&json!({"joints": [0, 1, 2]})).is_err());
+    }
+
+    fn build_test_glb(gltf: &Value) -> Vec<u8> {
+        let mut json_bytes = serde_json::to_vec(gltf).expect("serialize gltf");
+        while !json_bytes.len().is_multiple_of(4) {
+            json_bytes.push(b' ');
+        }
+        let total_len = u32::try_from(12 + 8 + json_bytes.len()).expect("len");
+        let chunk_len = u32::try_from(json_bytes.len()).expect("chunk len");
+        let mut out = Vec::with_capacity(total_len as usize);
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&total_len.to_le_bytes());
+        out.extend_from_slice(&chunk_len.to_le_bytes());
+        out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+        out.extend_from_slice(&json_bytes);
+        out
+    }
+
+    #[test]
+    fn openpose_glb_to_pose_doc_solves_real_3d_bone_rotations() {
+        // Right-handed Y-up skeleton with left arm raised straight up (+Y) and right knee bent forward (+Z).
+        let gltf = json!({
+            "asset": {"version": "2.0"},
+            "nodes": [
+                {"name": "openpose_Nose", "translation": [0.0, 1.62, 0.08]},
+                {"name": "openpose_Neck", "translation": [0.0, 1.42, 0.0]},
+                {"name": "openpose_RShoulder", "translation": [-0.17, 1.42, 0.0]},
+                {"name": "openpose_RElbow", "translation": [-0.44, 1.42, 0.0]},
+                {"name": "openpose_RWrist", "translation": [-0.68, 1.42, 0.0]},
+                {"name": "openpose_LShoulder", "translation": [0.17, 1.42, 0.0]},
+                {"name": "openpose_LElbow", "translation": [0.17, 1.69, 0.0]},
+                {"name": "openpose_LWrist", "translation": [0.17, 1.93, 0.0]},
+                {"name": "openpose_RHip", "translation": [-0.10, 0.94, 0.0]},
+                {"name": "openpose_RKnee", "translation": [-0.10, 0.52, 0.0]},
+                {"name": "openpose_RAnkle", "translation": [-0.10, 0.52, -0.40]},
+                {"name": "openpose_LHip", "translation": [0.10, 0.94, 0.0]},
+                {"name": "openpose_LKnee", "translation": [0.10, 0.52, 0.0]},
+                {"name": "openpose_LAnkle", "translation": [0.10, 0.12, 0.0]},
+                {"name": "openpose_REar", "translation": [-0.08, 1.62, 0.0]},
+                {"name": "openpose_LEar", "translation": [0.08, 1.62, 0.0]},
+            ]
+        });
+        let glb = build_test_glb(&gltf);
+        let doc = openpose_glb_to_pose_doc(&glb).expect("valid openpose glb");
+        assert!(validate_pose_json(&doc).is_ok());
+
+        // Left upper arm raised from +X to +Y => +90 deg about +Z: [0, 0, ~0.707, ~0.707]
+        let l_arm = doc["actors"][0]["bones"]["leftUpperArm"]
+            .as_array()
+            .unwrap();
+        assert!(
+            (l_arm[2].as_f64().unwrap() - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-4,
+            "leftUpperArm z={l_arm:?}"
+        );
+        assert!(
+            (l_arm[3].as_f64().unwrap() - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-4,
+            "leftUpperArm w={l_arm:?}"
+        );
+        // Right arm stays in T-pose (-X) => identity [0, 0, 0, 1]
+        let r_arm = doc["actors"][0]["bones"]["rightUpperArm"]
+            .as_array()
+            .unwrap();
+        assert!(
+            r_arm[3].as_f64().unwrap() > 0.999,
+            "rightUpperArm={r_arm:?}"
+        );
+        // Right lower leg bent backward from -Y to -Z => non-identity +90 deg about +X
+        let r_leg = doc["actors"][0]["bones"]["rightLowerLeg"]
+            .as_array()
+            .unwrap();
+        assert!(
+            r_leg[0].as_f64().unwrap().abs() > 0.7,
+            "rightLowerLeg={r_leg:?}"
+        );
+
+        assert!(openpose_glb_to_pose_doc(b"not a glb").is_err());
+    }
+
+    #[test]
+    fn sam3d_to_pose_doc_solves_mhr70_joint_positions_in_opencv_space() {
+        // 70 MHR joints in OpenCV Y-down camera coordinates (+Y down, +Z into scene) with left arm
+        // raised straight up (negative Y in OpenCV => +Y after unflip).
+        let mut pts = vec![json!([0.0, 0.0, 2.0]); 70];
+        pts[0] = json!([0.0, -0.68, 1.92]); // Nose
+        pts[69] = json!([0.0, -0.48, 2.0]); // Neck
+        pts[6] = json!([-0.17, -0.48, 2.0]); // RShoulder
+        pts[8] = json!([-0.44, -0.48, 2.0]); // RElbow
+        pts[41] = json!([-0.68, -0.48, 2.0]); // RWrist
+        pts[5] = json!([0.17, -0.48, 2.0]); // LShoulder
+        pts[7] = json!([0.17, -0.75, 2.0]); // LElbow (raised up!)
+        pts[62] = json!([0.17, -0.99, 2.0]); // LWrist
+        pts[10] = json!([-0.10, 0.0, 2.0]); // RHip
+        pts[12] = json!([-0.10, 0.42, 2.0]); // RKnee
+        pts[14] = json!([-0.10, 0.82, 2.0]); // RAnkle
+        pts[9] = json!([0.10, 0.0, 2.0]); // LHip
+        pts[11] = json!([0.10, 0.42, 2.0]); // LKnee
+        pts[13] = json!([0.10, 0.82, 2.0]); // LAnkle
+        let doc = sam3d_to_pose_doc(&json!({ "joint_positions": pts })).expect("mhr70 pose");
+        assert!(validate_pose_json(&doc).is_ok());
+        let l_arm = doc["actors"][0]["bones"]["leftUpperArm"]
+            .as_array()
+            .unwrap();
+        assert!(
+            (l_arm[2].as_f64().unwrap() - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-4,
+            "unflipped leftUpperArm={l_arm:?}"
+        );
     }
 
     #[test]

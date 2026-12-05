@@ -25,25 +25,35 @@ fn catalog() -> String {
     format!(
         "\
 files:
-  trellis2/trellis2.safetensors: {model}
-  hunyuan3d/hunyuan3d-2mv.safetensors: {model}
-  unirig/unirig.safetensors: {model}
+  diffusion_models/trellis_2_int8_convrot.safetensors: {model}
+  clip_vision/dino_v3_L_naf_fp32.safetensors: {clip_vision}
+  vae/trellis_2_shape_vae_bf16.safetensors: {vae}
+  vae/trellis_2_texture_vae_bf16.safetensors: {vae}
+  checkpoints/hunyuan3d-dit-v2-mv-turbo_fp16.safetensors: {model}
+  unirig/skeleton.safetensors: {model}
+  unirig/skin.safetensors: {model}
   make_it_animatable/mia.safetensors: {model}
   diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors: {model}
-  loras/turnaround-360.safetensors: {lora}
+  loras/minimax_h3_flf2v_lora_v1.safetensors: {lora}
+  text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors: {te}
+  vae/minimax_h3_video_vae_fp16.safetensors: {vae}
 tools:
   - id: trellis2
     kind: trellis2
     name: TRELLIS.2
-    files: [{{path: trellis2/trellis2.safetensors}}]
+    files:
+      - path: diffusion_models/trellis_2_int8_convrot.safetensors
+      - path: clip_vision/dino_v3_L_naf_fp32.safetensors
+      - path: vae/trellis_2_shape_vae_bf16.safetensors
+      - path: vae/trellis_2_texture_vae_bf16.safetensors
   - id: hunyuan3d
     kind: hunyuan3d
     name: Hunyuan3D
-    files: [{{path: hunyuan3d/hunyuan3d-2mv.safetensors}}]
+    files: [{{path: checkpoints/hunyuan3d-dit-v2-mv-turbo_fp16.safetensors}}]
   - id: unirig
     kind: unirig
     name: UniRig
-    files: [{{path: unirig/unirig.safetensors}}]
+    files: [{{path: unirig/skeleton.safetensors}}, {{path: unirig/skin.safetensors}}]
   - id: mia
     kind: make-it-animatable
     name: Make-It-Animatable
@@ -53,41 +63,71 @@ tools:
     name: MiniMini-H3 360
     files:
       - path: diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors
-      - path: loras/turnaround-360.safetensors
+      - path: loras/minimax_h3_flf2v_lora_v1.safetensors
+      - path: text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+      - path: vae/minimax_h3_video_vae_fp16.safetensors
 ",
         model = file("model"),
         lora = file("lora"),
+        te = file("text_encoder"),
+        vae = file("vae"),
+        clip_vision = file("clip_vision"),
     )
 }
 
 const LISTS_FULL: &[Listed] = &[
     (
-        "TRELLIS2ModelLoader",
-        "model_name",
-        &["trellis2.safetensors"],
-    ),
-    ("TRELLIS2ImageToGLB", "image", &[]),
-    (
-        "Hunyuan3DModelLoader",
-        "model_name",
-        &["hunyuan3d-2mv.safetensors"],
-    ),
-    ("Hunyuan3Dv2Conditioning", "image", &[]),
-    ("SaveGLB", "mesh", &[]),
-    ("UniRigModelLoader", "model_name", &["unirig.safetensors"]),
-    ("UniRigSkeletonExtractor", "mesh_path", &[]),
-    ("UniRigExportPosedFBX", "rigged_mesh", &[]),
-    (
-        "MakeItAnimatableModelLoader",
-        "model_name",
-        &["mia.safetensors"],
-    ),
-    ("MakeItAnimatableRig", "mesh_path", &[]),
-    (
         "UNETLoader",
         "unet_name",
-        &["minimini-h3-fl2va-svdq-v1.0.safetensors"],
+        &[
+            "trellis_2_int8_convrot.safetensors",
+            "minimini-h3-fl2va-svdq-v1.0.safetensors",
+        ],
     ),
+    (
+        "CLIPVisionLoader",
+        "clip_name",
+        &["dino_v3_L_naf_fp32.safetensors"],
+    ),
+    (
+        "VAELoader",
+        "vae_name",
+        &[
+            "trellis_2_shape_vae_bf16.safetensors",
+            "trellis_2_texture_vae_bf16.safetensors",
+            "minimax_h3_video_vae_fp16.safetensors",
+        ],
+    ),
+    ("Trellis2Conditioning", "clip_vision_model", &[]),
+    ("EmptyTrellis2LatentStructure", "batch_size", &[]),
+    ("VaeDecodeStructureTrellis2", "samples", &[]),
+    ("Trellis2ShapeStage", "positive", &[]),
+    ("VaeDecodeShapeTrellis", "samples", &[]),
+    ("Trellis2TextureStage", "positive", &[]),
+    ("VaeDecodeTextureTrellis", "samples", &[]),
+    ("MeshSmoothNormals", "mesh", &[]),
+    ("PaintMesh", "mesh", &[]),
+    (
+        "CheckpointLoaderSimple",
+        "ckpt_name",
+        &["hunyuan3d-dit-v2-mv-turbo_fp16.safetensors"],
+    ),
+    (
+        "ImageOnlyCheckpointLoader",
+        "ckpt_name",
+        &["hunyuan3d-dit-v2-mv-turbo_fp16.safetensors"],
+    ),
+    ("CLIPVisionEncode", "clip_vision", &[]),
+    ("Hunyuan3Dv2Conditioning", "clip_vision_output", &[]),
+    ("Hunyuan3Dv2ConditioningMultiView", "front", &[]),
+    ("EmptyLatentHunyuan3Dv2", "resolution", &[]),
+    ("VAEDecodeHunyuan3D", "samples", &[]),
+    ("VoxelToMesh", "voxel", &[]),
+    ("SaveGLB", "mesh", &[]),
+    ("UniRigLoadMesh", "file_path", &[]),
+    ("UniRigLoadModel", "precision", &[]),
+    ("UniRigAutoRig", "trimesh", &[]),
+    ("MakeItAnimatableRig", "input_model_path", &[]),
     (
         "OrbitX2VLoadH3UNET",
         "unet_name",
@@ -96,8 +136,16 @@ const LISTS_FULL: &[Listed] = &[
     (
         "LoraLoaderModelOnly",
         "lora_name",
-        &["turnaround-360.safetensors"],
+        &["minimax_h3_flf2v_lora_v1.safetensors"],
     ),
+    (
+        "CLIPLoader",
+        "clip_name",
+        &["qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"],
+    ),
+    ("MiniMaxH3ImageToVideo", "prompt", &[]),
+    ("CreateVideo", "images", &[]),
+    ("SaveVideo", "video", &[]),
 ];
 
 fn png() -> Vec<u8> {
@@ -165,6 +213,25 @@ async fn assert_generate_and_delete(http: &reqwest::Client, server: &Server, mod
     );
     assert_eq!(generated["rig_backend"], "unirig", "rig_backend recorded");
 
+    // Mesh-only generation (`rig_backend: "none"`) works without requiring rigging nodes.
+    let mesh_only = http
+        .post(server.url("/api/models-3d/generate"))
+        .json(&json!({
+            "name": "Mesh Only Bob",
+            "picture": pic_id,
+            "mesh_backend": "hunyuan3d",
+            "rig_backend": "none"
+        }))
+        .send()
+        .await
+        .expect("mesh only generate");
+    assert_eq!(mesh_only.status(), 202, "mesh-only generate returns 202");
+    let mesh_only_json: Value = mesh_only.json().await.expect("mesh only json");
+    assert_eq!(
+        mesh_only_json["rig_backend"], "none",
+        "mesh-only rig_backend recorded"
+    );
+
     let list: Value = http
         .get(server.url("/api/models-3d"))
         .send()
@@ -175,8 +242,8 @@ async fn assert_generate_and_delete(http: &reqwest::Client, server: &Server, mod
         .expect("list json");
     assert_eq!(
         list["models"].as_array().expect("models array").len(),
-        2,
-        "both imported and generated models are listed"
+        3,
+        "imported, rigged, and mesh-only models are listed"
     );
 
     let del = http

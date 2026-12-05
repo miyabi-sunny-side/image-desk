@@ -262,6 +262,112 @@ describe("Models3dScreen & PoseEditor 3D model integration", () => {
     });
   });
 
+  it("allows mesh-only generation with rig_backend=none when rigging tools are unavailable", async () => {
+    let generatedPayload: Record<string, unknown> | null = null;
+    mockFetch({
+      "GET /api/models": () =>
+        jsonResp({
+          comfyui_error: null,
+          inpaint: false,
+          models: [],
+          tools: [
+            {
+              id: "trellis2",
+              kind: "trellis2",
+              does: "mesh3d",
+              name: "TRELLIS.2",
+              available: true,
+              missing: [],
+              nodes: true,
+            },
+            {
+              id: "unirig",
+              kind: "unirig",
+              does: "rig3d",
+              name: "UniRig",
+              available: false,
+              missing: ["unirig/skeleton.safetensors"],
+              nodes: false,
+            },
+            {
+              id: "mia",
+              kind: "make-it-animatable",
+              does: "rig3d",
+              name: "Make-It-Animatable",
+              available: false,
+              missing: ["make_it_animatable/joints.pth"],
+              nodes: false,
+            },
+          ],
+          controlnets: [],
+        }),
+      "GET /api/models-3d": () => jsonResp({ models: [] }),
+      "GET /api/characters": () => jsonResp({ characters: [] }),
+      "GET /api/finals": () =>
+        jsonResp({
+          finals: [
+            {
+              id: 5,
+              state: "done",
+              gacha: 1,
+              candidate: 0,
+              created: 1,
+              recipe: null,
+              error: null,
+              album: false,
+              labels: [],
+              source: null,
+              name: "Ref",
+            },
+          ],
+        }),
+      "GET /api/turnarounds": () => jsonResp({ turnarounds: [] }),
+      "POST /api/models-3d/generate": (init) => {
+        generatedPayload = JSON.parse(String(init?.body ?? "{}")) as Record<
+          string,
+          unknown
+        >;
+        return jsonResp(
+          sampleModel({
+            id: 9,
+            name: "Mesh Only",
+            mesh_backend: "trellis2",
+            rig_backend: "none",
+            rigged: false,
+            state: "waiting",
+          }),
+          202,
+        );
+      },
+    });
+    await loadModels();
+
+    render(Models3dScreen);
+    await waitFor(() => {
+      expect(
+        document.querySelector<HTMLButtonElement>("[data-open-create-3d]"),
+      ).toBeTruthy();
+    });
+    await fireEvent.click(
+      document.querySelector<HTMLButtonElement>("[data-open-create-3d]")!,
+    );
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText("例: キャラA 3D")).toBeTruthy();
+    });
+    await fireEvent.input(screen.getByPlaceholderText("例: キャラA 3D"), {
+      target: { value: "Mesh Only" },
+    });
+    const submitBtn = document.querySelector<HTMLButtonElement>(
+      "[data-submit-generate-3d]",
+    )!;
+    expect(submitBtn.disabled).toBe(false);
+    await fireEvent.click(submitBtn);
+    await waitFor(() => {
+      expect(generatedPayload?.rig_backend).toBe("none");
+      expect(generatedPayload?.mesh_backend).toBe("trellis2");
+    });
+  });
+
   it("lists ready rigged 3D models in PoseEditor model selector", async () => {
     mockFetch({
       "GET /api/models-3d": () =>

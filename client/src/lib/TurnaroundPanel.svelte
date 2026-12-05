@@ -11,6 +11,7 @@
     finalSmall,
     runTurnaroundVggt,
     turnaroundFrameUrl,
+    turnaroundVideoUrl,
     type Turnaround,
   } from "./api";
   import { feed } from "./feed.svelte";
@@ -254,6 +255,26 @@
             <p class="hint">{vggtUnavailable}</p>
           {/if}
 
+          {#if item.video_file !== null}
+            <div class="video-row">
+              <video
+                class="ta-video"
+                src={turnaroundVideoUrl(item.id)}
+                controls
+                loop
+                muted
+                playsinline
+              ></video>
+              <a
+                class="btn small"
+                href={turnaroundVideoUrl(item.id)}
+                download="turnaround-{item.id}.mp4"
+              >
+                MP4 を保存
+              </a>
+            </div>
+          {/if}
+
           {#if item.frames.length > 0}
             <div class="frames-strip" aria-label="切り出しフレーム一覧">
               {#each item.frames as _, idx (idx)}
@@ -318,6 +339,19 @@
     border-radius: var(--radius-sm)
     border: 1px solid var(--c-border)
     object-fit: cover
+
+  .video-row
+    display: flex
+    flex-wrap: wrap
+    align-items: center
+    gap: var(--sp-2)
+
+  .ta-video
+    width: 192px
+    max-width: 100%
+    border-radius: var(--radius-sm)
+    border: 1px solid var(--c-border)
+    background: #000
 
   .ta-meta
     flex: 1 1 220px

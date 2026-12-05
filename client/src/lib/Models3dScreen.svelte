@@ -59,7 +59,7 @@
   let genPictureId = $state<number | null>(null);
   let genTurnaroundId = $state<number | null>(null);
   let genMeshBackend = $state<"trellis2" | "hunyuan3d">("trellis2");
-  let genRigBackend = $state<"unirig" | "make-it-animatable">("unirig");
+  let genRigBackend = $state<"none" | "unirig" | "make-it-animatable">("none");
   let shelfFinals = $state<Final[]>([]);
   let turnarounds = $state<Turnaround[]>([]);
   let submitting = $state(false);
@@ -88,7 +88,11 @@
     genMeshBackend === "trellis2" ? trellisUnavailable : hunyuanUnavailable,
   );
   const selectedRigUnavailable = $derived(
-    genRigBackend === "unirig" ? unirigUnavailable : miaUnavailable,
+    genRigBackend === "none"
+      ? null
+      : genRigBackend === "unirig"
+        ? unirigUnavailable
+        : miaUnavailable,
   );
   const hasActive = $derived(
     list.some(
@@ -250,8 +254,12 @@
     if (trellisUnavailable !== null && hunyuanUnavailable === null) {
       genMeshBackend = "hunyuan3d";
     }
-    if (unirigUnavailable !== null && miaUnavailable === null) {
+    if (unirigUnavailable === null) {
+      genRigBackend = "unirig";
+    } else if (miaUnavailable === null) {
       genRigBackend = "make-it-animatable";
+    } else {
+      genRigBackend = "none";
     }
     try {
       const [finals, tas] = await Promise.all([
@@ -563,6 +571,15 @@
 
         <fieldset class="choice-group">
           <legend>自動リギング方式</legend>
+          <label>
+            <input
+              type="radio"
+              name="rig-backend"
+              value="none"
+              bind:group={genRigBackend}
+            />
+            リギングなし（メッシュのみ生成）
+          </label>
           <label class:disabled={unirigUnavailable !== null}>
             <input
               type="radio"

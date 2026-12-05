@@ -316,27 +316,38 @@ impl ToolKind {
     #[must_use]
     pub const fn model_folder(self) -> &'static str {
         match self {
-            Self::KandinskyImageSr | Self::MiniminiH3Turnaround => "diffusion_models",
+            Self::KandinskyImageSr | Self::MiniminiH3Turnaround | Self::Trellis2 => {
+                "diffusion_models"
+            }
             Self::Ben3 => "ben3",
-            Self::Sam3dBody => "sam3d_body",
+            Self::Sam3dBody => "detection",
+            Self::Hunyuan3d => "checkpoints",
             Self::VggtGeometry => "vggt",
-            Self::Trellis2 => "trellis2",
-            Self::Hunyuan3d => "hunyuan3d",
             Self::UniRig => "unirig",
             Self::MakeItAnimatable => "make_it_animatable",
         }
     }
 
-    /// The roles of the files it loads besides its model file, each once.
+    /// The minimum and maximum number of `Role::Model` files a tool of this kind loads.
+    #[must_use]
+    pub const fn model_count_range(self) -> (usize, usize) {
+        match self {
+            Self::UniRig => (1, 2),
+            _ => (1, 1),
+        }
+    }
+
+    /// The roles of the files it loads besides its model file (as a multiset; e.g. `Trellis2`
+    /// loads a `ClipVision` encoder plus both shape and texture VAEs).
     #[must_use]
     pub const fn more(self) -> &'static [Role] {
         match self {
             Self::KandinskyImageSr => &[Role::Vae],
-            Self::MiniminiH3Turnaround => &[Role::Lora],
+            Self::MiniminiH3Turnaround => &[Role::Lora, Role::TextEncoder, Role::Vae],
+            Self::Trellis2 => &[Role::ClipVision, Role::Vae, Role::Vae],
             Self::Ben3
             | Self::Sam3dBody
             | Self::VggtGeometry
-            | Self::Trellis2
             | Self::Hunyuan3d
             | Self::UniRig
             | Self::MakeItAnimatable => &[],
@@ -465,6 +476,8 @@ pub enum Role {
     /// The model itself: a whole checkpoint, the diffusion model alone, or the model of a tool.
     Model,
     TextEncoder,
+    /// A vision encoder loaded by `CLIPVisionLoader` (in `models/clip_vision/`).
+    ClipVision,
     Vae,
     Lora,
     /// A tiny autoencoder that decodes a rough picture quickly.
@@ -476,9 +489,10 @@ pub enum Role {
 
 impl Role {
     /// Every role, in the order a model's files are listed.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Model,
         Self::TextEncoder,
+        Self::ClipVision,
         Self::Vae,
         Self::Lora,
         Self::Taesd,
@@ -587,14 +601,13 @@ pub const fn folders(role: Role) -> &'static [&'static str] {
             "diffusion_models",
             "unet",
             "ben3",
-            "sam3d_body",
+            "detection",
             "vggt",
-            "trellis2",
-            "hunyuan3d",
             "unirig",
             "make_it_animatable",
         ],
         Role::TextEncoder => &["text_encoders", "clip"],
+        Role::ClipVision => &["clip_vision"],
         Role::Vae => &["vae"],
         Role::Lora => &["loras"],
         Role::Taesd => &["vae_approx"],
@@ -840,8 +853,9 @@ impl Catalog {
     fn check_tool(&self, tool: &Tool) -> Result<(), String> {
         let loaded = self.loaded(Entry::from(tool))?;
         let folder = tool.kind.model_folder();
-        let mut models = 0;
-        let mut more = Vec::new();
+        let expected_more = tool.kind.more();
+        let mut models = 0usize;
+        let mut seen_more: Vec<Role> = Vec::new();
         for (used, file) in loaded {
             let path = &used.path;
             if used.optional || used.strength.is_some() {
@@ -857,25 +871,35 @@ impl Catalog {
                         "file `{path}`: the model file of a tool of its kind lies in {folder}/"
                     ));
                 }
-                role if tool.kind.more().contains(&role) && !more.contains(&role) => {
-                    more.push(role);
-                }
                 role => {
-                    return Err(format!(
-                        "file `{path}`: a tool of its kind loads no other file of the role {}",
-                        word(role)
-                    ));
+                    let allowed = expected_more.iter().filter(|&&r| r == role).count();
+                    let so_far = seen_more.iter().filter(|&&r| r == role).count();
+                    if so_far < allowed {
+                        seen_more.push(role);
+                    } else {
+                        return Err(format!(
+                            "file `{path}`: a tool of its kind loads no other file of the role {}",
+                            word(role)
+                        ));
+                    }
                 }
             }
         }
-        if models != 1 {
-            return Err(format!("it loads {models} model files, not one"));
-        }
-        if let Some(role) = tool.kind.more().iter().find(|role| !more.contains(role)) {
+        let (min_models, max_models) = tool.kind.model_count_range();
+        if models < min_models || models > max_models {
             return Err(format!(
-                "a tool of its kind loads a file of the role {} as well (a VAE for kandinsky-imagesr)",
-                word(*role)
+                "it loads {models} model files, expected {min_models}..={max_models}"
             ));
+        }
+        for role in Role::ALL {
+            let needed = expected_more.iter().filter(|&&r| r == role).count();
+            let got = seen_more.iter().filter(|&&r| r == role).count();
+            if got < needed {
+                return Err(format!(
+                    "a tool of its kind loads {needed} file(s) of the role {} as well (got {got}; e.g. a VAE for kandinsky-imagesr)",
+                    word(role)
+                ));
+            }
         }
         Ok(())
     }
@@ -885,10 +909,8 @@ impl Catalog {
         if let Some((used, _)) = loaded.iter().find(|(used, file)| {
             file.role == Role::Model
                 && (used.path.starts_with("ben3/")
-                    || used.path.starts_with("sam3d_body/")
+                    || used.path.starts_with("detection/")
                     || used.path.starts_with("vggt/")
-                    || used.path.starts_with("trellis2/")
-                    || used.path.starts_with("hunyuan3d/")
                     || used.path.starts_with("unirig/")
                     || used.path.starts_with("make_it_animatable/"))
         }) {
@@ -1043,6 +1065,7 @@ const fn word(role: Role) -> &'static str {
     match role {
         Role::Model => "model",
         Role::TextEncoder => "text_encoder",
+        Role::ClipVision => "clip_vision",
         Role::Vae => "vae",
         Role::Lora => "lora",
         Role::Taesd => "taesd",
@@ -1998,25 +2021,45 @@ files:
   controlnet/union-promax.safetensors: {{url: https://example.com/union.safetensors, sha256: {SUM}, size: 2513342408, role: controlnet}}
   controlnet/noobai-openpose.safetensors: {{url: https://example.com/openpose.safetensors, sha256: {SUM}, size: 2502140008, role: controlnet}}
   controlnet/noobai-depth.safetensors: {{url: https://example.com/depth.safetensors, sha256: {SUM}, size: 2502139136, role: controlnet}}
-  sam3d_body/sam_3d_body_dinov3_bf16.safetensors: {{url: https://example.com/sam3d.safetensors, sha256: {SUM}, size: 2830737652, role: model}}
+  detection/sam_3d_body_dinov3_bf16.safetensors: {{url: https://example.com/sam3d.safetensors, sha256: {SUM}, size: 2830737652, role: model}}
   diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors: {{url: https://example.com/h3.safetensors, sha256: {SUM}, size: 9971432872, role: model}}
   loras/minimax_h3_flf2v_lora_v1.safetensors: {{url: https://example.com/h3lora.safetensors, sha256: {SUM}, size: 155111424, role: lora}}
+  text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors: {{url: https://example.com/qwen3vl.safetensors, sha256: {SUM}, size: 15687142551, role: text_encoder}}
+  vae/minimax_h3_video_vae_fp16.safetensors: {{url: https://example.com/h3vae.safetensors, sha256: {SUM}, size: 5207808496, role: vae}}
   vggt/vggt_1b.safetensors: {{url: https://example.com/vggt.safetensors, sha256: {SUM}, size: 5026367224, role: model}}
-  trellis2/trellis_2_int8_convrot.safetensors: {{url: https://example.com/trellis2.safetensors, sha256: {SUM}, size: 5253048192, role: model}}
-  hunyuan3d/hunyuan3d_dit_v2_mv_turbo.safetensors: {{url: https://example.com/hunyuan3d.safetensors, sha256: {SUM}, size: 4930777530, role: model}}
-  unirig/skeleton.safetensors: {{url: https://example.com/unirig.safetensors, sha256: {SUM}, size: 1440598432, role: model}}
+  diffusion_models/trellis_2_int8_convrot.safetensors: {{url: https://example.com/trellis2.safetensors, sha256: {SUM}, size: 5253048192, role: model}}
+  clip_vision/dino_v3_L_naf_fp32.safetensors: {{url: https://example.com/dinov3.safetensors, sha256: {SUM}, size: 1215214176, role: clip_vision}}
+  vae/trellis_2_shape_vae_bf16.safetensors: {{url: https://example.com/t2shape.safetensors, sha256: {SUM}, size: 1095844024, role: vae}}
+  vae/trellis_2_texture_vae_bf16.safetensors: {{url: https://example.com/t2tex.safetensors, sha256: {SUM}, size: 948461364, role: vae}}
+  checkpoints/hunyuan3d-dit-v2-mv-turbo_fp16.safetensors: {{url: https://example.com/hunyuan3d.safetensors, sha256: {SUM}, size: 4930777530, role: model}}
+  unirig/skeleton.safetensors: {{url: https://example.com/unirig-skel.safetensors, sha256: {SUM}, size: 1440598432, role: model}}
+  unirig/skin.safetensors: {{url: https://example.com/unirig-skin.safetensors, sha256: {SUM}, size: 1458123556, role: model}}
   make_it_animatable/joints.pth: {{url: https://example.com/mia.pth, sha256: {SUM}, size: 424693381, role: model}}
 controlnets:
   - {{id: sdxl-union-promax, family: sdxl, name: SDXL Union ProMax, kind: {{type: union, types: [openpose, depth, normal, canny, lineart, tile, softedge]}}, files: [{{path: controlnet/union-promax.safetensors}}]}}
   - {{id: noobai-openpose, family: sdxl, name: NoobAI OpenPose, kind: {{type: single, mode: openpose}}, files: [{{path: controlnet/noobai-openpose.safetensors}}]}}
   - {{id: noobai-depth, family: sdxl, name: NoobAI Depth, kind: {{type: single, mode: depth}}, files: [{{path: controlnet/noobai-depth.safetensors}}]}}
 tools:
-  - {{id: sam-3d-body, kind: sam-3d-body, name: SAM 3D Body, files: [{{path: sam3d_body/sam_3d_body_dinov3_bf16.safetensors}}]}}
-  - {{id: minimini-h3-turnaround, kind: minimini-h3-turnaround, name: MiniMini-H3 360°, files: [{{path: diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors}}, {{path: loras/minimax_h3_flf2v_lora_v1.safetensors}}]}}
+  - {{id: sam-3d-body, kind: sam-3d-body, name: SAM 3D Body, files: [{{path: detection/sam_3d_body_dinov3_bf16.safetensors}}]}}
+  - id: minimini-h3-turnaround
+    kind: minimini-h3-turnaround
+    name: MiniMini-H3 360°
+    files:
+      - path: diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors
+      - path: loras/minimax_h3_flf2v_lora_v1.safetensors
+      - path: text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+      - path: vae/minimax_h3_video_vae_fp16.safetensors
   - {{id: vggt-1b, kind: vggt-geometry, name: VGGT 1B, files: [{{path: vggt/vggt_1b.safetensors}}]}}
-  - {{id: trellis2, kind: trellis2, name: TRELLIS.2, files: [{{path: trellis2/trellis_2_int8_convrot.safetensors}}]}}
-  - {{id: hunyuan3d-2mv, kind: hunyuan3d, name: Hunyuan3D 2-MV Turbo, files: [{{path: hunyuan3d/hunyuan3d_dit_v2_mv_turbo.safetensors}}]}}
-  - {{id: unirig, kind: unirig, name: UniRig, files: [{{path: unirig/skeleton.safetensors}}]}}
+  - id: trellis2
+    kind: trellis2
+    name: TRELLIS.2
+    files:
+      - path: diffusion_models/trellis_2_int8_convrot.safetensors
+      - path: clip_vision/dino_v3_L_naf_fp32.safetensors
+      - path: vae/trellis_2_shape_vae_bf16.safetensors
+      - path: vae/trellis_2_texture_vae_bf16.safetensors
+  - {{id: hunyuan3d-2mv, kind: hunyuan3d, name: Hunyuan3D 2-MV Turbo, files: [{{path: checkpoints/hunyuan3d-dit-v2-mv-turbo_fp16.safetensors}}]}}
+  - {{id: unirig, kind: unirig, name: UniRig, files: [{{path: unirig/skeleton.safetensors}}, {{path: unirig/skin.safetensors}}]}}
   - {{id: make-it-animatable, kind: make-it-animatable, name: Make-It-Animatable, files: [{{path: make_it_animatable/joints.pth}}]}}
 bundles:
   - id: illustrious-pose
@@ -2027,11 +2070,10 @@ bundles:
     name: 3D ポーズ抽出セット
     summary: 1 枚絵から 3D 骨格を抽出
     entries: [sam-3d-body]
-    nodes: [ComfyUI-SAM3DBody]
   - id: character-3d-studio
-    name: 3D モデル生成・リギングセット
-    entries: [minimini-h3-turnaround, vggt-1b, trellis2, hunyuan3d-2mv, unirig, make-it-animatable]
-    nodes: [ComfyUI-OrbitX2V, ComfyUI-TRELLIS2, ComfyUI-Hunyuan3DWrapper, ComfyUI-UniRig, ComfyUI_Make-It-Animatable]
+    name: 3D モデル生成セット
+    entries: [minimini-h3-turnaround, trellis2, hunyuan3d-2mv]
+    nodes: [ComfyUI-OrbitX2V]
 "
         )
     }

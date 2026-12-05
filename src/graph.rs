@@ -872,25 +872,54 @@ pub fn tool(
     Ok(Value::Object(nodes.0))
 }
 
-/// Resolves a tool file of `role` through `listed`.
+/// Resolves all tool files of `role` through `listed` as `(catalog_path, comfyui_name)` pairs.
+fn tool_files(
+    catalog: &Catalog,
+    tool: &Tool,
+    role: Role,
+    listed: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for used in &tool.files {
+        let path = used.path.as_str();
+        if catalog.file(path).is_some_and(|file| file.role == role) {
+            let name = listed(path).ok_or_else(|| format!("ComfyUI does not have {path}"))?;
+            out.push((path.to_owned(), name));
+        }
+    }
+    if out.is_empty() {
+        return Err(format!("`{}` loads no file of the role {role:?}", tool.id));
+    }
+    Ok(out)
+}
+
+/// Resolves a single tool file of `role` through `listed`.
 fn tool_file(
     catalog: &Catalog,
     tool: &Tool,
     role: Role,
     listed: &dyn Fn(&str) -> Option<String>,
 ) -> Result<String, String> {
-    let path = tool
-        .files
-        .iter()
-        .map(|used| used.path.as_str())
-        .find(|path| catalog.file(path).is_some_and(|file| file.role == role))
-        .ok_or_else(|| format!("`{}` loads no file of the role {role:?}", tool.id))?;
-    listed(path).ok_or_else(|| format!("ComfyUI does not have {path}"))
+    Ok(tool_files(catalog, tool, role, listed)?
+        .into_iter()
+        .next()
+        .expect("tool_files returns non-empty")
+        .1)
 }
 
-/// The ComfyUI graph for SAM 3D Body (`PozzettiAndrea/ComfyUI-SAM3DBody`): loads an input
-/// picture, runs `SAM3DBodyProcess`, saves the 3D skeleton JSON via `SAM3DBodySaveSkeleton`,
-/// and previews the rendered overlay.
+/// Verbatim prompt from `pablodawson/MiniMax-H3-360-Orbit-LoRA` README for 360-degree frozen-time
+/// camera orbits.
+pub const TURNAROUND_360_PROMPT: &str = "One frozen instant. Only the camera moves. In a continuous 360 orbit. \
+Preserve every person and object in exactly the same world position, orientation, shape and pose throughout the shot. \
+Airborne objects remain suspended at the captured height and angle: no wobbling, shaking, spinning, drifting, falling or continued action. \
+Keep faces, hands, clothing, liquids and the background motionless while retaining their natural appearance. \
+Camera parallax is the only source of apparent movement. No cuts, zoom, morphing or added objects.";
+
+/// The ComfyUI `v0.47.1` core graph for SAM 3D Body (`comfy_extras/nodes_sam3d_body.py`):
+/// loads `detection/<model_file>` with `SAM3DBody_Loader`, predicts MHR pose via
+/// `SAM3DBody_Predict`, exports an OpenPose-18 3D skeleton GLB (`BuildPoseFile` -> `SaveGLB`,
+/// emitted under history `"3d"`), and renders a 2D `OpenPose` preview (`SAM3DBody_Render` ->
+/// `PreviewImage`).
 ///
 /// # Errors
 ///
@@ -904,43 +933,154 @@ pub fn sam3d_body(
     if tool.kind != ToolKind::Sam3dBody {
         return Err(format!("`{}` is not a sam-3d-body tool", tool.id));
     }
-    let model_path = tool_file(catalog, tool, Role::Model, listed)?;
+    let model_file = tool_file(catalog, tool, Role::Model, listed)?;
     let mut nodes = Nodes::default();
     nodes.add("load", "LoadImage", json!({"image": picture}));
     nodes.add(
         "model",
-        "LoadSAM3DBodyModel",
-        json!({"model_path": model_path, "device": "auto"}),
+        "SAM3DBody_Loader",
+        json!({"model_file": model_file}),
     );
     nodes.add(
-        "process",
-        "SAM3DBodyProcess",
+        "predict",
+        "SAM3DBody_Predict",
         json!({
-            "model": link("model", 0),
+            "sam3d_body_model": link("model", 0),
             "image": link("load", 0),
-            "inference_type": "full",
+            "run_hand_refinement": true,
+            "fov": 0.0,
+            "batch_size": 1,
         }),
     );
     nodes.add(
-        "skeleton",
-        "SAM3DBodySaveSkeleton",
+        "pose-file",
+        "BuildPoseFile",
         json!({
-            "skeleton_data": link("process", 1),
+            "pose_data": link("predict", 0),
+            "format": "glb",
+            "format.mesh_style": "openpose",
+            "format.bone_smooth_window": 0,
+            "format.mesh_style.marker_radius_m": 0.01,
+            "format.mesh_style.stick_radius_m": 0.008,
+            "format.mesh_style.include_hands": false,
+            "format.mesh_style.hand_marker_radius_m": 0.005,
+            "format.mesh_style.hand_stick_radius_m": 0.003,
+            "format.mesh_style.face_style": "disabled",
+            "format.mesh_style.face_marker_radius_m": 0.0,
+            "fps": 24.0,
+            "camera_translation": "off",
+            "track_index": 0,
+        }),
+    );
+    nodes.add(
+        "save-pose",
+        "SaveGLB",
+        json!({
+            "mesh": link("pose-file", 0),
             "filename_prefix": "image-desk-sam3d",
-            "format": "json",
+        }),
+    );
+    nodes.add(
+        "render",
+        "SAM3DBody_Render",
+        json!({
+            "pose_data": link("predict", 0),
+            "background": link("load", 0),
+            "width": 0,
+            "height": 0,
+            "render_style": "openpose_2d",
+            "render_style.marker_radius_px": 4,
+            "render_style.stick_width_px": 4,
+            "render_style.limb_alpha": 0.6,
+            "render_style.face_style": "disabled",
+            "render_style.hand_style": "disabled",
+            "render_style.person_palette_falloff": 0.6,
         }),
     );
     nodes.add(
         PICTURE,
         "PreviewImage",
-        json!({"images": link("process", 0)}),
+        json!({"images": link("render", 0)}),
     );
     Ok(Value::Object(nodes.0))
 }
 
-/// The ComfyUI graph for MiniMini-H3 + 360-degree LoRA (`ComfyUI-OrbitX2V`): optionally runs
-/// `BEN3RemoveBackground` on `picture`, loads `OrbitX2VLoadH3UNET` + 360-degree LoRA, and
-/// generates `frame_count` turnaround frames.
+/// Wires MiniMax-H3 sampling, video decoding, `SaveVideo` (MP4), and `PreviewImage`.
+fn wire_turnaround_sampling(nodes: &mut Nodes) {
+    nodes.add(
+        "sigmas",
+        "BasicScheduler",
+        json!({
+            "model": link("lora", 0),
+            "scheduler": "simple",
+            "steps": 28,
+            "denoise": 1.0,
+        }),
+    );
+    nodes.add(
+        "sampler",
+        "KSamplerSelect",
+        json!({"sampler_name": "euler"}),
+    );
+    nodes.add("noise", "RandomNoise", json!({"noise_seed": 42}));
+    nodes.add(
+        "guider",
+        "BasicGuider",
+        json!({
+            "model": link("lora", 0),
+            "conditioning": link("condition", 0),
+        }),
+    );
+    nodes.add(
+        "sample",
+        "SamplerCustomAdvanced",
+        json!({
+            "noise": link("noise", 0),
+            "guider": link("guider", 0),
+            "sampler": link("sampler", 0),
+            "sigmas": link("sigmas", 0),
+            "latent_image": link("condition", 1),
+        }),
+    );
+    nodes.add(
+        "decode",
+        "VAEDecode",
+        json!({
+            "samples": link("sample", 0),
+            "vae": link("vae", 0),
+        }),
+    );
+    nodes.add(
+        "create-video",
+        "CreateVideo",
+        json!({
+            "images": link("decode", 0),
+            "fps": 24.0,
+        }),
+    );
+    nodes.add(
+        "video",
+        "SaveVideo",
+        json!({
+            "video": link("create-video", 0),
+            "filename_prefix": "image-desk-turnaround",
+            "format": "mp4",
+            "format.codec": "auto",
+        }),
+    );
+    nodes.add(
+        PICTURE,
+        "PreviewImage",
+        json!({"images": link("decode", 0)}),
+    );
+}
+
+/// The ComfyUI graph for MiniMini-H3 + 360-degree Orbit LoRA (`OrientLuna/ComfyUI-OrbitX2V` +
+/// ComfyUI `v0.47.1` core `nodes_minimax_h3.py` & `nodes_video.py`): optionally runs
+/// `BEN3RemoveBackground`, loads `OrbitX2VLoadH3UNET` + `LoraLoaderModelOnly` + `CLIPLoader`
+/// (`minimax`) + `VAELoader`, generates a 73-frame 768x768 360-degree orbit via
+/// `MiniMaxH3ImageToVideo` + `SamplerCustomAdvanced` + `VAEDecode`, saves `turnaround.mp4` via
+/// `CreateVideo` + `SaveVideo`, and outputs the decoded frame batch via `PreviewImage`.
 ///
 /// # Errors
 ///
@@ -967,6 +1107,8 @@ pub fn turnaround_360(
     }
     let unet_name = tool_file(catalog, tool, Role::Model, listed)?;
     let lora_name = tool_file(catalog, tool, Role::Lora, listed)?;
+    let clip_name = tool_file(catalog, tool, Role::TextEncoder, listed)?;
+    let vae_name = tool_file(catalog, tool, Role::Vae, listed)?;
     let mut nodes = Nodes::default();
     nodes.add("load", "LoadImage", json!({"image": picture}));
     let source_image = if let Some(ben3) = cutout_tool {
@@ -992,7 +1134,7 @@ pub fn turnaround_360(
     nodes.add(
         "unet",
         "OrbitX2VLoadH3UNET",
-        json!({"unet_name": unet_name}),
+        json!({"unet_name": unet_name, "weight_dtype": "default"}),
     );
     nodes.add(
         "lora",
@@ -1004,35 +1146,45 @@ pub fn turnaround_360(
         }),
     );
     nodes.add(
-        "turnaround",
-        "OrbitX2VTurnaround",
+        "clip",
+        "CLIPLoader",
         json!({
-            "model": link("lora", 0),
-            "image": source_image,
-            "frame_count": frame_count,
-            "azimuth_span": 360.0,
+            "clip_name": clip_name,
+            "type": "minimax",
+            "device": "default",
         }),
     );
+    nodes.add("vae", "VAELoader", json!({"vae_name": vae_name}));
     nodes.add(
-        PICTURE,
-        "PreviewImage",
-        json!({"images": link("turnaround", 0)}),
+        "condition",
+        "MiniMaxH3ImageToVideo",
+        json!({
+            "clip": link("clip", 0),
+            "vae": link("vae", 0),
+            "prompt": TURNAROUND_360_PROMPT,
+            "width": 768,
+            "height": 768,
+            "length": 73,
+            "first_frame": source_image.clone(),
+            "last_frame": source_image,
+        }),
     );
+    wire_turnaround_sampling(&mut nodes);
     Ok(Value::Object(nodes.0))
 }
 
-/// The ComfyUI graph for VGGT multiview camera, depth, and 3D point cloud estimation: batches
-/// `frames` via `LoadImage` + `ImageBatch`, runs `VideoPoseEstimator` with `VGGTModelLoader`,
-/// and outputs depth previews + camera/pointcloud artifacts.
+/// The ComfyUI graph for VGGT multiview camera and depth estimation (`Alexankharin/camera-comfyUI`
+/// `VideoPoseEstimator`): batches `frames` via `LoadImage` + `ImageBatch` and runs
+/// `VideoPoseEstimator` (which internally loads `facebook/VGGT-1B`).
 ///
 /// # Errors
 ///
-/// Tells when `tool` is not `VggtGeometry`, `frames` is empty, or the model file is missing.
+/// Tells when `tool` is not `VggtGeometry` or `frames` is empty.
 pub fn vggt_estimate(
-    catalog: &Catalog,
+    _catalog: &Catalog,
     tool: &Tool,
     frames: &[String],
-    listed: &dyn Fn(&str) -> Option<String>,
+    _listed: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Value, String> {
     if tool.kind != ToolKind::VggtGeometry {
         return Err(format!("`{}` is not a vggt-geometry tool", tool.id));
@@ -1040,7 +1192,6 @@ pub fn vggt_estimate(
     if frames.is_empty() {
         return Err("vggt_estimate requires at least one frame".into());
     }
-    let model_name = tool_file(catalog, tool, Role::Model, listed)?;
     let mut nodes = Nodes::default();
     let mut batch = {
         nodes.add("frame-1", "LoadImage", json!({"image": frames[0]}));
@@ -1057,43 +1208,247 @@ pub fn vggt_estimate(
         );
         batch = link(&batch_id, 0);
     }
-    nodes.add(
-        "model",
-        "VGGTModelLoader",
-        json!({"model_name": model_name}),
-    );
+    let max_frames = u32::try_from(frames.len().min(64)).unwrap_or(64);
     nodes.add(
         "vggt",
         "VideoPoseEstimator",
         json!({
-            "model": link("model", 0),
             "frames": batch,
+            "max_frames": max_frames,
+            "resolution": 518,
+            "device": "auto",
         }),
     );
-    nodes.add(
-        "pointcloud",
-        "SavePointCloudPLY",
-        json!({
-            "pointcloud": link("vggt", 2),
-            "filename_prefix": "image-desk-vggt",
-        }),
-    );
-    nodes.add(PICTURE, "PreviewImage", json!({"images": link("vggt", 1)}));
     Ok(Value::Object(nodes.0))
 }
 
-fn load_mesh_inputs(
+/// Picks up to 4 cardinal view indices `(slot_name, image_index)` from an ordered turnaround
+/// frame slice for `Hunyuan3Dv2ConditioningMultiView`.
+fn cardinal_views(count: usize) -> Vec<(&'static str, usize)> {
+    match count {
+        0 => Vec::new(),
+        1 => vec![("front", 0)],
+        2 => vec![("front", 0), ("back", 1)],
+        3 => vec![("front", 0), ("left", 1), ("back", 2)],
+        _ => vec![
+            ("front", 0),
+            ("left", count / 4),
+            ("back", count / 2),
+            ("right", (count * 3) / 4),
+        ],
+    }
+}
+
+/// Resolves TRELLIS.2's shape and texture VAE filenames from `tool`'s `Role::Vae` files.
+fn trellis2_vaes(
     catalog: &Catalog,
-    nodes: &mut Nodes,
-    images: &[String],
+    tool: &Tool,
+    listed: &dyn Fn(&str) -> Option<String>,
+) -> Result<(String, String), String> {
+    let vaes = tool_files(catalog, tool, Role::Vae, listed)?;
+    if vaes.len() < 2 {
+        return Err(format!(
+            "`{}` requires both shape and texture VAE files",
+            tool.id
+        ));
+    }
+    let shape = vaes
+        .iter()
+        .find(|(path, _)| path.to_ascii_lowercase().contains("shape"))
+        .unwrap_or(&vaes[0])
+        .1
+        .clone();
+    let texture = vaes
+        .iter()
+        .find(|(path, _)| path.to_ascii_lowercase().contains("texture"))
+        .or_else(|| vaes.iter().find(|(_, name)| *name != shape))
+        .unwrap_or(&vaes[1])
+        .1
+        .clone();
+    Ok((shape, texture))
+}
+
+/// Adds ComfyUI `v0.47.1` core TRELLIS.2 Stage 1 (structure) + Stage 2 (shape) + Stage 3
+/// (texture) + postprocess (`MeshSmoothNormals` + `PaintMesh` + `SaveGLB`) nodes.
+fn wire_trellis2_stages(nodes: &mut Nodes) {
+    // Stage 1: sparse structure
+    nodes.add(
+        "empty-struct",
+        "EmptyTrellis2LatentStructure",
+        json!({"batch_size": 1}),
+    );
+    nodes.add(
+        "struct-cfg",
+        "CFGOverride",
+        json!({
+            "model": link("model", 0),
+            "cfg": 1.0,
+            "start_percent": 0.667,
+            "end_percent": 1.0,
+        }),
+    );
+    nodes.add(
+        "struct-rescale",
+        "RescaleCFG",
+        json!({"model": link("struct-cfg", 0), "multiplier": 0.7}),
+    );
+    nodes.add(
+        "struct-sampling",
+        "ModelSamplingSD3",
+        json!({"model": link("struct-rescale", 0), "shift": 5.0}),
+    );
+    nodes.add(
+        "sample-struct",
+        "KSampler",
+        json!({
+            "model": link("struct-sampling", 0),
+            "positive": link("cond", 0),
+            "negative": link("cond", 1),
+            "latent_image": link("empty-struct", 0),
+            "seed": 42,
+            "steps": 12,
+            "cfg": 7.5,
+            "sampler_name": "euler",
+            "scheduler": "normal",
+            "denoise": 1.0,
+        }),
+    );
+    nodes.add(
+        "decode-struct",
+        "VaeDecodeStructureTrellis2",
+        json!({
+            "samples": link("sample-struct", 0),
+            "vae": link("shape-vae", 0),
+            "resolution": "32",
+        }),
+    );
+    // Stage 2: shape
+    nodes.add(
+        "shape-stage",
+        "Trellis2ShapeStage",
+        json!({
+            "positive": link("cond", 0),
+            "negative": link("cond", 1),
+            "voxel": link("decode-struct", 0),
+        }),
+    );
+    nodes.add(
+        "shape-cfg",
+        "CFGOverride",
+        json!({
+            "model": link("model", 0),
+            "cfg": 1.0,
+            "start_percent": 0.769,
+            "end_percent": 1.0,
+        }),
+    );
+    nodes.add(
+        "shape-rescale",
+        "RescaleCFG",
+        json!({"model": link("shape-cfg", 0), "multiplier": 0.5}),
+    );
+    nodes.add(
+        "sample-shape",
+        "KSampler",
+        json!({
+            "model": link("shape-rescale", 0),
+            "positive": link("shape-stage", 0),
+            "negative": link("shape-stage", 1),
+            "latent_image": link("shape-stage", 2),
+            "seed": 42,
+            "steps": 12,
+            "cfg": 7.5,
+            "sampler_name": "euler",
+            "scheduler": "normal",
+            "denoise": 1.0,
+        }),
+    );
+    nodes.add(
+        "decode-shape",
+        "VaeDecodeShapeTrellis",
+        json!({
+            "samples": link("sample-shape", 0),
+            "vae": link("shape-vae", 0),
+        }),
+    );
+    wire_trellis2_texture(nodes);
+}
+
+fn wire_trellis2_texture(nodes: &mut Nodes) {
+    // Stage 3: texture + smooth normals + vertex paint + SaveGLB
+    nodes.add(
+        "tex-stage",
+        "Trellis2TextureStage",
+        json!({
+            "positive": link("shape-stage", 0),
+            "negative": link("shape-stage", 1),
+            "shape_latent": link("sample-shape", 0),
+        }),
+    );
+    nodes.add(
+        "sample-tex",
+        "KSampler",
+        json!({
+            "model": link("model", 0),
+            "positive": link("tex-stage", 0),
+            "negative": link("tex-stage", 1),
+            "latent_image": link("tex-stage", 2),
+            "seed": 42,
+            "steps": 12,
+            "cfg": 1.0,
+            "sampler_name": "euler",
+            "scheduler": "normal",
+            "denoise": 1.0,
+        }),
+    );
+    nodes.add(
+        "decode-tex",
+        "VaeDecodeTextureTrellis",
+        json!({
+            "samples": link("sample-tex", 0),
+            "vae": link("texture-vae", 0),
+            "shape_subdivides": link("decode-shape", 1),
+        }),
+    );
+    nodes.add(
+        "smooth",
+        "MeshSmoothNormals",
+        json!({
+            "mesh": link("decode-shape", 0),
+            "crease_angle": 180.0,
+        }),
+    );
+    nodes.add(
+        "paint",
+        "PaintMesh",
+        json!({
+            "mesh": link("smooth", 0),
+            "voxel_colors": link("decode-tex", 0),
+        }),
+    );
+    nodes.add(
+        "mesh",
+        "SaveGLB",
+        json!({
+            "mesh": link("paint", 0),
+            "filename_prefix": "image-desk-mesh",
+        }),
+    );
+}
+
+fn wire_trellis2(
+    catalog: &Catalog,
+    tool: &Tool,
+    model_name: &str,
+    image: &str,
     cutout_tool: Option<&Tool>,
     listed: &dyn Fn(&str) -> Option<String>,
-) -> Result<Value, String> {
-    nodes.add("img-1", "LoadImage", json!({"image": images[0]}));
-    let mut input_ref = link("img-1", 0);
-    if images.len() == 1
-        && let Some(ben3) = cutout_tool
-    {
+    nodes: &mut Nodes,
+) -> Result<(), String> {
+    let clip_vision = tool_file(catalog, tool, Role::ClipVision, listed)?;
+    let (shape_vae, texture_vae) = trellis2_vaes(catalog, tool, listed)?;
+    nodes.add("img-1", "LoadImage", json!({"image": image}));
+    let cond_image = if let Some(ben3) = cutout_tool {
         if ben3.kind != ToolKind::Ben3 {
             return Err(format!("`{}` is not a ben3 cutout tool", ben3.id));
         }
@@ -1102,32 +1457,197 @@ fn load_mesh_inputs(
             "cutout",
             "BEN3RemoveBackground",
             json!({
-                "image": input_ref,
+                "image": link("img-1", 0),
                 "model_name": ben3_model,
                 "background": "transparent",
                 "batch_size": 1,
                 "precision": "fp16",
             }),
         );
-        return Ok(link("cutout", 0));
-    }
-    for (idx, img) in images.iter().enumerate().skip(1) {
-        let load_id = format!("img-{}", idx + 1);
-        nodes.add(&load_id, "LoadImage", json!({"image": img}));
-        let batch_id = format!("batch-{}", idx + 1);
         nodes.add(
-            &batch_id,
-            "ImageBatch",
-            json!({"image1": input_ref, "image2": link(&load_id, 0)}),
+            "crop",
+            "ImageCropToMask",
+            json!({
+                "images": link("cutout", 0),
+                "masks": link("cutout", 1),
+                "width": 1024,
+                "height": 1024,
+                "pad_factor": 1.0,
+                "grow_mask": 0,
+                "background": "#000000",
+            }),
         );
-        input_ref = link(&batch_id, 0);
-    }
-    Ok(input_ref)
+        link("crop", 0)
+    } else {
+        link("img-1", 0)
+    };
+    nodes.add(
+        "model",
+        "UNETLoader",
+        json!({"unet_name": model_name, "weight_dtype": "default"}),
+    );
+    nodes.add(
+        "clip-vision",
+        "CLIPVisionLoader",
+        json!({"clip_name": clip_vision}),
+    );
+    nodes.add("shape-vae", "VAELoader", json!({"vae_name": shape_vae}));
+    nodes.add("texture-vae", "VAELoader", json!({"vae_name": texture_vae}));
+    nodes.add(
+        "cond",
+        "Trellis2Conditioning",
+        json!({
+            "clip_vision_model": link("clip-vision", 0),
+            "image": cond_image,
+        }),
+    );
+    wire_trellis2_stages(nodes);
+    Ok(())
 }
 
-/// The ComfyUI graph for 3D mesh generation (`TRELLIS.2` or `Hunyuan3D` / `Hunyuan3D-2mv`):
-/// takes one or more uploaded image names, optionally applies `BEN3RemoveBackground` to single
-/// inputs, optionally passes VGGT camera JSON for multiview conditioning, and exports `raw.glb`.
+fn wire_hunyuan3d_sampling(nodes: &mut Nodes) {
+    nodes.add(
+        "guidance",
+        "FluxGuidance",
+        json!({"conditioning": link("cond", 0), "guidance": 3.5}),
+    );
+    nodes.add(
+        "latent",
+        "EmptyLatentHunyuan3Dv2",
+        json!({"resolution": 3072, "batch_size": 1}),
+    );
+    nodes.add(
+        "sample",
+        "KSampler",
+        json!({
+            "model": link("sampling", 0),
+            "positive": link("guidance", 0),
+            "negative": link("cond", 1),
+            "latent_image": link("latent", 0),
+            "seed": 42,
+            "steps": 20,
+            "cfg": 4.0,
+            "sampler_name": "euler",
+            "scheduler": "normal",
+            "denoise": 1.0,
+        }),
+    );
+    nodes.add(
+        "decode",
+        "VAEDecodeHunyuan3D",
+        json!({
+            "samples": link("sample", 0),
+            "vae": link("model", 2),
+            "num_chunks": 8000,
+            "octree_resolution": 256,
+        }),
+    );
+    nodes.add(
+        "voxel",
+        "VoxelToMesh",
+        json!({
+            "voxel": link("decode", 0),
+            "algorithm": "surface net",
+            "threshold": 0.6,
+        }),
+    );
+    nodes.add(
+        "mesh",
+        "SaveGLB",
+        json!({"mesh": link("voxel", 0), "filename_prefix": "image-desk-mesh"}),
+    );
+}
+
+fn wire_hunyuan3d(
+    catalog: &Catalog,
+    model_name: &str,
+    images: &[String],
+    cutout_tool: Option<&Tool>,
+    listed: &dyn Fn(&str) -> Option<String>,
+    nodes: &mut Nodes,
+) -> Result<(), String> {
+    nodes.add(
+        "model",
+        "ImageOnlyCheckpointLoader",
+        json!({"ckpt_name": model_name}),
+    );
+    nodes.add(
+        "sampling",
+        "ModelSamplingAuraFlow",
+        json!({"model": link("model", 0), "shift": 1.0}),
+    );
+    if images.len() == 1 {
+        nodes.add("img-1", "LoadImage", json!({"image": images[0]}));
+        let source = if let Some(ben3) = cutout_tool {
+            if ben3.kind != ToolKind::Ben3 {
+                return Err(format!("`{}` is not a ben3 cutout tool", ben3.id));
+            }
+            let ben3_model = tool_file(catalog, ben3, Role::Model, listed)?;
+            nodes.add(
+                "cutout",
+                "BEN3RemoveBackground",
+                json!({
+                    "image": link("img-1", 0),
+                    "model_name": ben3_model,
+                    "background": "transparent",
+                    "batch_size": 1,
+                    "precision": "fp16",
+                }),
+            );
+            link("cutout", 0)
+        } else {
+            link("img-1", 0)
+        };
+        nodes.add(
+            "encode-1",
+            "CLIPVisionEncode",
+            json!({
+                "clip_vision": link("model", 1),
+                "image": source,
+                "crop": "none",
+            }),
+        );
+        nodes.add(
+            "cond",
+            "Hunyuan3Dv2Conditioning",
+            json!({"clip_vision_output": link("encode-1", 0)}),
+        );
+    } else {
+        let mut cond_inputs = serde_json::Map::new();
+        for (slot, idx) in cardinal_views(images.len()) {
+            let load_id = format!("img-{slot}");
+            let enc_id = format!("encode-{slot}");
+            nodes.add(&load_id, "LoadImage", json!({"image": images[idx]}));
+            nodes.add(
+                &enc_id,
+                "CLIPVisionEncode",
+                json!({
+                    "clip_vision": link("model", 1),
+                    "image": link(&load_id, 0),
+                    "crop": "none",
+                }),
+            );
+            cond_inputs.insert(slot.to_owned(), link(&enc_id, 0));
+        }
+        nodes.add(
+            "cond",
+            "Hunyuan3Dv2ConditioningMultiView",
+            Value::Object(cond_inputs),
+        );
+    }
+    wire_hunyuan3d_sampling(nodes);
+    Ok(())
+}
+
+/// The ComfyUI `v0.47.1` core graph for 3D mesh generation:
+/// - `ToolKind::Trellis2`: pure core `nodes_trellis2.py` + `nodes_mesh_postprocess.py` +
+///   `SaveGLB` (`UNETLoader` + `CLIPVisionLoader` + shape/texture `VAELoader` -> 3-stage
+///   structure/shape/texture sampling -> `MeshSmoothNormals` -> `PaintMesh` -> `SaveGLB`).
+/// - `ToolKind::Hunyuan3d`: pure core `nodes_hunyuan3d.py` + `nodes_video_model.py` + `SaveGLB`
+///   (`ImageOnlyCheckpointLoader` + `ModelSamplingAuraFlow` + `CLIPVisionEncode` ->
+///   `Hunyuan3Dv2Conditioning` or `Hunyuan3Dv2ConditioningMultiView` -> `FluxGuidance` ->
+///   `EmptyLatentHunyuan3Dv2` -> `KSampler` -> `VAEDecodeHunyuan3D` -> `VoxelToMesh` ->
+///   `SaveGLB`).
 ///
 /// # Errors
 ///
@@ -1137,7 +1657,7 @@ pub fn mesh_3d(
     catalog: &Catalog,
     tool: &Tool,
     images: &[String],
-    cameras_json: Option<&str>,
+    _cameras_json: Option<&str>,
     cutout_tool: Option<&Tool>,
     listed: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Value, String> {
@@ -1149,79 +1669,45 @@ pub fn mesh_3d(
     }
     let model_name = tool_file(catalog, tool, Role::Model, listed)?;
     let mut nodes = Nodes::default();
-    let input_ref = load_mesh_inputs(catalog, &mut nodes, images, cutout_tool, listed)?;
-
     match tool.kind {
         ToolKind::Trellis2 => {
-            nodes.add(
-                "model",
-                "TRELLIS2ModelLoader",
-                json!({"model_name": model_name}),
-            );
-            let mut gen_inputs = json!({
-                "model": link("model", 0),
-                "image": input_ref,
-                "filename_prefix": "image-desk-mesh",
-            });
-            if let Some(cams) = cameras_json {
-                gen_inputs["cameras_json"] = json!(cams);
-            }
-            nodes.add("mesh", "TRELLIS2ImageToGLB", gen_inputs);
+            wire_trellis2(
+                catalog,
+                tool,
+                &model_name,
+                &images[0],
+                cutout_tool,
+                listed,
+                &mut nodes,
+            )?;
         }
         ToolKind::Hunyuan3d => {
-            nodes.add(
-                "model",
-                "Hunyuan3DModelLoader",
-                json!({"model_name": model_name}),
-            );
-            if images.len() > 1 {
-                let mut cond_inputs = json!({"images": input_ref});
-                if let Some(cams) = cameras_json {
-                    cond_inputs["cameras_json"] = json!(cams);
-                }
-                nodes.add("cond", "Hunyuan3Dv2ConditioningMultiView", cond_inputs);
-            } else {
-                nodes.add(
-                    "cond",
-                    "Hunyuan3Dv2Conditioning",
-                    json!({"image": input_ref}),
-                );
-            }
-            nodes.add(
-                "decode",
-                "VAEDecodeHunyuan3D",
-                json!({
-                    "model": link("model", 0),
-                    "conditioning": link("cond", 0),
-                }),
-            );
-            nodes.add("voxel", "VoxelToMesh", json!({"voxel": link("decode", 0)}));
-            nodes.add(
-                "mesh",
-                "SaveGLB",
-                json!({
-                    "mesh": link("voxel", 0),
-                    "filename_prefix": "image-desk-mesh",
-                }),
-            );
+            wire_hunyuan3d(
+                catalog,
+                &model_name,
+                images,
+                cutout_tool,
+                listed,
+                &mut nodes,
+            )?;
         }
         _ => unreachable!(),
     }
     Ok(Value::Object(nodes.0))
 }
 
-/// The ComfyUI graph for automatic 3D character rigging (`UniRig` or `Make-It-Animatable`):
-/// takes a mesh path (`.glb`) and exports a rigged `.fbx` (`UniRig`) or `.glb` (MIA).
+/// The ComfyUI graph for automatic 3D character rigging (`PozzettiAndrea/ComfyUI-UniRig` or
+/// `speige/ComfyUI_Make-It-Animatable`): loads the uploaded `mesh_path` (relative to ComfyUI's
+/// `input/` directory) and runs auto-rigging.
 ///
 /// # Errors
 ///
-/// Tells when `tool` is not `UniRig`/`MakeItAnimatable`, `mesh_path` is empty, or a required
-/// model file is missing.
+/// Tells when `tool` is not `UniRig`/`MakeItAnimatable` or `mesh_path` is empty.
 pub fn rig_3d(
-    catalog: &Catalog,
+    _catalog: &Catalog,
     tool: &Tool,
     mesh_path: &str,
-    listed: &dyn Fn(&str) -> Option<String>,
+    _listed: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Value, String> {
     if !matches!(tool.kind, ToolKind::UniRig | ToolKind::MakeItAnimatable) {
         return Err(format!("`{}` is not a 3D auto-rigging tool", tool.id));
@@ -1229,46 +1715,45 @@ pub fn rig_3d(
     if mesh_path.trim().is_empty() {
         return Err("rig_3d requires a non-empty mesh path".into());
     }
-    let model_name = tool_file(catalog, tool, Role::Model, listed)?;
     let mut nodes = Nodes::default();
     match tool.kind {
         ToolKind::UniRig => {
             nodes.add(
-                "model",
-                "UniRigModelLoader",
-                json!({"model_name": model_name}),
+                "load-mesh",
+                "UniRigLoadMesh",
+                json!({
+                    "source_folder": "input",
+                    "file_path": mesh_path,
+                }),
             );
             nodes.add(
-                "skeleton",
-                "UniRigSkeletonExtractor",
+                "model",
+                "UniRigLoadModel",
                 json!({
-                    "model": link("model", 0),
-                    "mesh_path": mesh_path,
+                    "precision": "auto",
+                    "attn_backend": "auto",
                 }),
             );
             nodes.add(
                 "export",
-                "UniRigExportPosedFBX",
+                "UniRigAutoRig",
                 json!({
-                    "rigged_mesh": link("skeleton", 0),
-                    "filename_prefix": "image-desk-rigged",
+                    "trimesh": link("load-mesh", 0),
+                    "model": link("model", 0),
+                    "skeleton_template": "mixamo",
+                    "fbx_name": "image-desk-rigged",
                 }),
             );
         }
         ToolKind::MakeItAnimatable => {
             nodes.add(
-                "model",
-                "MakeItAnimatableModelLoader",
-                json!({"model_name": model_name}),
-            );
-            nodes.add(
                 "export",
                 "MakeItAnimatableRig",
                 json!({
-                    "model": link("model", 0),
-                    "mesh_path": mesh_path,
-                    "output_format": "glb",
-                    "filename_prefix": "image-desk-rigged",
+                    "input_model_path": mesh_path,
+                    "no_fingers": true,
+                    "use_normals": false,
+                    "weight_postprocess": true,
                 }),
             );
         }
@@ -1363,9 +1848,10 @@ impl Files {
                 Role::Taesd => {
                     tiny.get_or_insert(name);
                 }
-                Role::ControlNet => {
+                Role::ControlNet | Role::ClipVision => {
                     return Err(format!(
-                        "file `{path}`: a model does not load a ControlNet file directly"
+                        "file `{path}`: a drawing model does not load a {:?} file directly",
+                        file.role
                     ));
                 }
             }
@@ -3242,22 +3728,26 @@ tools:
         let cat = image_desk_catalog::parse(&format!(
             "\
 files:
-  sam3d_body/sam3d-body.safetensors: {{url: https://example.com/sam3d, sha256: {sum}, size: 1, role: model}}
+  detection/sam_3d_body_dinov3_bf16.safetensors: {{url: https://example.com/sam3d, sha256: {sum}, size: 1, role: model}}
   diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors: {{url: https://example.com/h3, sha256: {sum}, size: 1, role: model}}
-  loras/turnaround-360.safetensors: {{url: https://example.com/lora, sha256: {sum}, size: 1, role: lora}}
+  loras/minimax_h3_flf2v_lora_v1.safetensors: {{url: https://example.com/lora, sha256: {sum}, size: 1, role: lora}}
+  text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors: {{url: https://example.com/clip, sha256: {sum}, size: 1, role: text_encoder}}
+  vae/minimax_h3_video_vae_fp16.safetensors: {{url: https://example.com/vae, sha256: {sum}, size: 1, role: vae}}
   vggt/vggt-1b.safetensors: {{url: https://example.com/vggt, sha256: {sum}, size: 1, role: model}}
   ben3/ben3.pth: {{url: https://example.com/ben3, sha256: {sum}, size: 1, role: model}}
 tools:
   - id: sam3d
     kind: sam-3d-body
     name: SAM 3D Body
-    files: [{{path: sam3d_body/sam3d-body.safetensors}}]
+    files: [{{path: detection/sam_3d_body_dinov3_bf16.safetensors}}]
   - id: turnaround
     kind: minimini-h3-turnaround
     name: MiniMini-H3 360
     files:
       - path: diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors
-      - path: loras/turnaround-360.safetensors
+      - path: loras/minimax_h3_flf2v_lora_v1.safetensors
+      - path: text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+      - path: vae/minimax_h3_video_vae_fp16.safetensors
   - id: vggt
     kind: vggt-geometry
     name: VGGT
@@ -3272,10 +3762,27 @@ tools:
 
         let sam = cat.tool("sam3d").unwrap();
         let g_sam = sam3d_body(&cat, sam, "image-desk/pic.png", &everything).unwrap();
-        assert_eq!(g_sam["model"]["class_type"], "LoadSAM3DBodyModel");
-        assert_eq!(g_sam["process"]["class_type"], "SAM3DBodyProcess");
-        assert_eq!(g_sam["skeleton"]["class_type"], "SAM3DBodySaveSkeleton");
-        assert_eq!(g_sam["process"]["inputs"]["image"], json!(["load", 0]));
+        assert_eq!(g_sam["model"]["class_type"], "SAM3DBody_Loader");
+        assert_eq!(
+            g_sam["model"]["inputs"]["model_file"],
+            "sam_3d_body_dinov3_bf16.safetensors"
+        );
+        assert_eq!(g_sam["predict"]["class_type"], "SAM3DBody_Predict");
+        assert_eq!(g_sam["predict"]["inputs"]["image"], json!(["load", 0]));
+        assert_eq!(
+            g_sam["predict"]["inputs"]["sam3d_body_model"],
+            json!(["model", 0])
+        );
+        assert_eq!(g_sam["pose-file"]["class_type"], "BuildPoseFile");
+        assert_eq!(g_sam["pose-file"]["inputs"]["format"], "glb");
+        assert_eq!(
+            g_sam["pose-file"]["inputs"]["format.mesh_style"],
+            "openpose"
+        );
+        assert_eq!(g_sam["save-pose"]["class_type"], "SaveGLB");
+        assert_eq!(g_sam["render"]["class_type"], "SAM3DBody_Render");
+        assert_eq!(g_sam["render"]["inputs"]["render_style"], "openpose_2d");
+        assert_eq!(g_sam[PICTURE]["class_type"], "PreviewImage");
 
         let ta = cat.tool("turnaround").unwrap();
         let ben3 = cat.tool("ben3").unwrap();
@@ -3284,8 +3791,20 @@ tools:
         assert_eq!(g_ta["cutout"]["class_type"], "BEN3RemoveBackground");
         assert_eq!(g_ta["unet"]["class_type"], "OrbitX2VLoadH3UNET");
         assert_eq!(g_ta["lora"]["class_type"], "LoraLoaderModelOnly");
-        assert_eq!(g_ta["turnaround"]["inputs"]["image"], json!(["cutout", 0]));
-        assert_eq!(g_ta["turnaround"]["inputs"]["frame_count"], json!(12));
+        assert_eq!(g_ta["clip"]["inputs"]["type"], "minimax");
+        assert_eq!(g_ta["condition"]["class_type"], "MiniMaxH3ImageToVideo");
+        assert_eq!(
+            g_ta["condition"]["inputs"]["first_frame"],
+            json!(["cutout", 0])
+        );
+        assert_eq!(
+            g_ta["condition"]["inputs"]["last_frame"],
+            json!(["cutout", 0])
+        );
+        assert_eq!(g_ta["condition"]["inputs"]["length"], 73);
+        assert_eq!(g_ta["video"]["class_type"], "SaveVideo");
+        assert_eq!(g_ta["video"]["inputs"]["format"], "mp4");
+        assert_eq!(g_ta[PICTURE]["class_type"], "PreviewImage");
         assert!(turnaround_360(&cat, ta, "image-desk/pic.png", 4, None, &everything).is_err());
 
         let vg = cat.tool("vggt").unwrap();
@@ -3295,37 +3814,43 @@ tools:
             "image-desk/f2.png".to_owned(),
         ];
         let g_vg = vggt_estimate(&cat, vg, &frames, &everything).unwrap();
-        assert_eq!(g_vg["model"]["class_type"], "VGGTModelLoader");
         assert_eq!(g_vg["vggt"]["class_type"], "VideoPoseEstimator");
         assert_eq!(g_vg["vggt"]["inputs"]["frames"], json!(["batch-3", 0]));
-        assert_eq!(g_vg["pointcloud"]["class_type"], "SavePointCloudPLY");
+        assert_eq!(g_vg["vggt"]["inputs"]["resolution"], 518);
         assert!(vggt_estimate(&cat, vg, &[], &everything).is_err());
     }
 
-    #[test]
-    fn mesh_3d_and_rig_3d_graphs_support_trellis2_hunyuan3d_unirig_and_mia() {
+    fn mesh_and_rig_test_catalog() -> Catalog {
         let sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let cat = image_desk_catalog::parse(&format!(
+        image_desk_catalog::parse(&format!(
             "\
 files:
-  trellis2/trellis2.safetensors: {{url: https://example.com/t2, sha256: {sum}, size: 1, role: model}}
-  hunyuan3d/hunyuan3d-2mv.safetensors: {{url: https://example.com/hy, sha256: {sum}, size: 1, role: model}}
-  unirig/unirig.safetensors: {{url: https://example.com/ur, sha256: {sum}, size: 1, role: model}}
+  diffusion_models/trellis_2_int8_convrot.safetensors: {{url: https://example.com/t2, sha256: {sum}, size: 1, role: model}}
+  clip_vision/dino_v3_L_naf_fp32.safetensors: {{url: https://example.com/dino, sha256: {sum}, size: 1, role: clip_vision}}
+  vae/trellis_2_shape_vae_bf16.safetensors: {{url: https://example.com/t2shape, sha256: {sum}, size: 1, role: vae}}
+  vae/trellis_2_texture_vae_bf16.safetensors: {{url: https://example.com/t2tex, sha256: {sum}, size: 1, role: vae}}
+  checkpoints/hunyuan3d-dit-v2-mv-turbo_fp16.safetensors: {{url: https://example.com/hy, sha256: {sum}, size: 1, role: model}}
+  unirig/skeleton.safetensors: {{url: https://example.com/ur-skel, sha256: {sum}, size: 1, role: model}}
+  unirig/skin.safetensors: {{url: https://example.com/ur-skin, sha256: {sum}, size: 1, role: model}}
   make_it_animatable/mia.safetensors: {{url: https://example.com/mia, sha256: {sum}, size: 1, role: model}}
   ben3/ben3.pth: {{url: https://example.com/ben3, sha256: {sum}, size: 1, role: model}}
 tools:
   - id: trellis2
     kind: trellis2
     name: TRELLIS.2
-    files: [{{path: trellis2/trellis2.safetensors}}]
+    files:
+      - path: diffusion_models/trellis_2_int8_convrot.safetensors
+      - path: clip_vision/dino_v3_L_naf_fp32.safetensors
+      - path: vae/trellis_2_shape_vae_bf16.safetensors
+      - path: vae/trellis_2_texture_vae_bf16.safetensors
   - id: hunyuan3d
     kind: hunyuan3d
     name: Hunyuan3D
-    files: [{{path: hunyuan3d/hunyuan3d-2mv.safetensors}}]
+    files: [{{path: checkpoints/hunyuan3d-dit-v2-mv-turbo_fp16.safetensors}}]
   - id: unirig
     kind: unirig
     name: UniRig
-    files: [{{path: unirig/unirig.safetensors}}]
+    files: [{{path: unirig/skeleton.safetensors}}, {{path: unirig/skin.safetensors}}]
   - id: mia
     kind: make-it-animatable
     name: Make-It-Animatable
@@ -3336,8 +3861,12 @@ tools:
     files: [{{path: ben3/ben3.pth}}]
 "
         ))
-        .expect("parse catalog");
+        .expect("parse catalog")
+    }
 
+    #[test]
+    fn mesh_3d_graphs_support_trellis2_and_hunyuan3d_core_nodes() {
+        let cat = mesh_and_rig_test_catalog();
         let t2 = cat.tool("trellis2").unwrap();
         let ben3 = cat.tool("ben3").unwrap();
         let g_t2 = mesh_3d(
@@ -3350,34 +3879,86 @@ tools:
         )
         .unwrap();
         assert_eq!(g_t2["cutout"]["class_type"], "BEN3RemoveBackground");
-        assert_eq!(g_t2["mesh"]["class_type"], "TRELLIS2ImageToGLB");
-        assert_eq!(g_t2["mesh"]["inputs"]["image"], json!(["cutout", 0]));
+        assert_eq!(g_t2["crop"]["class_type"], "ImageCropToMask");
+        assert_eq!(g_t2["model"]["class_type"], "UNETLoader");
+        assert_eq!(g_t2["clip-vision"]["class_type"], "CLIPVisionLoader");
+        assert_eq!(
+            g_t2["shape-vae"]["inputs"]["vae_name"],
+            "trellis_2_shape_vae_bf16.safetensors"
+        );
+        assert_eq!(
+            g_t2["texture-vae"]["inputs"]["vae_name"],
+            "trellis_2_texture_vae_bf16.safetensors"
+        );
+        assert_eq!(g_t2["cond"]["class_type"], "Trellis2Conditioning");
+        assert_eq!(g_t2["cond"]["inputs"]["image"], json!(["crop", 0]));
+        assert_eq!(
+            g_t2["decode-struct"]["class_type"],
+            "VaeDecodeStructureTrellis2"
+        );
+        assert_eq!(g_t2["decode-shape"]["class_type"], "VaeDecodeShapeTrellis");
+        assert_eq!(g_t2["decode-tex"]["class_type"], "VaeDecodeTextureTrellis");
+        assert_eq!(g_t2["smooth"]["class_type"], "MeshSmoothNormals");
+        assert_eq!(g_t2["paint"]["class_type"], "PaintMesh");
+        assert_eq!(g_t2["mesh"]["class_type"], "SaveGLB");
 
         let hy = cat.tool("hunyuan3d").unwrap();
         let mv = vec![
             "image-desk/f0.png".to_owned(),
             "image-desk/f1.png".to_owned(),
+            "image-desk/f2.png".to_owned(),
+            "image-desk/f3.png".to_owned(),
         ];
-        let g_hy = mesh_3d(&cat, hy, &mv, Some("{\"cameras\":[]}"), None, &everything).unwrap();
+        let g_hy = mesh_3d(&cat, hy, &mv, None, None, &everything).unwrap();
+        assert_eq!(g_hy["model"]["class_type"], "ImageOnlyCheckpointLoader");
+        assert_eq!(g_hy["sampling"]["class_type"], "ModelSamplingAuraFlow");
         assert_eq!(
             g_hy["cond"]["class_type"],
             "Hunyuan3Dv2ConditioningMultiView"
         );
-        assert_eq!(
-            g_hy["cond"]["inputs"]["cameras_json"],
-            json!("{\"cameras\":[]}")
-        );
+        assert_eq!(g_hy["cond"]["inputs"]["front"], json!(["encode-front", 0]));
+        assert_eq!(g_hy["cond"]["inputs"]["left"], json!(["encode-left", 0]));
+        assert_eq!(g_hy["cond"]["inputs"]["back"], json!(["encode-back", 0]));
+        assert_eq!(g_hy["cond"]["inputs"]["right"], json!(["encode-right", 0]));
+        assert_eq!(g_hy["guidance"]["class_type"], "FluxGuidance");
+        assert_eq!(g_hy["latent"]["class_type"], "EmptyLatentHunyuan3Dv2");
+        assert_eq!(g_hy["sample"]["class_type"], "KSampler");
+        assert_eq!(g_hy["decode"]["class_type"], "VAEDecodeHunyuan3D");
+        assert_eq!(g_hy["decode"]["inputs"]["vae"], json!(["model", 2]));
+        assert_eq!(g_hy["voxel"]["class_type"], "VoxelToMesh");
         assert_eq!(g_hy["mesh"]["class_type"], "SaveGLB");
 
+        let g_hy_single = mesh_3d(
+            &cat,
+            hy,
+            &["image-desk/single.png".to_owned()],
+            None,
+            Some(ben3),
+            &everything,
+        )
+        .unwrap();
+        assert_eq!(g_hy_single["cond"]["class_type"], "Hunyuan3Dv2Conditioning");
+        assert_eq!(
+            g_hy_single["encode-1"]["inputs"]["image"],
+            json!(["cutout", 0])
+        );
+    }
+
+    #[test]
+    fn rig_3d_graphs_support_unirig_and_mia_nodes() {
+        let cat = mesh_and_rig_test_catalog();
         let ur = cat.tool("unirig").unwrap();
-        let g_ur = rig_3d(&cat, ur, "raw.glb", &everything).unwrap();
-        assert_eq!(g_ur["skeleton"]["class_type"], "UniRigSkeletonExtractor");
-        assert_eq!(g_ur["export"]["class_type"], "UniRigExportPosedFBX");
+        let g_ur = rig_3d(&cat, ur, "3d/raw.glb", &everything).unwrap();
+        assert_eq!(g_ur["load-mesh"]["class_type"], "UniRigLoadMesh");
+        assert_eq!(g_ur["load-mesh"]["inputs"]["source_folder"], "input");
+        assert_eq!(g_ur["load-mesh"]["inputs"]["file_path"], "3d/raw.glb");
+        assert_eq!(g_ur["model"]["class_type"], "UniRigLoadModel");
+        assert_eq!(g_ur["export"]["class_type"], "UniRigAutoRig");
 
         let mia = cat.tool("mia").unwrap();
-        let g_mia = rig_3d(&cat, mia, "raw.glb", &everything).unwrap();
+        let g_mia = rig_3d(&cat, mia, "3d/raw.glb", &everything).unwrap();
         assert_eq!(g_mia["export"]["class_type"], "MakeItAnimatableRig");
-        assert_eq!(g_mia["export"]["inputs"]["output_format"], json!("glb"));
+        assert_eq!(g_mia["export"]["inputs"]["input_model_path"], "3d/raw.glb");
         assert!(rig_3d(&cat, mia, "", &everything).is_err());
     }
 }

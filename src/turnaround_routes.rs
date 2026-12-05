@@ -28,6 +28,7 @@ pub fn routes() -> Router<Desk> {
         )
         .route("/turnarounds/{id}/cancel", post(cancel_turnaround))
         .route("/turnarounds/{id}/vggt", post(run_vggt))
+        .route("/turnarounds/{id}/video", get(get_video))
         .route("/turnarounds/{id}/frames/{idx}", get(get_frame))
         .route("/turnarounds/{id}/vggt/cameras", get(get_cameras))
 }
@@ -73,11 +74,12 @@ pub(crate) async fn require_tool(desk: &Desk, kind: ToolKind) -> Result<(), Fail
         .installed(files)
         .await
         .map_err(|err| Failure(StatusCode::SERVICE_UNAVAILABLE, err))?;
-    let ready = tools
-        .iter()
-        .any(|t| t.missing(|p| installed.has(p)).is_empty());
+    let ready = tools.iter().any(|t| {
+        t.missing(|p| crate::comfyui::tool_has_file(&installed, true, p))
+            .is_empty()
+    });
     if !ready {
-        let missing = tools[0].missing(|p| installed.has(p));
+        let missing = tools[0].missing(|p| crate::comfyui::tool_has_file(&installed, true, p));
         return Err(Failure(
             StatusCode::SERVICE_UNAVAILABLE,
             format!(
@@ -90,10 +92,6 @@ pub(crate) async fn require_tool(desk: &Desk, kind: ToolKind) -> Result<(), Fail
     Ok(())
 }
 
-const fn default_true() -> bool {
-    true
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateTurnaround {
@@ -102,7 +100,7 @@ struct CreateTurnaround {
     frame_count: Option<u32>,
     #[serde(default)]
     cutout: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     run_vggt: bool,
 }
 
@@ -165,6 +163,11 @@ async fn run_vggt(
     require_tool(&desk, ToolKind::VggtGeometry).await?;
     let item = desk.jobs.queue_turnaround_vggt(id)?;
     Ok((StatusCode::ACCEPTED, Json(item)))
+}
+
+async fn get_video(State(desk): State<Desk>, Id(id): Id) -> Result<impl IntoResponse, Failure> {
+    let bytes = desk.jobs.turnaround_video(id)?;
+    Ok(([(header::CONTENT_TYPE, "video/mp4")], bytes))
 }
 
 async fn get_frame(

@@ -21,7 +21,7 @@
   import { stageName } from "./lib/tagwords";
   import { moved, type Way } from "./lib/grid";
   import Header from "./lib/Header.svelte";
-  import { action, editable } from "./lib/keys";
+  import { action, editable, suppresses } from "./lib/keys";
   import KeysModal from "./lib/KeysModal.svelte";
   import { models } from "./lib/models.svelte";
   import { fields } from "./lib/fields.svelte";
@@ -426,7 +426,14 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
-    if (event.defaultPrevented) {
+    // what is done already, and what an IME takes, is not the page's
+    if (event.defaultPrevented || event.keyCode === 229) {
+      return;
+    }
+    // the browser's search bar never opens over the page: what Ctrl+K does in a list (of the
+    // candidates, of the history) is done by then, and elsewhere it does nothing
+    if (suppresses(event)) {
+      event.preventDefault();
       return;
     }
     const target = event.target instanceof Element ? event.target : null;

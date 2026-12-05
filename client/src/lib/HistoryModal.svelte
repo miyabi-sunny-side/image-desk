@@ -107,10 +107,14 @@
       return;
     }
     const act = recalling(event, mac);
-    if (act === null || entries.length === 0) {
+    if (act === null) {
       return;
     }
+    // a key of the history is never the browser's, with no entry to act on either
     event.preventDefault();
+    if (entries.length === 0) {
+      return;
+    }
     const entry = entries[at];
     switch (act) {
       case "next":

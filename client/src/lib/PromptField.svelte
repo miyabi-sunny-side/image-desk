@@ -12,7 +12,7 @@
   import { portal } from "./portal";
   import { pageWriting, write } from "./editing";
   import { fields, type FieldId } from "./fields.svelte";
-  import { completing, typing, type ListState } from "./keys";
+  import { completing, suppresses, typing, type ListState } from "./keys";
   import { onMac } from "./platform";
   import {
     confirmed,
@@ -198,6 +198,10 @@
     }
     const act = completing(event, listState, mac);
     if (act === null) {
+      // with no list to move in, Ctrl+K is still not the browser's (its search bar)
+      if (suppresses(event)) {
+        event.preventDefault();
+      }
       return;
     }
     if (act === "pass") {

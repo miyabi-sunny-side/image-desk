@@ -14,6 +14,7 @@ import { dictionary } from "./lib/dictionary.svelte";
 import { form } from "./lib/draft.svelte";
 import { feed } from "./lib/feed.svelte";
 import { emptyDraft } from "./lib/form";
+import PromptField from "./lib/PromptField.svelte";
 import { go, router } from "./lib/router.svelte";
 
 async function opened(desk: FakeDesk) {
@@ -341,5 +342,25 @@ describe("the completion of a prompt", () => {
     await fireEvent.click(whole);
     expect(whole.getAttribute("aria-expanded")).toBe("true");
     expect(whole.getAttribute("aria-label")).toBe("送る文をたたむ");
+  });
+
+  it("keeps Ctrl+K from the browser's search bar in a field mounted alone, its list closed", async () => {
+    render(PromptField, { props: { id: "alone", label: "指示" } });
+    const area = screen.getByLabelText("指示");
+    for (const name of ["k", "K"]) {
+      expect(
+        await fireEvent.keyDown(area, { key: name, ctrlKey: true }),
+        `Ctrl+${name}`,
+      ).toBe(false);
+    }
+    // with Shift, and alone, the key is not the page's
+    expect(
+      await fireEvent.keyDown(area, {
+        key: "K",
+        ctrlKey: true,
+        shiftKey: true,
+      }),
+    ).toBe(true);
+    expect(await fireEvent.keyDown(area, { key: "k" })).toBe(true);
   });
 });

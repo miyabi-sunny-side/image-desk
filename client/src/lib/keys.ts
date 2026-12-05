@@ -92,13 +92,18 @@ export function action(event: KeyLike, where: Where): Action | null {
   if (event.isComposing || event.altKey) {
     return null;
   }
+  // a letter with Ctrl alone, also as a Caps Lock names it (in capitals)
+  const letter =
+    event.ctrlKey && !event.metaKey && !event.shiftKey
+      ? event.key.toLowerCase()
+      : null;
   // the history opens wherever the keys are, in place of the browser's reload
-  if (event.key === "r" && event.ctrlKey && !event.metaKey && !event.shiftKey) {
+  if (letter === "r") {
     return event.repeat ? null : "history";
   }
   // what is chosen in a prompt is kept as a set, in place of the browser's save, wherever
   // the keys are
-  if (event.key === "s" && event.ctrlKey && !event.metaKey && !event.shiftKey) {
+  if (letter === "s") {
     return event.repeat ? null : "save";
   }
   // the words by their categories open and close from a field too
@@ -129,6 +134,20 @@ export function action(event: KeyLike, where: Where): Action | null {
     return null;
   }
   return found;
+}
+
+/** Whether `event` is a key the page keeps from the browser wherever the keys are, though it
+ * does nothing there: Ctrl+K, the browser's search bar, also under a Caps Lock. With another
+ * modifier, and while an IME composes, the key is left alone. */
+export function suppresses(event: KeyLike): boolean {
+  return (
+    !event.isComposing &&
+    event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.shiftKey &&
+    event.key.toLowerCase() === "k"
+  );
 }
 
 const TEXT_INPUTS = new Set([
@@ -191,13 +210,15 @@ export function completing(
       return null;
     }
     const chosen = state === "chosen";
-    if (key === "ArrowDown" || (ctrlKey && key === "j")) {
+    // a letter with Ctrl alone, also as a Caps Lock names it (in capitals)
+    const letter = ctrlKey && !shiftKey ? key.toLowerCase() : null;
+    if (key === "ArrowDown" || letter === "j") {
       return "next";
     }
     if (key === "ArrowUp" && !ctrlKey && !chosen) {
       return "pass";
     }
-    if (key === "ArrowUp" || (ctrlKey && key === "k")) {
+    if (key === "ArrowUp" || letter === "k") {
       return "previous";
     }
     if (!ctrlKey && !shiftKey && key === "Tab") {
@@ -283,7 +304,7 @@ export function recalling(event: KeyLike, mac: boolean): Recalling | null {
   const { key, ctrlKey, metaKey, altKey, shiftKey } = event;
   // the Control of macOS deletes forward in a field: Command lets an entry go there
   if (
-    key === "d" &&
+    key.toLowerCase() === "d" &&
     !altKey &&
     !shiftKey &&
     (mac ? metaKey && !ctrlKey : ctrlKey && !metaKey)
@@ -293,10 +314,12 @@ export function recalling(event: KeyLike, mac: boolean): Recalling | null {
   if (metaKey || altKey) {
     return null;
   }
-  if (key === "ArrowDown" || (ctrlKey && key === "j")) {
+  // a letter with Ctrl alone, also as a Caps Lock names it (in capitals)
+  const letter = ctrlKey && !shiftKey ? key.toLowerCase() : null;
+  if (key === "ArrowDown" || letter === "j") {
     return "next";
   }
-  if (key === "ArrowUp" || (ctrlKey && key === "k")) {
+  if (key === "ArrowUp" || letter === "k") {
     return "previous";
   }
   if (key === "Enter" && !ctrlKey) {

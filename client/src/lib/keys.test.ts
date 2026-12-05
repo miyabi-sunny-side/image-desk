@@ -9,6 +9,7 @@ import {
   typing,
   recalling,
   arranging,
+  suppresses,
   type KeyLike,
 } from "./keys";
 
@@ -265,6 +266,19 @@ describe("the keys of a prompt field", () => {
     }
   });
 
+  it("move by Ctrl+J and Ctrl+K under a Caps Lock too, and leave them with Shift alone", () => {
+    for (const state of ["open", "chosen"] as const) {
+      expect(press("J", { ctrlKey: true }, state), state).toBe("next");
+      expect(press("K", { ctrlKey: true }, state), state).toBe("previous");
+      for (const name of ["j", "J", "k", "K"]) {
+        expect(
+          press(name, { ctrlKey: true, shiftKey: true }, state),
+          `Shift+${name} ${state}`,
+        ).toBeNull();
+      }
+    }
+  });
+
   it("weigh the item at the caret while no list is open, by keys of each system", () => {
     expect(press("ArrowUp", { ctrlKey: true }, "closed")).toBe("heavier");
     expect(press("ArrowDown", { ctrlKey: true }, "closed")).toBe("lighter");
@@ -323,6 +337,12 @@ describe("the keys of the history", () => {
     expect(
       action(key("r", { ctrlKey: true, shiftKey: true }), "list"),
     ).toBeNull();
+    // a Caps Lock names the letter in capitals: the browser's reload and save stay stopped
+    expect(action(key("R", { ctrlKey: true }), "field")).toBe("history");
+    expect(action(key("S", { ctrlKey: true }), "field")).toBe("save");
+    expect(
+      action(key("R", { ctrlKey: true, shiftKey: true }), "list"),
+    ).toBeNull();
   });
 
   it("move, bring an entry back alone or with its model and size, and let it go", () => {
@@ -340,5 +360,38 @@ describe("the keys of the history", () => {
     expect(press("d", { metaKey: true }, true)).toBe("remove");
     expect(press("j")).toBeNull();
     expect(press("Enter", { isComposing: true })).toBeNull();
+    // under a Caps Lock too, and never with Shift
+    expect(press("J", { ctrlKey: true })).toBe("next");
+    expect(press("K", { ctrlKey: true })).toBe("previous");
+    expect(press("D", { ctrlKey: true })).toBe("remove");
+    expect(press("D", { metaKey: true }, true)).toBe("remove");
+    for (const name of ["j", "J", "k", "K"]) {
+      expect(press(name, { ctrlKey: true, shiftKey: true }), name).toBeNull();
+    }
+  });
+});
+
+describe("the key kept from the browser", () => {
+  it("is Ctrl+K, whose search bar the browser never opens, under a Caps Lock too", () => {
+    expect(suppresses(key("k", { ctrlKey: true }))).toBe(true);
+    expect(suppresses(key("K", { ctrlKey: true }))).toBe(true);
+    expect(suppresses(key("k", { ctrlKey: true, repeat: true }))).toBe(true);
+  });
+
+  it("is not what an IME composes, K with another modifier, or K alone", () => {
+    expect(suppresses(key("k", { ctrlKey: true, isComposing: true }))).toBe(
+      false,
+    );
+    for (const more of ["metaKey", "altKey", "shiftKey"] as const) {
+      expect(suppresses(key("k", { ctrlKey: true, [more]: true })), more).toBe(
+        false,
+      );
+      expect(suppresses(key("K", { ctrlKey: true, [more]: true })), more).toBe(
+        false,
+      );
+    }
+    expect(suppresses(key("k"))).toBe(false);
+    expect(suppresses(key("K", { shiftKey: true }))).toBe(false);
+    expect(suppresses(key("j", { ctrlKey: true }))).toBe(false);
   });
 });

@@ -13,6 +13,7 @@ import { FakeDesk } from "./fakeDesk";
 import { form } from "./lib/draft.svelte";
 import { feed } from "./lib/feed.svelte";
 import { emptyDraft } from "./lib/form";
+import { go } from "./lib/router.svelte";
 
 function main(): HTMLElement {
   return screen.getByRole("main");
@@ -64,6 +65,7 @@ describe("App", () => {
   afterEach(() => {
     cleanup();
     feed.stop();
+    go("gacha");
     vi.unstubAllGlobals();
   });
 
@@ -661,5 +663,55 @@ describe("App", () => {
       count.getAttribute("aria-describedby") ?? "",
     );
     expect(told?.textContent).toBe("枚数は 1〜100 にしてください");
+  });
+
+  it("keeps Ctrl+K from the browser's search bar wherever the keys are, under a Caps Lock too", async () => {
+    await opened(new FakeDesk());
+    const stopped = async (where: string) => {
+      for (const name of ["k", "K"]) {
+        expect(
+          await key(name, { ctrlKey: true }),
+          `${where}: Ctrl+${name}`,
+        ).toBe(false);
+      }
+    };
+    // on the gachas: the keys on the page, and in the prompt with no list open
+    await stopped("the gachas");
+    screen.getByLabelText("プロンプト").focus();
+    await stopped("the prompt");
+    // with another modifier the key is the browser's, and an IME that composes keeps it
+    for (const more of [
+      { shiftKey: true },
+      { altKey: true },
+      { metaKey: true },
+      { isComposing: true },
+      { keyCode: 229 },
+    ]) {
+      expect(
+        await key("k", { ctrlKey: true, ...more }),
+        JSON.stringify(more),
+      ).toBe(true);
+    }
+    // in the history that holds nothing, where Ctrl+J has nothing to move to either
+    await key("r", { ctrlKey: true });
+    await screen.findByText(/履歴はまだありません/);
+    screen.getByRole("combobox", { name: "履歴を絞り込む" }).focus();
+    await stopped("the empty history");
+    for (const name of ["j", "J"]) {
+      expect(
+        await key(name, { ctrlKey: true }),
+        `the empty history: Ctrl+${name}`,
+      ).toBe(false);
+    }
+    await key("Escape");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "プロンプト履歴" }),
+      ).toBeNull(),
+    );
+    // on a screen that is no desk
+    go("settings");
+    await screen.findByRole("heading", { name: "設定" });
+    await stopped("the settings");
   });
 });

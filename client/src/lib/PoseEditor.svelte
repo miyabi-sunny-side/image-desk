@@ -22,7 +22,9 @@
   } from "./pose/motion";
   import {
     BONE_NAMES,
+    cameraDistance,
     createDefaultPose,
+    setCameraDistance,
     validatePoseDocument,
     type BoneName,
     type PoseDocument,
@@ -67,7 +69,7 @@
 
   let camFov = $state(startPose.camera.fov);
   let camY = $state(startPose.camera.position[1]);
-  let camZ = $state(startPose.camera.position[2]);
+  let camDist = $state(Number(cameraDistance(startPose.camera).toFixed(2)));
 
   let clips = $state<MotionClip[]>([...PRESET_MOTIONS]);
   let activeClipId = $state(PRESET_MOTIONS[0].id);
@@ -88,7 +90,53 @@
     }),
   );
 
+  let modelApplySeq = 0;
+
+  function activeActorMeta(): {
+    rig: "mannequin" | "vrm" | "custom";
+    model_3d_id?: number;
+  } {
+    if (selectedModelId === "") {
+      return { rig: "mannequin" };
+    }
+    const found = availableModels.find((m) => String(m.id) === selectedModelId);
+    if (found !== undefined) {
+      return {
+        rig: found.format === "vrm" ? "vrm" : "custom",
+        model_3d_id: found.id,
+      };
+    }
+    const current = poseDoc.actors[0];
+    if (current !== undefined && current.model_3d_id !== undefined) {
+      return { rig: current.rig, model_3d_id: current.model_3d_id };
+    }
+    const parsed = Number(selectedModelId);
+    return Number.isFinite(parsed)
+      ? { rig: "custom", model_3d_id: parsed }
+      : { rig: "mannequin" };
+  }
+
+  function withActiveActorMeta(doc: PoseDocument): PoseDocument {
+    const first = doc.actors[0];
+    if (first === undefined) return doc;
+    const meta = activeActorMeta();
+    const nextActor = {
+      ...first,
+      rig: meta.rig,
+    };
+    if (meta.model_3d_id !== undefined) {
+      nextActor.model_3d_id = meta.model_3d_id;
+    } else {
+      delete nextActor.model_3d_id;
+    }
+    return {
+      ...doc,
+      actors: [nextActor, ...doc.actors.slice(1)],
+    };
+  }
+
   async function applySelectedModel(val: string) {
+    const seq = ++modelApplySeq;
     selectedModelId = val;
     if (val === "") {
       controller?.clearCustomModel();
@@ -104,10 +152,22 @@
       poseDoc.actors[0].rig = found.format === "vrm" ? "vrm" : "custom";
       poseDoc.actors[0].model_3d_id = found.id;
     }
+    if (controller === null) {
+      return;
+    }
     try {
-      await controller?.setCustomModel(model3dFileUrl(found.id), found.format);
+      await controller.setCustomModel(
+        model3dFileUrl(found.id),
+        found.format,
+        found.id,
+      );
+      if (seq !== modelApplySeq) {
+        return;
+      }
     } catch (e) {
-      error = `3D モデルを読み込めませんでした: ${e instanceof Error ? e.message : String(e)}`;
+      if (seq === modelApplySeq) {
+        error = `3D モデルを読み込めませんでした: ${e instanceof Error ? e.message : String(e)}`;
+      }
     }
   }
 
@@ -119,31 +179,46 @@
   let lastTick = 0;
 
   onMount(() => {
+    let alive = true;
+    const syncSelectedModelIfReady = () => {
+      if (!alive || controller === null || selectedModelId === "") {
+        return;
+      }
+      if (availableModels.some((m) => String(m.id) === selectedModelId)) {
+        void applySelectedModel(selectedModelId);
+      }
+    };
+
     void fetchModels3d()
       .then((list) => {
+        if (!alive) return;
         availableModels = list.filter((m) => m.state === "ready" && m.rigged);
-        if (selectedModelId !== "") {
-          void applySelectedModel(selectedModelId);
-        }
+        syncSelectedModelIfReady();
       })
       .catch(() => {});
-    if (canvasEl === null) return;
-    let alive = true;
+
+    if (canvasEl === null) {
+      return () => {
+        alive = false;
+      };
+    }
+
     void import("./pose/skeleton")
       .then(({ createPoseViewport }) => {
         if (!alive || canvasEl === null) return;
         try {
           controller = createPoseViewport(canvasEl, poseDoc, {
             onChange: (next) => {
-              poseDoc = next;
+              poseDoc = withActiveActorMeta(next);
               camFov = Math.round(next.camera.fov);
               camY = Number(next.camera.position[1].toFixed(2));
-              camZ = Number(next.camera.position[2].toFixed(2));
+              camDist = Number(cameraDistance(next.camera).toFixed(2));
             },
             onSelectBone: (bone) => {
               selectedBone = bone;
             },
           });
+          syncSelectedModelIfReady();
         } catch {
           webglUnavailable = true;
         }
@@ -163,20 +238,39 @@
   });
 
   function applyDoc(next: PoseDocument) {
-    poseDoc = next;
-    controller?.applyPose(next);
+    const preserved = withActiveActorMeta(next);
+    poseDoc = preserved;
+    controller?.applyPose(preserved);
   }
 
-  function applyCameraControls() {
+  function applyCameraFov() {
     const cam = {
-      position: [poseDoc.camera.position[0], camY, camZ] as [
-        number,
-        number,
-        number,
-      ],
-      target: poseDoc.camera.target,
+      position: [...poseDoc.camera.position] as [number, number, number],
+      target: [...poseDoc.camera.target] as [number, number, number],
       fov: camFov,
     };
+    poseDoc = { ...poseDoc, camera: cam };
+    controller?.setCamera(cam);
+  }
+
+  function applyCameraHeight() {
+    const cam = {
+      position: [
+        poseDoc.camera.position[0],
+        camY,
+        poseDoc.camera.position[2],
+      ] as [number, number, number],
+      target: [...poseDoc.camera.target] as [number, number, number],
+      fov: camFov,
+    };
+    camDist = Number(cameraDistance(cam).toFixed(2));
+    poseDoc = { ...poseDoc, camera: cam };
+    controller?.setCamera(cam);
+  }
+
+  function applyCameraDistance() {
+    const cam = setCameraDistance({ ...poseDoc.camera, fov: camFov }, camDist);
+    camY = Number(cam.position[1].toFixed(2));
     poseDoc = { ...poseDoc, camera: cam };
     controller?.setCamera(cam);
   }
@@ -187,7 +281,7 @@
     applyDoc(fresh);
     camFov = fresh.camera.fov;
     camY = fresh.camera.position[1];
-    camZ = fresh.camera.position[2];
+    camDist = Number(cameraDistance(fresh.camera).toFixed(2));
     controller?.setCamera(fresh.camera);
   }
 
@@ -279,17 +373,18 @@
     error = null;
     saving = true;
     try {
-      const latestDoc = controller?.readPose() ?? poseDoc;
+      const latestDoc = withActiveActorMeta(controller?.readPose() ?? poseDoc);
       let openposeId = initial?.openpose_image ?? null;
       let depthId = initial?.depth_image ?? null;
       let normalId = initial?.normal_image ?? null;
       let previewId = initial?.preview_image ?? null;
 
       if (controller !== null) {
+        const activeController = controller;
         const { renderPoseMaps } = await import("./pose/renderMaps");
         const rendered = await renderPoseMaps(
-          controller.rig,
-          controller.camera,
+          activeController.rig,
+          activeController.camera,
           outWidth,
           outHeight,
           {
@@ -299,6 +394,8 @@
             preview: true,
             includeFace,
             includeHands,
+            customRoot: activeController.getCustomRoot(),
+            beforeRender: () => activeController.updateBeforeRender(),
           },
         );
         if (rendered.openpose !== undefined) {
@@ -449,7 +546,7 @@
           max="90"
           step="1"
           bind:value={camFov}
-          oninput={applyCameraControls}
+          oninput={applyCameraFov}
         />
       </label>
       <label class="cam-ctrl">
@@ -460,18 +557,18 @@
           max="2.5"
           step="0.05"
           bind:value={camY}
-          oninput={applyCameraControls}
+          oninput={applyCameraHeight}
         />
       </label>
       <label class="cam-ctrl">
-        <span>距離 {camZ.toFixed(2)}m</span>
+        <span>距離 {camDist.toFixed(2)}m</span>
         <input
           type="range"
           min="0.8"
           max="6.0"
           step="0.1"
-          bind:value={camZ}
-          oninput={applyCameraControls}
+          bind:value={camDist}
+          oninput={applyCameraDistance}
         />
       </label>
     </div>

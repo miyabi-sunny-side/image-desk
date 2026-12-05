@@ -48,6 +48,19 @@ fn normalized_tag_key(text: &str) -> String {
         .join(" ")
 }
 
+/// Escapes prompt metacharacters in a parsed tag's literal text so it round-trips through [`parse`]
+/// without turning literal brackets into weights or splitting on commas.
+fn escape_tag_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '(' | ')' | ',' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Appends tags from `extra` to `base`, skipping any item already present in `base` under
 /// normalized comparison (case-insensitive, `_` and space treated identically).
 #[must_use]
@@ -66,12 +79,15 @@ pub fn merge_tags(base: &str, extra: &str) -> String {
         if key.is_empty() || !seen.insert(key) {
             continue;
         }
-        if (raw.weight - 1.0).abs() > 1e-9 && raw.lora.is_none() {
-            let weight = format!("{:.2}", raw.weight);
-            let weight = weight.trim_end_matches('0').trim_end_matches('.');
-            added.push(format!("({}:{weight})", raw.text));
-        } else {
+        if raw.lora.is_some() {
             added.push(raw.text);
+        } else {
+            let escaped = escape_tag_text(&raw.text);
+            if (raw.weight - 1.0).abs() > 1e-9 {
+                added.push(format!("({escaped}:{})", short(raw.weight)));
+            } else {
+                added.push(escaped);
+            }
         }
     }
     if added.is_empty() {
@@ -1126,6 +1142,57 @@ mod tests {
             quote("akagi (kancolle)"),
             "akagi (kancolle)",
             "no escapes it does not need"
+        );
+    }
+
+    #[test]
+    fn merge_tags_re_escapes_parentheses_and_round_trips_without_corruption() {
+        let merged = merge_tags("1girl, standing", r"\(cat\), akagi \(kancolle\), standing");
+        assert_eq!(
+            merged, r"1girl, standing, \(cat\), akagi \(kancolle\)",
+            "escaped parens are preserved without duplicating existing tags"
+        );
+        assert_eq!(
+            parse(&merged),
+            [
+                raw("1girl", 1.0),
+                raw("standing", 1.0),
+                raw("(cat)", 1.0),
+                raw("akagi (kancolle)", 1.0),
+            ],
+            "re-parsing merged output keeps literal parens at weight 1.0"
+        );
+        assert_eq!(
+            format(&sample(&merged), Family::Sdxl),
+            r"1girl, standing, \(cat\), akagi \(kancolle\)",
+            "SDXL formatting escapes parens once without double-backslash corruption"
+        );
+
+        let weighted = merge_tags("1girl", r"(\(cat\):1.2), (akagi \(kancolle\):1.15)");
+        assert_eq!(
+            weighted, r"1girl, (\(cat\):1.2), (akagi \(kancolle\):1.15)",
+            "weighted tags with escaped parens stay properly escaped"
+        );
+        assert_eq!(
+            parse(&weighted),
+            [
+                raw("1girl", 1.0),
+                raw("(cat)", 1.2),
+                raw("akagi (kancolle)", 1.15),
+            ],
+            "weighted escaped tags keep their exact weight without turning into nested emphasis"
+        );
+
+        let special = merge_tags("1girl", r"hello\, world, a \\ b, <lora:pose_v1:0.8>");
+        assert_eq!(
+            parse(&special),
+            [
+                raw("1girl", 1.0),
+                raw("hello, world", 1.0),
+                raw(r"a \ b", 1.0),
+                lora("<lora:pose_v1:0.8>", "pose_v1", Some(0.8)),
+            ],
+            "escaped commas, backslashes, and LoRA tags round-trip intact"
         );
     }
 }

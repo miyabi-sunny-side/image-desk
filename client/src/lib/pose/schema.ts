@@ -69,6 +69,23 @@ export function eulerToQuat(rx: number, ry: number, rz: number): Quat {
   ]);
 }
 
+/** Multiplies two quaternions `a * b` and normalizes the result. */
+export function quatMultiply(a: Quat, b: Quat): Quat {
+  return normalizeQuat([
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+  ]);
+}
+
+/** Converts an axis (unit vector) and angle (radians) to a unit quaternion. */
+export function axisAngleToQuat(axis: Vec3, radians: number): Quat {
+  const half = radians * 0.5;
+  const s = Math.sin(half);
+  return normalizeQuat([axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(half)]);
+}
+
 /** Normalizes a quaternion to unit length. */
 export function normalizeQuat(q: Quat): Quat {
   const len = Math.hypot(q[0], q[1], q[2], q[3]);
@@ -119,6 +136,42 @@ export function vec3Lerp(a: Vec3, b: Vec3, t: number): Vec3 {
     a[1] + (b[1] - a[1]) * t,
     a[2] + (b[2] - a[2]) * t,
   ];
+}
+
+/** Euclidean distance from `cam.target` to `cam.position`. */
+export function cameraDistance(cam: PoseCamera): number {
+  return Math.hypot(
+    cam.position[0] - cam.target[0],
+    cam.position[1] - cam.target[1],
+    cam.position[2] - cam.target[2],
+  );
+}
+
+/**
+ * Returns a copy of `cam` whose `position` lies at radial `distance` from `cam.target` along
+ * the existing camera direction, preserving rear/side/elevated viewpoints without warping.
+ */
+export function setCameraDistance(
+  cam: PoseCamera,
+  distance: number,
+): PoseCamera {
+  const d = Math.max(0.05, distance);
+  const dx = cam.position[0] - cam.target[0];
+  const dy = cam.position[1] - cam.target[1];
+  const dz = cam.position[2] - cam.target[2];
+  const len = Math.hypot(dx, dy, dz);
+  const nx = len > 1e-6 ? dx / len : 0;
+  const ny = len > 1e-6 ? dy / len : 0;
+  const nz = len > 1e-6 ? dz / len : 1;
+  return {
+    position: [
+      cam.target[0] + nx * d,
+      cam.target[1] + ny * d,
+      cam.target[2] + nz * d,
+    ],
+    target: [...cam.target],
+    fov: cam.fov,
+  };
 }
 
 /** Default camera framing a standing human figure. */

@@ -43,6 +43,35 @@ pub struct UpdateModel3d {
     pub character_id: Option<Option<i64>>,
 }
 
+/// GLB chunk 0 type tag for the UTF-8 JSON scene header (`"JSON"` in little-endian).
+const GLB_CHUNK_JSON: u32 = 0x4E4F_534A;
+
+/// Parses only the first JSON chunk of a GLB container (12-byte header + chunk 0 of type `JSON`)
+/// and reports whether the top-level `"skins"` array is present and non-empty.
+fn glb_has_skins(bytes: &[u8]) -> bool {
+    // 12-byte GLB header (magic, version, length) + 8-byte chunk 0 header (chunkLength, chunkType)
+    if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
+        return false;
+    }
+    let chunk_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+    let chunk_type = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    if chunk_type != GLB_CHUNK_JSON {
+        return false;
+    }
+    let Some(end) = 20usize.checked_add(chunk_len) else {
+        return false;
+    };
+    let Some(json_slice) = bytes.get(20..end) else {
+        return false;
+    };
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(json_slice) else {
+        return false;
+    };
+    doc.get("skins")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|skins| !skins.is_empty())
+}
+
 /// Validates an uploaded 3D model filename and bytes against size limit (256 MiB), extension
 /// (`.glb`, `.fbx`, `.vrm`), and leading magic bytes (`glTF` or `Kaydara FBX`).
 /// Returns `(format, rigged_hint)`.
@@ -67,8 +96,7 @@ pub fn validate_import(filename: &str, bytes: &[u8]) -> Result<(&'static str, bo
             if !bytes.starts_with(b"glTF") {
                 return Err("invalid GLB file: missing glTF magic header".into());
             }
-            let has_skins = bytes.windows(7).any(|w| w == b"\"skins\"");
-            Ok(("glb", has_skins))
+            Ok(("glb", glb_has_skins(bytes)))
         }
         "vrm" => {
             if !bytes.starts_with(b"glTF") {
@@ -494,12 +522,79 @@ mod tests {
     use super::*;
     use crate::db;
 
+    fn make_glb(json_str: &str, bin_payload: &[u8]) -> Vec<u8> {
+        let mut json_bytes = json_str.as_bytes().to_vec();
+        while !json_bytes.len().is_multiple_of(4) {
+            json_bytes.push(b' ');
+        }
+        let mut bin_bytes = bin_payload.to_vec();
+        while !bin_bytes.len().is_multiple_of(4) {
+            bin_bytes.push(0);
+        }
+        let mut total = 12 + 8 + json_bytes.len();
+        if !bin_bytes.is_empty() {
+            total += 8 + bin_bytes.len();
+        }
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&u32::try_from(total).expect("total").to_le_bytes());
+        out.extend_from_slice(
+            &u32::try_from(json_bytes.len())
+                .expect("json len")
+                .to_le_bytes(),
+        );
+        out.extend_from_slice(&GLB_CHUNK_JSON.to_le_bytes());
+        out.extend_from_slice(&json_bytes);
+        if !bin_bytes.is_empty() {
+            out.extend_from_slice(
+                &u32::try_from(bin_bytes.len())
+                    .expect("bin len")
+                    .to_le_bytes(),
+            );
+            out.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+            out.extend_from_slice(&bin_bytes);
+        }
+        out
+    }
+
     #[test]
     fn import_validation_checks_extension_and_magic_bytes() {
-        let mut glb = b"glTF\x02\x00\x00\x00".to_vec();
-        assert_eq!(validate_import("char.glb", &glb), Ok(("glb", false)));
-        glb.extend_from_slice(b"{\"skins\":[{}]}");
-        assert_eq!(validate_import("char.glb", &glb), Ok(("glb", true)));
+        let unrigged = make_glb(r#"{"asset":{"version":"2.0"}}"#, &[]);
+        assert_eq!(validate_import("char.glb", &unrigged), Ok(("glb", false)));
+
+        let rigged = make_glb(
+            r#"{"asset":{"version":"2.0"},"skins":[{"joints":[0]}]}"#,
+            &[],
+        );
+        assert_eq!(validate_import("char.glb", &rigged), Ok(("glb", true)));
+
+        let empty_skins = make_glb(r#"{"asset":{"version":"2.0"},"skins":[]}"#, &[]);
+        assert_eq!(
+            validate_import("empty-skins.glb", &empty_skins),
+            Ok(("glb", false)),
+            "empty skins array is not rigged"
+        );
+
+        let bin_false_positive = make_glb(
+            r#"{"asset":{"version":"2.0"}}"#,
+            br#"random binary data "skins":[{"joints":[0]}] trailing"#,
+        );
+        assert_eq!(
+            validate_import("bin-decoy.glb", &bin_false_positive),
+            Ok(("glb", false)),
+            "BIN chunk bytes containing \"skins\" must not false-positive"
+        );
+
+        let nested_name = make_glb(
+            r#"{"asset":{"version":"2.0"},"meshes":[{"name":"\"skins\""}]}"#,
+            &[],
+        );
+        assert_eq!(
+            validate_import("mesh-name.glb", &nested_name),
+            Ok(("glb", false)),
+            "mesh name containing \"skins\" must not false-positive"
+        );
 
         assert_eq!(
             validate_import("avatar.vrm", b"glTF\x02\x00\x00\x00"),

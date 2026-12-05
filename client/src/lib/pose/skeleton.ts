@@ -1,4 +1,5 @@
 // Dynamically loaded Three.js procedural humanoid rig, FK/CCD-IK manipulation, and viewport.
+import type { VRM } from "@pixiv/three-vrm";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
@@ -7,6 +8,7 @@ import { mapBoneName } from "./boneMap";
 import {
   BONE_NAMES,
   type BoneName,
+  type PoseActor,
   type PoseCamera,
   type PoseDocument,
   type Quat,
@@ -16,9 +18,26 @@ export interface MannequinRig {
   root: THREE.Group;
   bones: Record<BoneName, THREE.Object3D>;
   meshes: THREE.Mesh[];
+  /** Mannequin body/limb geometry meshes (excluding interactive joint marker spheres). */
+  limbMeshes: THREE.Mesh[];
   jointMarkers: Map<THREE.Mesh, BoneName>;
   /** Extra anatomical landmarks (eyes/ears/nose/hand tips) attached to bones for OpenPose. */
   landmarks: Record<string, THREE.Object3D>;
+}
+
+export interface ActorMeta {
+  rig: PoseActor["rig"];
+  model_3d_id?: number;
+}
+
+export interface CustomBoneBinding {
+  node: THREE.Object3D;
+  /** True for VRM normalized bones whose rest pose is identity in character space. */
+  normalized: boolean;
+  /** Inverse of the parent bone's world quaternion in the character's bind/rest pose. */
+  restParentWorldInv: THREE.Quaternion;
+  /** Bone's world quaternion in the character's bind/rest pose. */
+  restWorld: THREE.Quaternion;
 }
 
 interface BoneSpec {
@@ -188,6 +207,7 @@ export function createMannequinRig(): MannequinRig {
 
   const bones = {} as Record<BoneName, THREE.Object3D>;
   const meshes: THREE.Mesh[] = [];
+  const limbMeshes: THREE.Mesh[] = [];
   const jointMarkers = new Map<THREE.Mesh, BoneName>();
 
   for (const spec of RIG_SPECS) {
@@ -235,8 +255,11 @@ export function createMannequinRig(): MannequinRig {
       }
       node.add(limb);
       meshes.push(limb);
+      limbMeshes.push(limb);
     }
   }
+  // Base template material was cloned per joint marker, so release the unused original.
+  jointMat.dispose();
 
   // Add facial landmarks on head for OpenPose COCO-18
   const landmarks: Record<string, THREE.Object3D> = {};
@@ -258,7 +281,7 @@ export function createMannequinRig(): MannequinRig {
   addLandmark("leftHand", "leftHandTip", [0.1, 0, 0]);
   addLandmark("rightHand", "rightHandTip", [-0.1, 0, 0]);
 
-  return { root, bones, meshes, jointMarkers, landmarks };
+  return { root, bones, meshes, limbMeshes, jointMarkers, landmarks };
 }
 
 /** Applies a `PoseDocument` onto `rig` (first actor). */
@@ -280,17 +303,35 @@ export function applyPoseToRig(rig: MannequinRig, doc: PoseDocument): void {
   rig.root.updateMatrixWorld(true);
 }
 
-/** Reads the current `rig` + `camera` state back into a `PoseDocument`. */
+/** Reads the current `rig` + `camera` state back into a `PoseDocument`, preserving actor rig metadata. */
 export function readPoseFromRig(
   rig: MannequinRig,
   camera: THREE.PerspectiveCamera,
   target: THREE.Vector3,
+  actorMeta?: ActorMeta,
 ): PoseDocument {
   const bones: Record<string, Quat> = {};
   for (const name of BONE_NAMES) {
     const q = rig.bones[name].quaternion;
     bones[name] = [q.x, q.y, q.z, q.w];
   }
+  const actor: PoseActor = {
+    id: "actor-1",
+    rig: actorMeta?.rig ?? "mannequin",
+    ...(actorMeta?.model_3d_id !== undefined
+      ? { model_3d_id: actorMeta.model_3d_id }
+      : {}),
+    root: {
+      position: [rig.root.position.x, rig.root.position.y, rig.root.position.z],
+      rotation: [
+        rig.root.quaternion.x,
+        rig.root.quaternion.y,
+        rig.root.quaternion.z,
+        rig.root.quaternion.w,
+      ],
+    },
+    bones,
+  };
   return {
     version: 1,
     camera: {
@@ -298,27 +339,173 @@ export function readPoseFromRig(
       target: [target.x, target.y, target.z],
       fov: camera.fov,
     },
-    actors: [
-      {
-        id: "actor-1",
-        rig: "mannequin",
-        root: {
-          position: [
-            rig.root.position.x,
-            rig.root.position.y,
-            rig.root.position.z,
-          ],
-          rotation: [
-            rig.root.quaternion.x,
-            rig.root.quaternion.y,
-            rig.root.quaternion.z,
-            rig.root.quaternion.w,
-          ],
-        },
-        bones,
-      },
-    ],
+    actors: [actor],
   };
+}
+
+/**
+ * Normalizes loaded FBX bounding-box scale (centimeter-scale exports -> ~1.7 m humanoid height)
+ * and grounds the figure on `y = 0` centered around X/Z origin.
+ */
+export function normalizeCustomModelScale(
+  modelRoot: THREE.Object3D,
+  format: "glb" | "fbx" | "vrm",
+  targetHeight = 1.7,
+): void {
+  if (format !== "fbx") {
+    return;
+  }
+  modelRoot.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(modelRoot);
+  if (box.isEmpty()) {
+    return;
+  }
+  const size = box.getSize(new THREE.Vector3());
+  if (
+    Number.isFinite(size.y) &&
+    size.y > 1e-4 &&
+    (size.y > 5 || size.y < 0.2)
+  ) {
+    modelRoot.scale.multiplyScalar(targetHeight / size.y);
+    modelRoot.updateMatrixWorld(true);
+  }
+  const adjusted = new THREE.Box3().setFromObject(modelRoot);
+  if (!adjusted.isEmpty()) {
+    const center = adjusted.getCenter(new THREE.Vector3());
+    modelRoot.position.x -= center.x;
+    modelRoot.position.z -= center.z;
+    modelRoot.position.y -= adjusted.min.y;
+    modelRoot.updateMatrixWorld(true);
+  }
+}
+
+/**
+ * Captures each mapped bone's rest/bind world orientation so pose deltas from `MannequinRig`
+ * apply cleanly across arbitrary local bone roll conventions in GLB / FBX rigs.
+ */
+export function captureCustomBoneBindings(
+  boneNodes: Partial<
+    Record<BoneName, { node: THREE.Object3D; normalized: boolean }>
+  >,
+  modelRoot: THREE.Object3D,
+): Partial<Record<BoneName, CustomBoneBinding>> {
+  modelRoot.updateMatrixWorld(true);
+  const bindings: Partial<Record<BoneName, CustomBoneBinding>> = {};
+  for (const name of BONE_NAMES) {
+    const entry = boneNodes[name];
+    if (entry === undefined) continue;
+    const restWorld = entry.node.getWorldQuaternion(new THREE.Quaternion());
+    const restParentWorldInv =
+      entry.node.parent !== null
+        ? entry.node.parent.getWorldQuaternion(new THREE.Quaternion()).invert()
+        : new THREE.Quaternion();
+    bindings[name] = {
+      node: entry.node,
+      normalized: entry.normalized,
+      restParentWorldInv,
+      restWorld,
+    };
+  }
+  return bindings;
+}
+
+/**
+ * Synchronizes a custom model wrapper root and its bound bones from `rig`, applying `rig.root`
+ * position & rotation plus bind-pose delta rotations (`L' = P_0^-1 * q_rig * W_0`) for GLB/FBX
+ * or direct normalized rotations for VRM.
+ */
+export function syncCustomModelRig(
+  rig: MannequinRig,
+  customRoot: THREE.Object3D,
+  bindings: Partial<Record<BoneName, CustomBoneBinding>>,
+): void {
+  customRoot.position.copy(rig.root.position);
+  customRoot.quaternion.copy(rig.root.quaternion);
+  for (const name of BONE_NAMES) {
+    const binding = bindings[name];
+    if (binding === undefined) continue;
+    const qRig = rig.bones[name].quaternion;
+    if (binding.normalized) {
+      binding.node.quaternion.copy(qRig);
+    } else {
+      binding.node.quaternion
+        .copy(binding.restParentWorldInv)
+        .multiply(qRig)
+        .multiply(binding.restWorld);
+    }
+  }
+  customRoot.updateMatrixWorld(true);
+}
+
+/** Disposes all geometries, materials, textures (including ShaderMaterial uniforms), and skeletons under `root`. */
+export function disposeObject3D(root: THREE.Object3D): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+  const skeletons = new Set<THREE.Skeleton>();
+
+  const collectMaterial = (mat: THREE.Material) => {
+    if (materials.has(mat)) return;
+    materials.add(mat);
+    for (const value of Object.values(mat)) {
+      if (value instanceof THREE.Texture) {
+        textures.add(value);
+      }
+    }
+    const uniforms = (
+      mat as THREE.ShaderMaterial & {
+        uniforms?: Record<string, { value: unknown }>;
+      }
+    ).uniforms;
+    if (uniforms !== undefined && typeof uniforms === "object") {
+      for (const uniform of Object.values(uniforms)) {
+        const val = uniform?.value;
+        if (val instanceof THREE.Texture) {
+          textures.add(val);
+        } else if (Array.isArray(val)) {
+          for (const item of val) {
+            if (item instanceof THREE.Texture) {
+              textures.add(item);
+            }
+          }
+        }
+      }
+    }
+  };
+
+  root.traverse((obj) => {
+    const withGeo = obj as THREE.Object3D & {
+      geometry?: THREE.BufferGeometry;
+      material?: THREE.Material | THREE.Material[];
+      skeleton?: THREE.Skeleton;
+    };
+    if (withGeo.geometry instanceof THREE.BufferGeometry) {
+      geometries.add(withGeo.geometry);
+    }
+    if (Array.isArray(withGeo.material)) {
+      for (const m of withGeo.material) {
+        collectMaterial(m);
+      }
+    } else if (withGeo.material instanceof THREE.Material) {
+      collectMaterial(withGeo.material);
+    }
+    if (withGeo.skeleton instanceof THREE.Skeleton) {
+      skeletons.add(withGeo.skeleton);
+    }
+  });
+
+  for (const skel of skeletons) {
+    skel.dispose();
+  }
+  for (const tex of textures) {
+    tex.dispose();
+  }
+  for (const mat of materials) {
+    mat.dispose();
+  }
+  for (const geo of geometries) {
+    geo.dispose();
+  }
 }
 
 /** Simple Cyclic Coordinate Descent (CCD) IK solver for 2-bone limb chains (arm / leg). */
@@ -375,8 +562,14 @@ export interface PoseViewportController {
   readPose: () => PoseDocument;
   selectBone: (bone: BoneName | null) => void;
   setMode: (mode: "fk" | "ik", limb?: IkLimb) => void;
-  setCustomModel: (url: string, format: "glb" | "fbx" | "vrm") => Promise<void>;
+  setCustomModel: (
+    url: string,
+    format: "glb" | "fbx" | "vrm",
+    modelId?: number,
+  ) => Promise<void>;
   clearCustomModel: () => void;
+  getCustomRoot: () => THREE.Object3D | null;
+  updateBeforeRender: () => void;
   resize: (width: number, height: number) => void;
   dispose: () => void;
 }
@@ -441,6 +634,12 @@ export function createPoseViewport(
   let mode: "fk" | "ik" = "fk";
   let activeIkLimb: IkLimb = "rightHand";
   let selectedBone: BoneName | null = null;
+  let actorMeta: ActorMeta = {
+    rig: initialPose.actors[0]?.rig ?? "mannequin",
+    ...(initialPose.actors[0]?.model_3d_id !== undefined
+      ? { model_3d_id: initialPose.actors[0].model_3d_id }
+      : {}),
+  };
 
   const ikChains = (
     limb: IkLimb,
@@ -472,7 +671,9 @@ export function createPoseViewport(
   transform.addEventListener("dragging-changed", (event) => {
     orbit.enabled = !event.value;
     if (!event.value) {
-      callbacks.onChange?.(readPoseFromRig(rig, camera, orbit.target));
+      callbacks.onChange?.(
+        readPoseFromRig(rig, camera, orbit.target, actorMeta),
+      );
     }
   });
 
@@ -484,7 +685,7 @@ export function createPoseViewport(
   });
 
   orbit.addEventListener("end", () => {
-    callbacks.onChange?.(readPoseFromRig(rig, camera, orbit.target));
+    callbacks.onChange?.(readPoseFromRig(rig, camera, orbit.target, actorMeta));
   });
 
   const raycaster = new THREE.Raycaster();
@@ -545,91 +746,187 @@ export function createPoseViewport(
     }
   }
 
-  let customRoot: THREE.Object3D | null = null;
-  let customBones: Partial<Record<BoneName, THREE.Object3D>> = {};
+  let customRoot: THREE.Group | null = null;
+  let customBindings: Partial<Record<BoneName, CustomBoneBinding>> = {};
+  let customVrm: VRM | null = null;
+  let modelLoadSeq = 0;
+  let disposed = false;
+
+  function setJointOverlayMode(overlay: boolean) {
+    for (const mesh of rig.jointMarkers.keys()) {
+      mesh.visible = true;
+      mesh.renderOrder = overlay ? 999 : 0;
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      mat.depthTest = !overlay;
+      mat.transparent = overlay;
+      mat.opacity = overlay ? 0.78 : 1;
+      mat.needsUpdate = true;
+    }
+  }
 
   function syncCustomBones() {
     if (customRoot === null) {
       return;
     }
-    for (const name of BONE_NAMES) {
-      const target = customBones[name];
-      if (target !== undefined) {
-        target.quaternion.copy(rig.bones[name].quaternion);
-      }
-    }
+    syncCustomModelRig(rig, customRoot, customBindings);
   }
 
   function clearCustomModel() {
+    modelLoadSeq++;
     if (customRoot !== null) {
       scene.remove(customRoot);
+      disposeObject3D(customRoot);
       customRoot = null;
-      customBones = {};
+      customBindings = {};
+      customVrm = null;
     }
-    for (const mesh of rig.meshes) {
+    actorMeta = { rig: "mannequin" };
+    for (const mesh of rig.limbMeshes) {
       mesh.visible = true;
     }
+    setJointOverlayMode(false);
   }
 
-  async function setCustomModel(url: string, format: "glb" | "fbx" | "vrm") {
-    clearCustomModel();
-    let root: THREE.Object3D;
-    const boneMap: Partial<Record<BoneName, THREE.Object3D>> = {};
+  async function setCustomModel(
+    url: string,
+    format: "glb" | "fbx" | "vrm",
+    modelId?: number,
+  ) {
+    const seq = ++modelLoadSeq;
+    let loadedRoot: THREE.Object3D;
+    let loadedVrm: VRM | null = null;
+    const boneNodes: Partial<
+      Record<BoneName, { node: THREE.Object3D; normalized: boolean }>
+    > = {};
+
     if (format === "fbx") {
       const { FBXLoader } =
         await import("three/examples/jsm/loaders/FBXLoader.js");
       const loader = new FBXLoader();
-      root = await loader.loadAsync(url);
+      loadedRoot = await loader.loadAsync(url);
     } else {
       const { GLTFLoader } =
         await import("three/examples/jsm/loaders/GLTFLoader.js");
       const loader = new GLTFLoader();
+      let rotateVrm0: ((v: VRM) => void) | null = null;
       if (format === "vrm") {
-        const { VRMLoaderPlugin } = await import("@pixiv/three-vrm");
+        const { VRMLoaderPlugin, VRMUtils } = await import("@pixiv/three-vrm");
         loader.register((parser) => new VRMLoaderPlugin(parser));
+        rotateVrm0 = (v) => VRMUtils.rotateVRM0(v);
       }
       const gltf = await loader.loadAsync(url);
-      const vrm = (
-        gltf.userData as {
-          vrm?: {
-            scene: THREE.Object3D;
-            humanoid?: {
-              getNormalizedBoneNode: (name: string) => THREE.Object3D | null;
-            };
-          };
-        }
-      )?.vrm;
-      root = vrm?.scene ?? gltf.scene;
-      if (vrm?.humanoid !== undefined) {
+      const vrm = (gltf.userData as { vrm?: VRM })?.vrm ?? null;
+      if (vrm !== null) {
+        rotateVrm0?.(vrm);
+        loadedVrm = vrm;
+        loadedRoot = vrm.scene;
         for (const name of BONE_NAMES) {
           const node = vrm.humanoid.getNormalizedBoneNode(name);
           if (node !== null) {
-            boneMap[name] = node;
+            boneNodes[name] = { node, normalized: true };
           }
         }
+      } else {
+        loadedRoot = gltf.scene;
       }
     }
-    root.traverse((obj) => {
+
+    if (disposed || seq !== modelLoadSeq) {
+      disposeObject3D(loadedRoot);
+      return;
+    }
+
+    // Remove previous custom model only after the new one is ready and verified current.
+    if (customRoot !== null) {
+      scene.remove(customRoot);
+      disposeObject3D(customRoot);
+      customRoot = null;
+      customBindings = {};
+      customVrm = null;
+    }
+
+    loadedRoot.traverse((obj) => {
+      if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
+        obj.frustumCulled = false;
+      }
       if (obj.name) {
         const mapped = mapBoneName(obj.name);
-        if (mapped !== null && boneMap[mapped] === undefined) {
-          boneMap[mapped] = obj;
+        if (mapped !== null && boneNodes[mapped] === undefined) {
+          boneNodes[mapped] = { node: obj, normalized: false };
         }
       }
     });
-    customRoot = root;
-    customBones = boneMap;
-    scene.add(root);
-    for (const mesh of rig.meshes) {
+
+    normalizeCustomModelScale(loadedRoot, format);
+    const wrapper = new THREE.Group();
+    wrapper.name = "custom-model-root";
+    wrapper.add(loadedRoot);
+
+    const bindings = captureCustomBoneBindings(boneNodes, wrapper);
+
+    customRoot = wrapper;
+    customBindings = bindings;
+    customVrm = loadedVrm;
+    actorMeta = {
+      rig: format === "vrm" ? "vrm" : "custom",
+      ...(modelId !== undefined ? { model_3d_id: modelId } : {}),
+    };
+
+    scene.add(wrapper);
+    // Hide mannequin limbs while keeping joint markers visible and pickable on top.
+    for (const mesh of rig.limbMeshes) {
       mesh.visible = false;
     }
+    setJointOverlayMode(true);
     syncCustomBones();
+    customVrm?.update(0);
+    wrapper.updateMatrixWorld(true);
+  }
+
+  function updateBeforeRender() {
+    rig.root.updateMatrixWorld(true);
+    syncCustomBones();
+    customVrm?.update(0);
+    if (customRoot !== null) {
+      customRoot.updateMatrixWorld(true);
+      customRoot.traverse((obj) => {
+        if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
+          (obj as THREE.SkinnedMesh).skeleton?.update();
+        }
+      });
+    }
+  }
+
+  function resize(width: number, height: number) {
+    if (width <= 0 || height <= 0) {
+      return;
+    }
+    camera.aspect = width / Math.max(1, height);
+    camera.updateProjectionMatrix();
+    renderer.setSize(width, height, false);
+  }
+
+  let resizeObserver: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== "undefined") {
+    resizeObserver = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      const w = Math.floor(entry?.contentRect.width || canvas.clientWidth);
+      const h = Math.floor(entry?.contentRect.height || canvas.clientHeight);
+      if (w > 0 && h > 0) {
+        resize(w, h);
+      }
+    });
+    resizeObserver.observe(canvas.parentElement ?? canvas);
   }
 
   let raf = 0;
-  const tick = () => {
+  let lastFrameMs = performance.now();
+  const tick = (now = performance.now()) => {
     raf = requestAnimationFrame(tick);
+    const dt = Math.min(0.1, Math.max(0, (now - lastFrameMs) / 1000));
+    lastFrameMs = now;
     syncCustomBones();
+    customVrm?.update(dt);
     orbit.update();
     renderer.render(scene, camera);
   };
@@ -640,8 +937,18 @@ export function createPoseViewport(
     scene,
     camera,
     applyPose(doc: PoseDocument) {
+      const first = doc.actors[0];
+      if (first !== undefined) {
+        actorMeta = {
+          rig: first.rig,
+          ...(first.model_3d_id !== undefined
+            ? { model_3d_id: first.model_3d_id }
+            : {}),
+        };
+      }
       applyPoseToRig(rig, doc);
       syncCustomBones();
+      customVrm?.update(0);
       if (mode === "ik") {
         ikChains(activeIkLimb).effector.getWorldPosition(ikHandle.position);
       }
@@ -654,20 +961,27 @@ export function createPoseViewport(
       orbit.update();
     },
     readPose() {
-      return readPoseFromRig(rig, camera, orbit.target);
+      return readPoseFromRig(rig, camera, orbit.target, actorMeta);
     },
     selectBone,
     setMode,
     setCustomModel,
     clearCustomModel,
-    resize(width: number, height: number) {
-      camera.aspect = width / Math.max(1, height);
-      camera.updateProjectionMatrix();
-      renderer.setSize(width, height, false);
+    getCustomRoot() {
+      return customRoot;
     },
+    updateBeforeRender,
+    resize,
     dispose() {
+      disposed = true;
       cancelAnimationFrame(raf);
+      resizeObserver?.disconnect();
+      resizeObserver = null;
       clearCustomModel();
+      scene.remove(rig.root);
+      disposeObject3D(rig.root);
+      scene.remove(grid);
+      disposeObject3D(grid);
       canvas.removeEventListener("pointerdown", onPointerDown);
       transform.dispose();
       orbit.dispose();

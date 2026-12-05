@@ -118,47 +118,88 @@ fn parse_rotation(v: &Value) -> Option<[f64; 4]> {
     }
 }
 
-fn map_sam3d_bone_name(raw: &str) -> Option<&'static str> {
-    let key = raw
-        .trim()
-        .to_ascii_lowercase()
-        .replace(['-', ' ', '.'], "_");
-    match key.as_str() {
+/// Strips common rig namespace prefixes (Mixamo, Biped, `UniVRM` `J_Bip`, Blender/`UniRig`) from a
+/// lowercased bone name, keeping canonical alignment with `client/src/lib/pose/boneMap.ts`.
+fn strip_bone_prefix(raw: &str) -> String {
+    let mut s = raw.trim().to_ascii_lowercase();
+    if let Some(rest) = s.strip_prefix("mixamorig") {
+        let rest = rest.trim_start_matches(|c: char| c == ':' || c == '_' || c.is_ascii_digit());
+        s = rest.to_owned();
+    } else if let Some(rest) = s.strip_prefix("bip") {
+        let digits = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        if digits.len() < rest.len() {
+            s = digits.trim_start_matches([':', '_', ' ', '-']).to_owned();
+        }
+    }
+    if let Some(rest) = s.strip_prefix("j_bip_c_") {
+        s = rest.to_owned();
+    } else if let Some(rest) = s.strip_prefix("j_bip_l_") {
+        s = format!("left_{rest}");
+    } else if let Some(rest) = s.strip_prefix("j_bip_r_") {
+        s = format!("right_{rest}");
+    }
+    for prefix in ["def", "org", "mch", "bone", "joint", "unirig"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            let trimmed = rest.trim_start_matches([':', '_', '.', '-']);
+            if trimmed.len() < rest.len() {
+                s = trimmed.to_owned();
+                break;
+            }
+        }
+    }
+    s
+}
+
+/// Normalizes a raw bone name (Mixamo, `UniRig`, VRM Humanoid, `UniVRM` `J_Bip`, SMPL, Blender,
+/// or BVH) into one of the 19 canonical [`STANDARD_BONES`] names.
+///
+/// Kept in strict lockstep with `client/src/lib/pose/boneMap.ts`.
+#[must_use]
+pub fn map_bone_name(raw: &str) -> Option<&'static str> {
+    let stripped = strip_bone_prefix(raw);
+    if stripped.is_empty() {
+        return None;
+    }
+    let compact: String = stripped
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    match compact.as_str() {
         "hips" | "pelvis" | "root" => Some("hips"),
-        "spine" | "spine1" | "spine_1" => Some("spine"),
-        "chest" | "spine2" | "spine3" | "spine_2" | "spine_3" | "upper_chest" => Some("chest"),
+        "spine" | "spine1" | "torso" => Some("spine"),
+        "chest" | "chest1" | "spine2" | "spine3" | "upperchest" => Some("chest"),
         "neck" => Some("neck"),
         "head" => Some("head"),
-        "leftshoulder" | "left_shoulder" | "left_collar" | "l_collar" | "l_clavicle" => {
-            Some("leftShoulder")
+        "leftshoulder" | "leftcollar" | "lcollar" | "lclavicle" | "claviclel" | "shoulderl"
+        | "collarl" => Some("leftShoulder"),
+        "leftupperarm" | "upperarml" | "lupperarm" | "leftarm" | "larm" | "arml" | "lshoulder" => {
+            Some("leftUpperArm")
         }
-        "leftupperarm" | "left_upper_arm" | "l_shoulder" | "left_arm" => Some("leftUpperArm"),
-        "leftlowerarm" | "left_lower_arm" | "left_elbow" | "l_elbow" | "left_forearm" => {
-            Some("leftLowerArm")
-        }
-        "lefthand" | "left_hand" | "left_wrist" | "l_wrist" => Some("leftHand"),
-        "rightshoulder" | "right_shoulder" | "right_collar" | "r_collar" | "r_clavicle" => {
-            Some("rightShoulder")
-        }
-        "rightupperarm" | "right_upper_arm" | "r_shoulder" | "right_arm" => Some("rightUpperArm"),
-        "rightlowerarm" | "right_lower_arm" | "right_elbow" | "r_elbow" | "right_forearm" => {
-            Some("rightLowerArm")
-        }
-        "righthand" | "right_hand" | "right_wrist" | "r_wrist" => Some("rightHand"),
-        "leftupperleg" | "left_upper_leg" | "left_hip" | "l_hip" | "left_thigh" => {
-            Some("leftUpperLeg")
-        }
-        "leftlowerleg" | "left_lower_leg" | "left_knee" | "l_knee" | "left_shin" => {
+        "leftlowerarm" | "lowerarml" | "llowerarm" | "leftforearm" | "forearml" | "lforearm"
+        | "leftelbow" | "lelbow" | "elbowl" => Some("leftLowerArm"),
+        "lefthand" | "handl" | "lhand" | "leftwrist" | "lwrist" | "wristl" => Some("leftHand"),
+        "rightshoulder" | "rightcollar" | "rcollar" | "rclavicle" | "clavicler" | "shoulderr"
+        | "collarr" => Some("rightShoulder"),
+        "rightupperarm" | "upperarmr" | "rupperarm" | "rightarm" | "rarm" | "armr"
+        | "rshoulder" => Some("rightUpperArm"),
+        "rightlowerarm" | "lowerarmr" | "rlowerarm" | "rightforearm" | "forearmr" | "rforearm"
+        | "rightelbow" | "relbow" | "elbowr" => Some("rightLowerArm"),
+        "righthand" | "handr" | "rhand" | "rightwrist" | "rwrist" | "wristr" => Some("rightHand"),
+        "leftupperleg" | "upperlegl" | "lupperleg" | "leftupleg" | "uplegl" | "lupleg"
+        | "leftthigh" | "thighl" | "lthigh" | "lefthip" | "lhip" | "hipl" => Some("leftUpperLeg"),
+        "leftlowerleg" | "lowerlegl" | "llowerleg" | "leftleg" | "legl" | "lleg" | "leftshin"
+        | "shinl" | "lshin" | "leftcalf" | "calfl" | "lcalf" | "leftknee" | "lknee" | "kneel" => {
             Some("leftLowerLeg")
         }
-        "leftfoot" | "left_foot" | "left_ankle" | "l_ankle" => Some("leftFoot"),
-        "rightupperleg" | "right_upper_leg" | "right_hip" | "r_hip" | "right_thigh" => {
+        "leftfoot" | "footl" | "lfoot" | "leftankle" | "lankle" | "anklel" => Some("leftFoot"),
+        "rightupperleg" | "upperlegr" | "rupperleg" | "rightupleg" | "uplegr" | "rupleg"
+        | "rightthigh" | "thighr" | "rthigh" | "righthip" | "rhip" | "hipr" => {
             Some("rightUpperLeg")
         }
-        "rightlowerleg" | "right_lower_leg" | "right_knee" | "r_knee" | "right_shin" => {
-            Some("rightLowerLeg")
-        }
-        "rightfoot" | "right_foot" | "right_ankle" | "r_ankle" => Some("rightFoot"),
+        "rightlowerleg" | "lowerlegr" | "rlowerleg" | "rightleg" | "legr" | "rleg"
+        | "rightshin" | "shinr" | "rshin" | "rightcalf" | "calfr" | "rcalf" | "rightknee"
+        | "rknee" | "kneer" => Some("rightLowerLeg"),
+        "rightfoot" | "footr" | "rfoot" | "rightankle" | "rankle" | "ankler" => Some("rightFoot"),
         _ => None,
     }
 }
@@ -186,7 +227,7 @@ pub fn sam3d_to_pose_doc(raw: &Value) -> Result<Value, String> {
         if let Some(map) = obj.get(field).and_then(Value::as_object) {
             recognized = true;
             for (k, v) in map {
-                if let (Some(std_name), Some(q)) = (map_sam3d_bone_name(k), parse_rotation(v)) {
+                if let (Some(std_name), Some(q)) = (map_bone_name(k), parse_rotation(v)) {
                     bones.insert(std_name.to_owned(), serde_json::json!(q));
                 }
             }
@@ -198,7 +239,7 @@ pub fn sam3d_to_pose_doc(raw: &Value) -> Result<Value, String> {
             recognized = true;
             for (k, v) in map {
                 if let Some(rot) = v.get("rotation").and_then(parse_rotation)
-                    && let Some(std_name) = map_sam3d_bone_name(k)
+                    && let Some(std_name) = map_bone_name(k)
                 {
                     bones.insert(std_name.to_owned(), serde_json::json!(rot));
                 }
@@ -951,5 +992,34 @@ mod tests {
 
         assert!(sam3d_to_pose_doc(&json!({})).is_err());
         assert!(sam3d_to_pose_doc(&json!("not-an-object")).is_err());
+    }
+
+    #[test]
+    fn unified_bone_name_map_matches_ts_bone_map() {
+        for (raw, expected) in [
+            ("mixamorigHips", Some("hips")),
+            ("mixamorig:Spine1", Some("spine")),
+            ("mixamorig:Spine2", Some("chest")),
+            ("Spine3", Some("chest")),
+            ("upperChest", Some("chest")),
+            ("mixamorigLeftArm", Some("leftUpperArm")),
+            ("mixamorig:LeftForeArm", Some("leftLowerArm")),
+            ("mixamorigRightHand", Some("rightHand")),
+            ("J_Bip_C_Hips", Some("hips")),
+            ("J_Bip_L_Shoulder", Some("leftShoulder")),
+            ("J_Bip_L_UpperArm", Some("leftUpperArm")),
+            ("J_Bip_R_Shoulder", Some("rightShoulder")),
+            ("J_Bip_R_Hand", Some("rightHand")),
+            ("DEF-upper_arm.L", Some("leftUpperArm")),
+            ("DEF-forearm.R", Some("rightLowerArm")),
+            ("unirig_chest", Some("chest")),
+            ("Bip01_L_Thigh", Some("leftUpperLeg")),
+            ("L_Shoulder", Some("leftUpperArm")),
+            ("LeftShoulder", Some("leftShoulder")),
+            ("Hair_Back_01", None),
+            ("", None),
+        ] {
+            assert_eq!(map_bone_name(raw), expected, "bone alias `{raw}`");
+        }
     }
 }

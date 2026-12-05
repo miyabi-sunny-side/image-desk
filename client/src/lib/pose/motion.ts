@@ -1,12 +1,17 @@
 // Procedural MIT-licensed preset motion clips, pure quaternion-slerp frame extraction,
 // and BVH / VRMA loader adapters.
+import { mapBoneName } from "./boneMap";
 import {
   BONE_NAMES,
   IDENTITY_QUAT,
+  axisAngleToQuat,
   defaultCamera,
   eulerToQuat,
+  normalizeQuat,
+  quatMultiply,
   quatSlerp,
   vec3Lerp,
+  type BoneName,
   type PoseCamera,
   type PoseDocument,
   type Quat,
@@ -488,61 +493,22 @@ export function sampleMotion(
   };
 }
 
-/** Maps common BVH joint names to our canonical `BONE_NAMES`. */
-function canonicalBvhBone(raw: string): string | null {
-  const k = raw.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const map: Record<string, string> = {
-    hips: "hips",
-    pelvis: "hips",
-    spine: "spine",
-    spine1: "chest",
-    chest: "chest",
-    neck: "neck",
-    head: "head",
-    leftshoulder: "leftShoulder",
-    lshoulder: "leftShoulder",
-    leftarm: "leftUpperArm",
-    leftupperarm: "leftUpperArm",
-    larm: "leftUpperArm",
-    leftforearm: "leftLowerArm",
-    leftlowerarm: "leftLowerArm",
-    lforearm: "leftLowerArm",
-    lefthand: "leftHand",
-    rightshoulder: "rightShoulder",
-    rshoulder: "rightShoulder",
-    rightarm: "rightUpperArm",
-    rightupperarm: "rightUpperArm",
-    rarm: "rightUpperArm",
-    rightforearm: "rightLowerArm",
-    rightlowerarm: "rightLowerArm",
-    rforearm: "rightLowerArm",
-    righthand: "rightHand",
-    leftupleg: "leftUpperLeg",
-    leftupperleg: "leftUpperLeg",
-    lthigh: "leftUpperLeg",
-    leftleg: "leftLowerLeg",
-    leftlowerleg: "leftLowerLeg",
-    lshin: "leftLowerLeg",
-    leftfoot: "leftFoot",
-    rightupleg: "rightUpperLeg",
-    rightupperleg: "rightUpperLeg",
-    rthigh: "rightUpperLeg",
-    rightleg: "rightLowerLeg",
-    rightlowerleg: "rightLowerLeg",
-    rshin: "rightLowerLeg",
-    rightfoot: "rightFoot",
-  };
-  return map[k] ?? null;
-}
-
 /**
- * Pure BVH text parser adapter: extracts joint channels and frame data into a `MotionClip`
- * so `.bvh` files can be scrubbed and extracted into static poses.
+ * Pure BVH text parser adapter: extracts joint channels (honoring exact `CHANNELS` rotation
+ * order and root translation) and frame data into a `MotionClip` so `.bvh` files can be
+ * scrubbed and extracted into static poses.
  */
 export function parseBvhText(text: string, name = "BVH Motion"): MotionClip {
   const lines = text.split(/\r?\n/).map((l) => l.trim());
-  const joints: { name: string | null; channels: string[] }[] = [];
-  let currentJoint: string | null = null;
+  const joints: {
+    name: BoneName | null;
+    isRoot: boolean;
+    channels: string[];
+  }[] = [];
+  let currentJoint: BoneName | null = null;
+  let currentIsRoot = false;
+  let rootOffset: Vec3 = [0, 0, 0];
+  let maxOffsetAbs = 0;
   let motionIdx = -1;
 
   for (let i = 0; i < lines.length; i++) {
@@ -551,26 +517,53 @@ export function parseBvhText(text: string, name = "BVH Motion"): MotionClip {
       motionIdx = i;
       break;
     }
-    const jMatch = /^(?:ROOT|JOINT)\s+(\S+)/i.exec(line);
+    const jMatch = /^(ROOT|JOINT)\s+(\S+)/i.exec(line);
     if (jMatch) {
-      currentJoint = canonicalBvhBone(jMatch[1]);
+      currentIsRoot = jMatch[1].toUpperCase() === "ROOT";
+      currentJoint = mapBoneName(jMatch[2]);
       continue;
     }
     if (/^End\s+Site/i.test(line)) {
       currentJoint = null;
+      currentIsRoot = false;
+      continue;
+    }
+    const oMatch = /^OFFSET\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)/i.exec(
+      line,
+    );
+    if (oMatch) {
+      const ox = Number(oMatch[1]) || 0;
+      const oy = Number(oMatch[2]) || 0;
+      const oz = Number(oMatch[3]) || 0;
+      maxOffsetAbs = Math.max(
+        maxOffsetAbs,
+        Math.abs(ox),
+        Math.abs(oy),
+        Math.abs(oz),
+      );
+      if (currentIsRoot) {
+        rootOffset = [ox, oy, oz];
+      }
       continue;
     }
     const cMatch = /^CHANNELS\s+(\d+)\s+(.+)$/i.exec(line);
     if (cMatch) {
       joints.push({
         name: currentJoint,
+        isRoot: currentIsRoot,
         channels: cMatch[2].trim().split(/\s+/),
       });
     }
   }
 
   let frameTime = 1 / 30;
-  const keyframes: MotionKeyframe[] = [];
+  const rawFrames: {
+    time: number;
+    rootPos: Vec3 | null;
+    bones: Record<string, Quat>;
+  }[] = [];
+  let maxRootPosAbs = 0;
+
   if (motionIdx >= 0) {
     let dataStart = motionIdx + 1;
     for (let i = motionIdx + 1; i < lines.length; i++) {
@@ -589,25 +582,79 @@ export function parseBvhText(text: string, name = "BVH Motion"): MotionClip {
       if (nums.some((n) => Number.isNaN(n))) continue;
       let cursor = 0;
       const bones: Record<string, Quat> = {};
+      let rootPos: Vec3 | null = null;
       for (const joint of joints) {
-        let rx = 0;
-        let ry = 0;
-        let rz = 0;
+        let q: Quat = [...IDENTITY_QUAT];
+        let hasPos = false;
+        let px = 0;
+        let py = 0;
+        let pz = 0;
         for (const ch of joint.channels) {
           const val = nums[cursor++] ?? 0;
           const lower = ch.toLowerCase();
-          if (lower === "xrotation") rx = deg(val);
-          else if (lower === "yrotation") ry = deg(val);
-          else if (lower === "zrotation") rz = deg(val);
+          if (lower === "xposition") {
+            px = val;
+            hasPos = true;
+          } else if (lower === "yposition") {
+            py = val;
+            hasPos = true;
+          } else if (lower === "zposition") {
+            pz = val;
+            hasPos = true;
+          } else if (lower === "xrotation") {
+            q = quatMultiply(q, axisAngleToQuat([1, 0, 0], deg(val)));
+          } else if (lower === "yrotation") {
+            q = quatMultiply(q, axisAngleToQuat([0, 1, 0], deg(val)));
+          } else if (lower === "zrotation") {
+            q = quatMultiply(q, axisAngleToQuat([0, 0, 1], deg(val)));
+          }
+        }
+        if (joint.isRoot && hasPos) {
+          rootPos = [px, py, pz];
+          maxRootPosAbs = Math.max(
+            maxRootPosAbs,
+            Math.abs(px),
+            Math.abs(py),
+            Math.abs(pz),
+          );
         }
         if (joint.name !== null) {
-          bones[joint.name] = eulerToQuat(rx, ry, rz);
+          bones[joint.name] = q;
         }
       }
-      keyframes.push({ time: frameIndex * frameTime, bones });
+      rawFrames.push({ time: frameIndex * frameTime, rootPos, bones });
       frameIndex++;
     }
   }
+
+  // Convert centimeter-scale BVH coordinates to meters and derive delta root translation.
+  const posScale = maxOffsetAbs > 5 || maxRootPosAbs > 5 ? 0.01 : 1;
+  const hasRootOffset =
+    Math.hypot(rootOffset[0], rootOffset[1], rootOffset[2]) > 1e-6;
+  const firstPos = rawFrames[0]?.rootPos ?? null;
+  const basePos: Vec3 = hasRootOffset
+    ? [
+        rootOffset[0] * posScale,
+        rootOffset[1] * posScale,
+        rootOffset[2] * posScale,
+      ]
+    : firstPos !== null && Math.abs(firstPos[1] * posScale) > 0.5
+      ? [firstPos[0] * posScale, firstPos[1] * posScale, firstPos[2] * posScale]
+      : [0, 0, 0];
+
+  const keyframes: MotionKeyframe[] = rawFrames.map((f) => ({
+    time: f.time,
+    ...(f.rootPos !== null
+      ? {
+          rootPosition: [
+            f.rootPos[0] * posScale - basePos[0],
+            f.rootPos[1] * posScale - basePos[1],
+            f.rootPos[2] * posScale - basePos[2],
+          ] as Vec3,
+        }
+      : {}),
+    bones: f.bones,
+  }));
 
   if (keyframes.length === 0) {
     keyframes.push({ time: 0, bones: {} });
@@ -616,6 +663,145 @@ export function parseBvhText(text: string, name = "BVH Motion"): MotionClip {
     id: `bvh-${Date.now()}`,
     name,
     duration: keyframes[keyframes.length - 1].time,
+    suggestedTags: "",
+    keyframes,
+  };
+}
+
+export interface VrmaTrackData {
+  times: ArrayLike<number>;
+  values: ArrayLike<number>;
+}
+
+export interface VrmaAnimationLike {
+  duration?: number;
+  restHipsPosition?: { x: number; y: number; z: number };
+  humanoidTracks?: {
+    rotation?: Map<string, VrmaTrackData>;
+    translation?: Map<string, VrmaTrackData>;
+  };
+}
+
+/** Samples a quaternion keyframe track at timestamp `t` using spherical linear interpolation. */
+function sampleQuatTrack(track: VrmaTrackData, t: number): Quat {
+  const n = track.times.length;
+  if (n === 0) {
+    return [...IDENTITY_QUAT];
+  }
+  const readAt = (index: number): Quat => {
+    const off = index * 4;
+    return normalizeQuat([
+      track.values[off] ?? 0,
+      track.values[off + 1] ?? 0,
+      track.values[off + 2] ?? 0,
+      track.values[off + 3] ?? 1,
+    ]);
+  };
+  if (n === 1 || t <= track.times[0]) {
+    return readAt(0);
+  }
+  if (t >= track.times[n - 1]) {
+    return readAt(n - 1);
+  }
+  let idx = 0;
+  while (idx < n - 2 && track.times[idx + 1] < t) {
+    idx++;
+  }
+  const t0 = track.times[idx];
+  const t1 = track.times[idx + 1];
+  const span = t1 - t0;
+  const alpha = span > 1e-9 ? Math.max(0, Math.min(1, (t - t0) / span)) : 0;
+  return quatSlerp(readAt(idx), readAt(idx + 1), alpha);
+}
+
+/** Samples a 3D vector keyframe track at timestamp `t` using linear interpolation. */
+function sampleVec3Track(track: VrmaTrackData, t: number): Vec3 {
+  const n = track.times.length;
+  if (n === 0) {
+    return [0, 0, 0];
+  }
+  const readAt = (index: number): Vec3 => {
+    const off = index * 3;
+    return [
+      track.values[off] ?? 0,
+      track.values[off + 1] ?? 0,
+      track.values[off + 2] ?? 0,
+    ];
+  };
+  if (n === 1 || t <= track.times[0]) {
+    return readAt(0);
+  }
+  if (t >= track.times[n - 1]) {
+    return readAt(n - 1);
+  }
+  let idx = 0;
+  while (idx < n - 2 && track.times[idx + 1] < t) {
+    idx++;
+  }
+  const t0 = track.times[idx];
+  const t1 = track.times[idx + 1];
+  const span = t1 - t0;
+  const alpha = span > 1e-9 ? Math.max(0, Math.min(1, (t - t0) / span)) : 0;
+  return vec3Lerp(readAt(idx), readAt(idx + 1), alpha);
+}
+
+/**
+ * Pure adapter that converts a parsed `VRMAnimation` into a `MotionClip` using quaternion slerp
+ * for bone rotations and linear interpolation for hip translation relative to `restHipsPosition`.
+ */
+export function extractVrmaClip(
+  anim: VrmaAnimationLike | undefined,
+  name = "VRMA Motion",
+): MotionClip {
+  const duration = Math.max(0, anim?.duration ?? 1.0);
+  const rotTracks = anim?.humanoidTracks?.rotation;
+  const transTrack = anim?.humanoidTracks?.translation?.get("hips");
+  const restHips: Vec3 =
+    anim?.restHipsPosition !== undefined
+      ? [
+          anim.restHipsPosition.x,
+          anim.restHipsPosition.y,
+          anim.restHipsPosition.z,
+        ]
+      : transTrack !== undefined && transTrack.times.length > 0
+        ? sampleVec3Track(transTrack, transTrack.times[0])
+        : [0, 0, 0];
+
+  const steps = Math.max(2, Math.min(120, Math.ceil(duration * 20)));
+  const keyframes: MotionKeyframe[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = (duration * i) / steps;
+    const bones: Record<string, Quat> = {};
+    if (rotTracks instanceof Map) {
+      for (const [rawBone, track] of rotTracks.entries()) {
+        if (track.times.length === 0) continue;
+        const std = mapBoneName(rawBone);
+        if (std === null) continue;
+        // Prefer direct `chest` track over `upperChest` if both are present.
+        if (
+          bones[std] !== undefined &&
+          rawBone.toLowerCase() !== std.toLowerCase()
+        ) {
+          continue;
+        }
+        bones[std] = sampleQuatTrack(track, t);
+      }
+    }
+    const frame: MotionKeyframe = { time: t, bones };
+    if (transTrack !== undefined && transTrack.times.length > 0) {
+      const hipsPos = sampleVec3Track(transTrack, t);
+      frame.rootPosition = [
+        hipsPos[0] - restHips[0],
+        hipsPos[1] - restHips[1],
+        hipsPos[2] - restHips[2],
+      ];
+    }
+    keyframes.push(frame);
+  }
+  return {
+    id: `vrma-${Date.now()}`,
+    name,
+    duration,
     suggestedTags: "",
     keyframes,
   };
@@ -636,45 +822,6 @@ export async function loadVrmaClip(
   const loader = new GLTFLoader();
   loader.register((parser) => new VRMAnimationLoaderPlugin(parser));
   const gltf = await loader.parseAsync(buffer, "");
-  const vrmAnims = (gltf.userData?.vrmAnimations ?? []) as {
-    duration?: number;
-    humanoidTracks?: {
-      rotation?: Map<string, { times: Float32Array; values: Float32Array }>;
-    };
-  }[];
-  const first = vrmAnims[0];
-  const duration = first?.duration ?? 1.0;
-  const tracks = first?.humanoidTracks?.rotation;
-  const steps = Math.max(2, Math.min(120, Math.ceil(duration * 20)));
-  const keyframes: MotionKeyframe[] = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = (duration * i) / steps;
-    const bones: Record<string, Quat> = {};
-    if (tracks instanceof Map) {
-      for (const [bone, track] of tracks.entries()) {
-        const times = track.times;
-        const vals = track.values;
-        if (times.length === 0) continue;
-        let idx = 0;
-        while (idx < times.length - 1 && times[idx + 1] < t) {
-          idx++;
-        }
-        const off = idx * 4;
-        bones[bone] = [
-          vals[off] ?? 0,
-          vals[off + 1] ?? 0,
-          vals[off + 2] ?? 0,
-          vals[off + 3] ?? 1,
-        ];
-      }
-    }
-    keyframes.push({ time: t, bones });
-  }
-  return {
-    id: `vrma-${Date.now()}`,
-    name,
-    duration,
-    suggestedTags: "",
-    keyframes,
-  };
+  const vrmAnims = (gltf.userData?.vrmAnimations ?? []) as VrmaAnimationLike[];
+  return extractVrmaClip(vrmAnims[0], name);
 }

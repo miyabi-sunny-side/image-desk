@@ -3,8 +3,10 @@
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, State, rejection::JsonRejection},
-    http::{HeaderMap, StatusCode, header},
+    extract::{
+        DefaultBodyLimit, FromRequest as _, Multipart, Request, State, rejection::JsonRejection,
+    },
+    http::{StatusCode, header},
     routing::{get, post},
 };
 use serde::Deserialize;
@@ -165,83 +167,6 @@ async fn delete_pose(State(desk): State<Desk>, Id(id): Id) -> Result<StatusCode,
     Ok(StatusCode::NO_CONTENT)
 }
 
-type MultipartPart = (String, Option<String>, Vec<u8>);
-
-/// Parses a `multipart/form-data` body into `(field_name, filename, bytes)` parts.
-fn parse_multipart(body: &[u8], boundary: &str) -> Result<Vec<MultipartPart>, String> {
-    let delim = format!("--{boundary}").into_bytes();
-    let mut parts = Vec::new();
-    let mut pos = 0;
-    while let Some(found) = find_bytes(&body[pos..], &delim) {
-        let start = pos + found + delim.len();
-        if body.get(start..start + 2) == Some(b"--") {
-            break;
-        }
-        let header_start = if body.get(start..start + 2) == Some(b"\r\n") {
-            start + 2
-        } else if body.get(start..start + 1) == Some(b"\n") {
-            start + 1
-        } else {
-            return Err("multipart: malformed boundary".into());
-        };
-        let next = find_bytes(&body[header_start..], &delim)
-            .ok_or("multipart: missing closing boundary")?;
-        let raw_part = &body[header_start..header_start + next];
-        let raw_part = raw_part
-            .strip_suffix(b"\r\n")
-            .or_else(|| raw_part.strip_suffix(b"\n"))
-            .unwrap_or(raw_part);
-        let (head_end, sep_len) = find_bytes(raw_part, b"\r\n\r\n")
-            .map(|i| (i, 4))
-            .or_else(|| find_bytes(raw_part, b"\n\n").map(|i| (i, 2)))
-            .ok_or("multipart: missing header terminator")?;
-        let head = std::str::from_utf8(&raw_part[..head_end])
-            .map_err(|_| "multipart: invalid header utf8")?;
-        let data = raw_part[head_end + sep_len..].to_vec();
-        let (name, filename) = parse_disposition(head);
-        parts.push((name, filename, data));
-        pos = header_start + next;
-    }
-    Ok(parts)
-}
-
-fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
-}
-
-fn parse_disposition(headers: &str) -> (String, Option<String>) {
-    let mut name = String::new();
-    let mut filename = None;
-    for line in headers.lines() {
-        let lower = line.to_ascii_lowercase();
-        if !lower.starts_with("content-disposition:") {
-            continue;
-        }
-        for param in line.split(';').skip(1) {
-            let Some((k, v)) = param.trim().split_once('=') else {
-                continue;
-            };
-            let val = v.trim().trim_matches('"').to_owned();
-            if k.eq_ignore_ascii_case("name") {
-                name = val;
-            } else if k.eq_ignore_ascii_case("filename") {
-                filename = Some(val);
-            }
-        }
-    }
-    (name, filename)
-}
-
-fn extract_boundary(content_type: &str) -> Option<String> {
-    for part in content_type.split(';').skip(1) {
-        let (k, v) = part.trim().split_once('=')?;
-        if k.eq_ignore_ascii_case("boundary") {
-            return Some(v.trim().trim_matches('"').to_owned());
-        }
-    }
-    None
-}
-
 fn stem_of(name: &str) -> String {
     Path::new(name)
         .file_stem()
@@ -256,27 +181,35 @@ fn stem_of(name: &str) -> String {
 async fn import_pose(
     State(desk): State<Desk>,
     Asking(query): Asking<ImportQuery>,
-    headers: HeaderMap,
-    body: Bytes,
+    request: Request,
 ) -> Result<(StatusCode, Json<Pose>), Failure> {
-    let ct = headers
+    let ct_lower = request
+        .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
-        .to_owned();
-    let ct_lower = ct.to_ascii_lowercase();
+        .trim_start()
+        .to_ascii_lowercase();
 
     let mut name = query.name.unwrap_or_default();
     let mut tags = query.tags.unwrap_or_default();
     let mut images: Vec<(String, crate::picture::Imported)> = Vec::new();
 
     if ct_lower.starts_with("multipart/form-data") {
-        let boundary = extract_boundary(&ct).ok_or_else(|| bad("multipart: missing boundary"))?;
-        let parts = parse_multipart(&body, &boundary).map_err(bad)?;
-        for (field, filename, data) in parts {
-            if field == "name" && filename.is_none() {
+        let mut multipart = Multipart::from_request(request, &desk)
+            .await
+            .map_err(|err| bad(err.body_text()))?;
+        while let Some(field) = multipart
+            .next_field()
+            .await
+            .map_err(|err| bad(err.body_text()))?
+        {
+            let field_name = field.name().unwrap_or("").to_owned();
+            let filename = field.file_name().map(str::to_owned);
+            let data = field.bytes().await.map_err(|err| bad(err.body_text()))?;
+            if field_name == "name" && filename.is_none() {
                 String::from_utf8_lossy(&data).trim().clone_into(&mut name);
-            } else if field == "tags" && filename.is_none() {
+            } else if field_name == "tags" && filename.is_none() {
                 String::from_utf8_lossy(&data).trim().clone_into(&mut tags);
             } else if let Some(fname) = filename {
                 if fname.to_ascii_lowercase().ends_with(".zip") || data.starts_with(b"PK\x03\x04") {
@@ -294,25 +227,42 @@ async fn import_pose(
                 }
             }
         }
-    } else if ct_lower.contains("zip") || body.starts_with(b"PK\x03\x04") {
-        images = poses::extract_zip_images(&body).map_err(bad)?;
-        if name.is_empty()
-            && let Some(fname) = &query.filename
-        {
-            name = stem_of(fname);
+    } else if ct_lower.contains("zip") || ct_lower.starts_with("image/") {
+        let body = Bytes::from_request(request, &desk)
+            .await
+            .map_err(|err| bad(err.body_text()))?;
+        if ct_lower.contains("zip") || body.starts_with(b"PK\x03\x04") {
+            images = poses::extract_zip_images(&body).map_err(bad)?;
+            if name.is_empty()
+                && let Some(fname) = &query.filename
+            {
+                name = stem_of(fname);
+            }
+        } else {
+            let fname = query.filename.unwrap_or_else(|| "pose.png".to_owned());
+            if name.is_empty() {
+                name = stem_of(&fname);
+            }
+            let kept = crate::picture::imported(&body).map_err(bad)?;
+            images.push((fname, kept));
         }
-    } else if ct_lower.starts_with("image/") {
-        let fname = query.filename.unwrap_or_else(|| "pose.png".to_owned());
-        if name.is_empty() {
-            name = stem_of(&fname);
-        }
-        let kept = crate::picture::imported(&body).map_err(bad)?;
-        images.push((fname, kept));
     } else {
-        return Err(Failure(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "expected image/*, application/zip, or multipart/form-data".into(),
-        ));
+        let body = Bytes::from_request(request, &desk)
+            .await
+            .map_err(|err| bad(err.body_text()))?;
+        if body.starts_with(b"PK\x03\x04") {
+            images = poses::extract_zip_images(&body).map_err(bad)?;
+            if name.is_empty()
+                && let Some(fname) = &query.filename
+            {
+                name = stem_of(fname);
+            }
+        } else {
+            return Err(Failure(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "expected image/*, application/zip, or multipart/form-data".into(),
+            ));
+        }
     }
 
     if images.is_empty() {
@@ -320,24 +270,38 @@ async fn import_pose(
     }
     crate::prompt::checked("tags", &tags).map_err(bad)?;
 
-    let mut openpose_image = None;
-    let mut depth_image = None;
-    let mut normal_image = None;
-    let mut preview_image = None;
+    // Resolve winning image per slot before persisting to `control_images` so duplicate-slot
+    // uploads never leave orphaned rows or files on disk.
+    let mut openpose_kept = None;
+    let mut depth_kept = None;
+    let mut normal_kept = None;
+    let mut preview_kept = None;
 
     for (fname, kept) in images {
-        let saved = desk.jobs.add_control_image(&kept)?;
         match poses::classify_filename(&fname) {
-            MapSlot::Openpose => openpose_image = Some(saved.id),
-            MapSlot::Depth => depth_image = Some(saved.id),
-            MapSlot::Normal => normal_image = Some(saved.id),
+            MapSlot::Openpose => openpose_kept = Some(kept),
+            MapSlot::Depth => depth_kept = Some(kept),
+            MapSlot::Normal => normal_kept = Some(kept),
             MapSlot::Preview => {
-                if preview_image.is_none() {
-                    preview_image = Some(saved.id);
+                if preview_kept.is_none() {
+                    preview_kept = Some(kept);
                 }
             }
         }
     }
+
+    let openpose_image = openpose_kept
+        .map(|kept| desk.jobs.add_control_image(&kept).map(|saved| saved.id))
+        .transpose()?;
+    let depth_image = depth_kept
+        .map(|kept| desk.jobs.add_control_image(&kept).map(|saved| saved.id))
+        .transpose()?;
+    let normal_image = normal_kept
+        .map(|kept| desk.jobs.add_control_image(&kept).map(|saved| saved.id))
+        .transpose()?;
+    let mut preview_image = preview_kept
+        .map(|kept| desk.jobs.add_control_image(&kept).map(|saved| saved.id))
+        .transpose()?;
     if preview_image.is_none() {
         preview_image = openpose_image.or(depth_image).or(normal_image);
     }

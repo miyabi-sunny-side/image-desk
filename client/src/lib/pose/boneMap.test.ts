@@ -25,12 +25,19 @@ describe("boneMap", () => {
     expect(mapBoneName("left_ankle")).toBe("leftFoot");
   });
 
-  it("maps VRM Humanoid and J_Bip bone names", () => {
+  it("maps VRM Humanoid, UniVRM J_Bip, and SMPL/Biped bone names consistently", () => {
     expect(mapBoneName("leftUpperArm")).toBe("leftUpperArm");
     expect(mapBoneName("rightLowerLeg")).toBe("rightLowerLeg");
+    expect(mapBoneName("upperChest")).toBe("chest");
+    expect(mapBoneName("Spine3")).toBe("chest");
     expect(mapBoneName("J_Bip_C_Hips")).toBe("hips");
+    expect(mapBoneName("J_Bip_L_Shoulder")).toBe("leftShoulder");
+    expect(mapBoneName("J_Bip_R_Shoulder")).toBe("rightShoulder");
     expect(mapBoneName("J_Bip_L_UpperArm")).toBe("leftUpperArm");
     expect(mapBoneName("J_Bip_R_Hand")).toBe("rightHand");
+    expect(mapBoneName("Bip01_L_Thigh")).toBe("leftUpperLeg");
+    expect(mapBoneName("L_Shoulder")).toBe("leftUpperArm");
+    expect(mapBoneName("LeftShoulder")).toBe("leftShoulder");
   });
 
   it("ignores unknown / secondary bones and builds first-match map", () => {

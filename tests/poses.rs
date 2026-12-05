@@ -130,6 +130,102 @@ async fn assert_import_and_security(http: &reqwest::Client, server: &Server) {
     assert_eq!(resp.status(), 400, "non-image zip rejected");
 }
 
+async fn assert_multipart_import_and_dedup(http: &reqwest::Client, server: &Server) {
+    // Multipart form upload with name, tags, and duplicate slots: only winning images persist
+    // (no orphaned control_images for overwritten openpose or ignored second preview).
+    let boundary = "----ImageDeskTestBoundary7357";
+    let mut mp_body = Vec::new();
+    let add_text = |buf: &mut Vec<u8>, field: &str, value: &str| {
+        buf.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n"
+            )
+            .as_bytes(),
+        );
+    };
+    let add_file = |buf: &mut Vec<u8>, field: &str, filename: &str, bytes: &[u8]| {
+        buf.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{filename}\"\r\n\
+                 Content-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        buf.extend_from_slice(bytes);
+        buf.extend_from_slice(b"\r\n");
+    };
+    add_text(&mut mp_body, "name", "Multipart Pose");
+    add_text(&mut mp_body, "tags", "standing, dynamic");
+    add_file(
+        &mut mp_body,
+        "files",
+        "openpose_old.png",
+        &png([11, 22, 33]),
+    );
+    add_file(
+        &mut mp_body,
+        "files",
+        "openpose_new.png",
+        &png([44, 55, 66]),
+    );
+    add_file(
+        &mut mp_body,
+        "files",
+        "preview_first.png",
+        &png([77, 88, 99]),
+    );
+    add_file(
+        &mut mp_body,
+        "files",
+        "preview_second.png",
+        &png([111, 122, 133]),
+    );
+    mp_body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+
+    let mp_resp = http
+        .post(server.url("/api/poses/import"))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(mp_body)
+        .send()
+        .await
+        .expect("multipart import");
+    assert_eq!(mp_resp.status(), 201, "multipart import returns 201");
+    let mp_pose: Value = mp_resp.json().await.expect("multipart json");
+    assert_eq!(
+        mp_pose["name"], "Multipart Pose",
+        "multipart name field kept"
+    );
+    assert_eq!(
+        mp_pose["tags"], "standing, dynamic",
+        "multipart tags field kept"
+    );
+    let op_id = mp_pose["openpose_image"]
+        .as_i64()
+        .expect("multipart openpose_image");
+    let prev_id = mp_pose["preview_image"]
+        .as_i64()
+        .expect("multipart preview_image");
+    assert_eq!(
+        prev_id,
+        op_id + 1,
+        "only winning openpose and first preview were persisted (no intermediate orphan id)"
+    );
+    // The discarded images should not have been created after `prev_id` either.
+    let next_resp = http
+        .get(server.url(&format!("/api/control-images/{}", prev_id + 1)))
+        .send()
+        .await
+        .expect("check no orphan");
+    assert_eq!(
+        next_resp.status(),
+        404,
+        "no orphaned control image exists after winning slots"
+    );
+}
+
 async fn assert_auto_tags(http: &reqwest::Client, server: &Server, pose_id: i64) {
     // SDXL preview appends pose tags with deduplication (`standing` already present).
     let prev: Value = http
@@ -222,6 +318,42 @@ async fn assert_auto_tags(http: &reqwest::Client, server: &Server, pose_id: i64)
     );
 }
 
+async fn assert_missing_pose_404(http: &reqwest::Client, server: &Server) {
+    // Missing pose_id is consistently rejected with 404 by both preview and gacha endpoints.
+    let missing_preview = http
+        .post(server.url("/api/prompts/preview"))
+        .json(&json!({
+            "model": "xl-one",
+            "positive": "1girl",
+            "pose_id": 999_999
+        }))
+        .send()
+        .await
+        .expect("missing pose preview");
+    assert_eq!(
+        missing_preview.status(),
+        404,
+        "prompts/preview returns 404 for nonexistent pose_id"
+    );
+    let missing_gacha = http
+        .post(server.url("/api/gachas"))
+        .json(&json!({
+            "model": "xl-one",
+            "positive": "1girl",
+            "count": 1,
+            "seed": 8,
+            "pose_id": 999_999
+        }))
+        .send()
+        .await
+        .expect("missing pose gacha");
+    assert_eq!(
+        missing_gacha.status(),
+        404,
+        "gachas returns 404 for nonexistent pose_id"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn poses_crud_zip_import_and_sdxl_auto_tags_work() {
     let home = tempfile::tempdir().expect("tempdir");
@@ -273,7 +405,9 @@ async fn poses_crud_zip_import_and_sdxl_auto_tags_work() {
     assert_eq!(listed["poses"].as_array().expect("poses").len(), 1);
 
     assert_import_and_security(&http, &server).await;
+    assert_multipart_import_and_dedup(&http, &server).await;
     assert_auto_tags(&http, &server, pose_id).await;
+    assert_missing_pose_404(&http, &server).await;
 
     // Update & delete.
     let patched: Value = http

@@ -29,7 +29,7 @@ undocumented_unsafe_blocks = "warn"
 missing_assert_message = "warn"
 
 [dependencies]
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["multipart"] }
 # The sources of the tag dictionary are CSV.
 csv = "1.4.0"
 image-desk-catalog = { path = "crates/catalog" }

@@ -238,19 +238,19 @@ async fn add_gacha(
     Ok((StatusCode::CREATED, Json(view)))
 }
 
-/// Appends the referenced pose's auxiliary tags to `recipe.sent.positive` when `recipe` is SDXL
-/// and `apply_pose_tags` is enabled, deduplicating against existing tags.
-fn apply_pose_tags_to_recipe(
+/// Resolves auxiliary pose tags for SDXL requests when `pose_id` is provided and
+/// `apply_pose_tags` is enabled, returning 404 when the referenced pose does not exist.
+fn resolve_pose_tags(
     desk: &Desk,
-    recipe: &mut Recipe,
+    family: Option<Family>,
     pose_id: Option<i64>,
     apply_pose_tags: bool,
-) -> Result<(), Failure> {
+) -> Result<Option<String>, Failure> {
     let Some(pid) = pose_id else {
-        return Ok(());
+        return Ok(None);
     };
-    if recipe.family != Some(Family::Sdxl) || !apply_pose_tags {
-        return Ok(());
+    if family != Some(Family::Sdxl) || !apply_pose_tags {
+        return Ok(None);
     }
     let pose = desk.jobs.pose(pid)?.ok_or_else(|| {
         Failure(
@@ -259,9 +259,23 @@ fn apply_pose_tags_to_recipe(
         )
     })?;
     if pose.tags.trim().is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-    let merged = prompt::merge_tags(&recipe.positive, &pose.tags);
+    Ok(Some(pose.tags))
+}
+
+/// Appends the referenced pose's auxiliary tags to `recipe.sent.positive` when `recipe` is SDXL
+/// and `apply_pose_tags` is enabled, deduplicating against existing tags.
+fn apply_pose_tags_to_recipe(
+    desk: &Desk,
+    recipe: &mut Recipe,
+    pose_id: Option<i64>,
+    apply_pose_tags: bool,
+) -> Result<(), Failure> {
+    let Some(pose_tags) = resolve_pose_tags(desk, recipe.family, pose_id, apply_pose_tags)? else {
+        return Ok(());
+    };
+    let merged = prompt::merge_tags(&recipe.positive, &pose_tags);
     let rendered = writer(desk)(&merged, Family::Sdxl).map_err(bad)?;
     recipe.sent.positive = rendered.text;
     for used in rendered.loras {
@@ -853,15 +867,14 @@ async fn preview(
     let family = model.family;
     prompt::checked("positive", &written.positive).map_err(bad)?;
     prompt::checked("negative", &written.negative).map_err(bad)?;
-    let effective_positive = if family == Family::Sdxl
-        && written.apply_pose_tags
-        && let Some(pid) = written.pose_id
-        && let Some(pose) = desk.jobs.pose(pid)?
-        && !pose.tags.trim().is_empty()
-    {
-        prompt::merge_tags(&written.positive, &pose.tags)
-    } else {
-        written.positive.clone()
+    let effective_positive = match resolve_pose_tags(
+        &desk,
+        Some(family),
+        written.pose_id,
+        written.apply_pose_tags,
+    )? {
+        Some(pose_tags) => prompt::merge_tags(&written.positive, &pose_tags),
+        None => written.positive.clone(),
     };
     let weights = prompt::syntax(family).weights;
     let read = |text: &str| -> Result<Read, Failure> {

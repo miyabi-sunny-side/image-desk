@@ -8,6 +8,7 @@
   import ConfirmModal from "./ConfirmModal.svelte";
   import Icon from "./Icon.svelte";
   import LoraEditor from "./LoraEditor.svelte";
+  import LoraSearch from "./LoraSearch.svelte";
   import { loras } from "./loras.svelte";
   import { FAMILIES, familyLabel } from "./models.svelte";
 
@@ -165,71 +166,80 @@
     <h1 tabindex="-1" bind:this={title}>LoRA</h1>
   </div>
 
-  <form class="card section install" aria-labelledby="install-title" {onsubmit}>
+  <section class="card section install" aria-labelledby="install-title">
     <h2 id="install-title">導入</h2>
-    <div class="field">
-      <label class="label" for="lora-source">CivitaiのURLかモデルID</label>
-      <div class="row">
-        <input
-          id="lora-source"
-          type="text"
-          autocomplete="off"
-          spellcheck="false"
-          disabled={!loras.installs}
-          bind:value={source}
-          aria-invalid={failed === null ? undefined : "true"}
-          aria-describedby={failed === null ? undefined : "lora-install-error"}
-        />
-        <button
-          class="btn primary"
-          type="submit"
-          disabled={!loras.installs || source.trim() === "" || adding}
-          aria-busy={adding}
-        >
-          {#if adding}<span class="spinner" aria-hidden="true"></span>{/if}導入
-        </button>
-      </div>
-    </div>
-    <details class="fold">
-      <summary>バージョンと名前</summary>
-      <div class="more">
+    <LoraSearch />
+    <details class="fold fallback">
+      <summary>URL / ID から導入</summary>
+      <form class="fallback-form" {onsubmit}>
         <div class="field">
-          <label class="label" for="lora-version"
-            >バージョンのID（省くと最新）</label
-          >
-          <input
-            id="lora-version"
-            type="text"
-            inputmode="numeric"
-            autocomplete="off"
-            disabled={!loras.installs}
-            bind:value={version}
-          />
+          <label class="label" for="lora-source">CivitaiのURLかモデルID</label>
+          <div class="row">
+            <input
+              id="lora-source"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              disabled={!loras.installs}
+              bind:value={source}
+              aria-invalid={failed === null ? undefined : "true"}
+              aria-describedby={failed === null
+                ? undefined
+                : "lora-install-error"}
+            />
+            <button
+              class="btn accent"
+              type="submit"
+              disabled={!loras.installs || source.trim() === "" || adding}
+              aria-busy={adding}
+            >
+              {#if adding}<span class="spinner" aria-hidden="true"
+                ></span>{/if}導入
+            </button>
+          </div>
         </div>
-        <div class="field">
-          <label class="label" for="lora-name">名前（省くと題から）</label>
-          <input
-            id="lora-name"
-            type="text"
-            autocomplete="off"
-            spellcheck="false"
-            disabled={!loras.installs}
-            bind:value={name}
-          />
-        </div>
-      </div>
+        <details class="fold">
+          <summary>バージョンと名前</summary>
+          <div class="more">
+            <div class="field">
+              <label class="label" for="lora-version"
+                >バージョンのID（省くと最新）</label
+              >
+              <input
+                id="lora-version"
+                type="text"
+                inputmode="numeric"
+                autocomplete="off"
+                disabled={!loras.installs}
+                bind:value={version}
+              />
+            </div>
+            <div class="field">
+              <label class="label" for="lora-name">名前（省くと題から）</label>
+              <input
+                id="lora-name"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                disabled={!loras.installs}
+                bind:value={name}
+              />
+            </div>
+          </div>
+        </details>
+        {#if failed !== null}
+          <p class="msg error" id="lora-install-error" role="alert">
+            導入できませんでした: {failed}
+          </p>
+        {/if}
+      </form>
     </details>
     {#if !loras.installs}
       <p class="msg" role="status">
         ComfyUIのモデルの置き場（comfyui_models）が設定されていないため、導入できません。
       </p>
     {/if}
-    {#if failed !== null}
-      <p class="msg error" id="lora-install-error" role="alert">
-        導入できませんでした: {failed}
-      </p>
-    {/if}
-  </form>
+  </section>
 
   <section class="card section" aria-labelledby="loras-title">
     <div class="card-head">
@@ -407,6 +417,12 @@
 {/if}
 
 <style lang="sass">
+  .fallback-form
+    display: flex
+    flex-direction: column
+    gap: var(--sp-3)
+    margin-top: var(--sp-2)
+
   .field
     display: flex
     flex-direction: column

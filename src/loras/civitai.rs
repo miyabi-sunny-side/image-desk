@@ -5,6 +5,8 @@
 use image_desk_catalog::Family;
 use serde::{Deserialize, Serialize};
 
+use super::store::State;
+
 /// Where Civitai answers when a model is asked for by its number alone.
 pub const CIVITAI: &str = "https://civitai.com";
 
@@ -42,6 +44,26 @@ impl Sites {
     #[must_use]
     pub fn site(&self, url: &str) -> Option<String> {
         origin(url).filter(|origin| self.sites.contains(origin))
+    }
+
+    /// Resolves a search `site` parameter (e.g. `"civitai.com"`, `"civitai.red"`, or an allowed
+    /// full origin) into an allowed origin. Defaults to [`CIVITAI`] when omitted or empty.
+    ///
+    /// # Errors
+    ///
+    /// When `site` is not an allowed Civitai origin.
+    pub fn search_origin(&self, site: Option<&str>) -> Result<String, String> {
+        let raw = site.unwrap_or("civitai.com").trim();
+        let candidate = if raw.is_empty() {
+            CIVITAI.to_owned()
+        } else if raw.contains("://") {
+            raw.to_owned()
+        } else {
+            format!("https://{raw}")
+        };
+        self.site(&candidate).ok_or_else(|| {
+            format!("site: {raw:?} is not an allowed Civitai site (civitai.com or civitai.red)")
+        })
     }
 
     /// Whether `url` is of an image of Civitai.
@@ -358,6 +380,189 @@ pub fn latest(text: &str) -> Result<u64, String> {
         .first()
         .map(|version| version.id)
         .ok_or_else(|| "the model has no version".to_owned())
+}
+
+/// A version of a LoRA returned by Civitai model search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SearchVersion {
+    pub version_id: u64,
+    pub name: String,
+    pub base_model: String,
+    pub family: Option<Family>,
+    pub trained_words: Vec<String>,
+    pub size: u64,
+    pub preview: Option<String>,
+    pub installed_state: Option<State>,
+}
+
+/// A LoRA model returned by Civitai model search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SearchModel {
+    pub model_id: u64,
+    pub site: String,
+    pub name: String,
+    pub creator: String,
+    pub downloads: u64,
+    pub versions: Vec<SearchVersion>,
+}
+
+/// A parsed page of Civitai model search results.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchPage {
+    pub items: Vec<SearchModel>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ToldSearch {
+    #[serde(default)]
+    items: Vec<ToldSearchModel>,
+    #[serde(default)]
+    metadata: ToldMetadata,
+}
+
+#[derive(Deserialize, Default)]
+struct ToldMetadata {
+    #[serde(rename = "nextCursor", default)]
+    next_cursor: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct ToldSearchModel {
+    id: u64,
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    creator: Option<ToldCreator>,
+    #[serde(default)]
+    stats: Option<ToldStats>,
+    #[serde(rename = "modelVersions", default)]
+    versions: Vec<ToldSearchVersion>,
+}
+
+#[derive(Deserialize)]
+struct ToldCreator {
+    #[serde(default)]
+    username: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ToldStats {
+    #[serde(rename = "downloadCount", default)]
+    download_count: u64,
+}
+
+#[derive(Deserialize)]
+struct ToldSearchVersion {
+    id: u64,
+    name: String,
+    #[serde(rename = "baseModel", default)]
+    base_model: Option<String>,
+    #[serde(rename = "trainedWords", default)]
+    trained_words: Vec<String>,
+    #[serde(default)]
+    files: Vec<ToldFile>,
+    #[serde(default)]
+    images: Vec<ToldImage>,
+}
+
+fn parse_search_version(
+    ver: ToldSearchVersion,
+    sites: &Sites,
+    restricted_on: bool,
+) -> Option<SearchVersion> {
+    let safetensors = |file: &&ToldFile| {
+        file.kind == "Model" && file.metadata.format.as_deref() == Some("SafeTensor")
+    };
+    let file = ver
+        .files
+        .iter()
+        .filter(safetensors)
+        .find(|file| file.primary)
+        .or_else(|| ver.files.iter().find(safetensors))?;
+    let bytes: u64 = format!("{:.0}", file.size_kb * 1024.0).parse().ok()?;
+    if bytes > MOST_FILE {
+        return None;
+    }
+    let images: Vec<Image> = ver
+        .images
+        .into_iter()
+        .filter(|image| sites.image(&image.url))
+        .filter_map(|image| {
+            image.level.map(|level| Image {
+                url: image.url,
+                level,
+            })
+        })
+        .collect();
+    let base_model = ver.base_model.unwrap_or_default();
+    Some(SearchVersion {
+        version_id: ver.id,
+        name: ver.name,
+        family: family_of(&base_model),
+        base_model,
+        trained_words: ver
+            .trained_words
+            .iter()
+            .map(|word| word.trim().to_owned())
+            .filter(|word| !word.is_empty())
+            .collect(),
+        size: bytes,
+        preview: preview(&images, restricted_on).map(|image| image.url.clone()),
+        installed_state: None,
+    })
+}
+
+/// Parses a `/api/v1/models` search response from Civitai.
+///
+/// Excludes non-LoRA models, versions without an installable `SafeTensor` file (<= 4 GiB), and
+/// models left with no installable versions. Preview images are filtered by `sites.image` and
+/// age restriction (`restricted_on`).
+///
+/// # Errors
+///
+/// When `text` is not valid JSON matching Civitai's search response shape.
+pub fn parse_search(
+    text: &str,
+    site: &str,
+    sites: &Sites,
+    restricted_on: bool,
+) -> Result<SearchPage, String> {
+    let told: ToldSearch = serde_json::from_str(text).map_err(|error| {
+        format!("the search answer is not of the form Civitai answers: {error}")
+    })?;
+    let next_cursor = match told.metadata.next_cursor {
+        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => Some(s),
+        Some(serde_json::Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    };
+    let mut items = Vec::new();
+    for model in told.items {
+        if lora(&model.kind).is_err() {
+            continue;
+        }
+        let versions: Vec<SearchVersion> = model
+            .versions
+            .into_iter()
+            .filter_map(|ver| parse_search_version(ver, sites, restricted_on))
+            .collect();
+        if versions.is_empty() {
+            continue;
+        }
+        items.push(SearchModel {
+            model_id: model.id,
+            site: site.to_owned(),
+            name: model.name,
+            creator: model
+                .creator
+                .and_then(|creator| creator.username)
+                .unwrap_or_default(),
+            downloads: model.stats.map_or(0, |stats| stats.download_count),
+            versions,
+        });
+    }
+    Ok(SearchPage { items, next_cursor })
 }
 
 /// The image of `images` shown for a LoRA: the first for all ages while the restricted
@@ -766,5 +971,129 @@ mod tests {
         ] {
             assert!(!takes_key(url), "{url}");
         }
+    }
+
+    #[test]
+    fn search_origin_accepts_civitai_sites_and_refuses_others() {
+        let sites = Sites::civitai();
+        assert_eq!(sites.search_origin(None), Ok(CIVITAI.into()));
+        assert_eq!(sites.search_origin(Some("")), Ok(CIVITAI.into()));
+        assert_eq!(sites.search_origin(Some("civitai.com")), Ok(CIVITAI.into()));
+        assert_eq!(
+            sites.search_origin(Some("civitai.red")),
+            Ok("https://civitai.red".into())
+        );
+        assert_eq!(
+            sites.search_origin(Some("https://civitai.red")),
+            Ok("https://civitai.red".into())
+        );
+        for bad in [
+            "evil.example",
+            "http://civitai.com",
+            "user@civitai.com",
+            "http://127.0.0.1:8080",
+        ] {
+            assert!(sites.search_origin(Some(bad)).is_err(), "{bad}");
+        }
+        let with_stand_in = Sites::civitai().and("http://127.0.0.1:8080");
+        assert_eq!(
+            with_stand_in.search_origin(Some("http://127.0.0.1:8080")),
+            Ok("http://127.0.0.1:8080".into())
+        );
+    }
+
+    fn sample_search_json() -> serde_json::Value {
+        serde_json::json!({
+            "items": [
+                {
+                    "id": 100,
+                    "name": "Anime Style",
+                    "type": "LORA",
+                    "creator": {"username": "alice"},
+                    "stats": {"downloadCount": 4200},
+                    "modelVersions": [
+                        {
+                            "id": 201,
+                            "name": "v2",
+                            "baseModel": "Illustrious",
+                            "trainedWords": ["anime style", " "],
+                            "files": [{
+                                "name": "a.safetensors", "type": "Model", "sizeKB": 100.0,
+                                "primary": true, "metadata": {"format": "SafeTensor"},
+                                "downloadUrl": "https://civitai.com/api/download/models/201"
+                            }],
+                            "images": [
+                                {"url": "https://image.civitai.com/x/nsfw.jpeg", "nsfwLevel": 4},
+                                {"url": "https://image.civitai.com/x/safe.jpeg", "nsfwLevel": 1},
+                                {"url": "https://evil.example/a.jpeg", "nsfwLevel": 1}
+                            ]
+                        },
+                        {
+                            "id": 202,
+                            "name": "pickle-only",
+                            "baseModel": "SDXL 1.0",
+                            "files": [{
+                                "name": "b.pt", "type": "Model", "sizeKB": 10.0,
+                                "primary": true, "metadata": {"format": "PickleTensor"},
+                                "downloadUrl": "https://civitai.com/api/download/models/202"
+                            }]
+                        },
+                        {
+                            "id": 203,
+                            "name": "too-big",
+                            "baseModel": "NoobAI",
+                            "files": [{
+                                "name": "big.safetensors", "type": "Model",
+                                "sizeKB": 5.0 * 1024.0 * 1024.0, "primary": true,
+                                "metadata": {"format": "SafeTensor"},
+                                "downloadUrl": "https://civitai.com/api/download/models/203"
+                            }]
+                        }
+                    ]
+                },
+                {
+                    "id": 101,
+                    "name": "Not a LoRA",
+                    "type": "Checkpoint",
+                    "modelVersions": [{
+                        "id": 301, "name": "v1", "baseModel": "Illustrious",
+                        "files": [{
+                            "name": "c.safetensors", "type": "Model", "sizeKB": 10.0,
+                            "primary": true, "metadata": {"format": "SafeTensor"},
+                            "downloadUrl": "https://civitai.com/api/download/models/301"
+                        }]
+                    }]
+                }
+            ],
+            "metadata": {"nextCursor": "100|4200"}
+        })
+    }
+
+    #[test]
+    fn parse_search_extracts_installable_versions_and_filters_nsfw() {
+        let payload = sample_search_json().to_string();
+        let sites = Sites::civitai();
+        let safe = parse_search(&payload, CIVITAI, &sites, false).unwrap();
+        assert_eq!(safe.next_cursor.as_deref(), Some("100|4200"));
+        assert_eq!(safe.items.len(), 1);
+        assert_eq!(safe.items[0].model_id, 100);
+        assert_eq!(safe.items[0].creator, "alice");
+        assert_eq!(safe.items[0].downloads, 4200);
+        assert_eq!(safe.items[0].versions.len(), 1);
+        assert_eq!(safe.items[0].versions[0].version_id, 201);
+        assert_eq!(safe.items[0].versions[0].family, Some(Family::Sdxl));
+        assert_eq!(safe.items[0].versions[0].trained_words, vec!["anime style"]);
+        assert_eq!(safe.items[0].versions[0].size, 102_400);
+        assert_eq!(
+            safe.items[0].versions[0].preview.as_deref(),
+            Some("https://image.civitai.com/x/safe.jpeg")
+        );
+
+        let restricted = parse_search(&payload, CIVITAI, &sites, true).unwrap();
+        assert_eq!(
+            restricted.items[0].versions[0].preview.as_deref(),
+            Some("https://image.civitai.com/x/nsfw.jpeg")
+        );
+        assert!(parse_search("not-json", CIVITAI, &sites, false).is_err());
     }
 }

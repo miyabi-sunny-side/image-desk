@@ -381,4 +381,158 @@ describe("the LoRAs", () => {
     );
     expect(screen.queryByText(/投入できませんでした/)).toBeNull();
   });
+
+  it("can be searched on Civitai / Civitai.red, switched by version, installed in one click, and paged with cursor", async () => {
+    const desk = new FakeDesk();
+    desk.loraSearch = (params) => {
+      if (params.get("cursor") === "page2") {
+        return {
+          items: [
+            {
+              model_id: 202,
+              site: "https://civitai.red",
+              name: "Second Style",
+              creator: "bob",
+              downloads: 500,
+              versions: [
+                {
+                  version_id: 3001,
+                  name: "v1",
+                  base_model: "Illustrious",
+                  family: "sdxl",
+                  trained_words: ["second style"],
+                  size: 50_000_000,
+                  preview: null,
+                  installed_state: null,
+                },
+              ],
+            },
+          ],
+          next_cursor: null,
+          has_key: false,
+        };
+      }
+      return {
+        items: [
+          {
+            model_id: 101,
+            site:
+              params.get("site") === "civitai.red"
+                ? "https://civitai.red"
+                : "https://civitai.com",
+            name: "Lighthouse Brush",
+            creator: "alice",
+            downloads: 12345,
+            versions: [
+              {
+                version_id: 2001,
+                name: "v2",
+                base_model: "Illustrious",
+                family: "sdxl",
+                trained_words: ["lighthouse brush"],
+                size: 100_000_000,
+                preview:
+                  "/api/loras/search/preview?url=https%3A%2F%2Fimage.civitai.com%2Fv2.png",
+                installed_state: null,
+              },
+              {
+                version_id: 2002,
+                name: "v1-anima",
+                base_model: "Anima",
+                family: "anima",
+                trained_words: ["old brush"],
+                size: 80_000_000,
+                preview: null,
+                installed_state: null,
+              },
+            ],
+          },
+        ],
+        next_cursor: "page2",
+        has_key: false,
+      };
+    };
+
+    await opened(desk);
+    await openScreen();
+
+    await fireEvent.change(screen.getByLabelText("サイト"), {
+      target: { value: "civitai.red" },
+    });
+    await fireEvent.change(screen.getByLabelText("ベースモデル"), {
+      target: { value: "Illustrious" },
+    });
+    await fireEvent.change(screen.getByLabelText("並び順"), {
+      target: { value: "Newest" },
+    });
+    await fireEvent.input(screen.getByLabelText("キーワード"), {
+      target: { value: "lighthouse" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "検索" }));
+
+    const list = await screen.findByRole("list", { name: "検索結果" });
+    expect(desk.loraSearches[0]).toContain("site=civitai.red");
+    expect(desk.loraSearches[0]).toContain("base_model=Illustrious");
+    expect(desk.loraSearches[0]).toContain("sort=Newest");
+    expect(desk.loraSearches[0]).toContain("q=lighthouse");
+
+    const card = list.querySelector<HTMLElement>('[data-search-model="101"]')!;
+    expect(card.textContent).toContain("Lighthouse Brush");
+    expect(card.textContent).toContain("alice");
+    expect(card.textContent).toContain("lighthouse brush");
+    expect(card.querySelector("img")?.getAttribute("src")).toBe(
+      "/api/loras/search/preview?url=https%3A%2F%2Fimage.civitai.com%2Fv2.png",
+    );
+
+    // Switching version updates displayed details and trained words.
+    await fireEvent.change(
+      within(card).getByLabelText("Lighthouse Brushのバージョン"),
+      { target: { value: "2002" } },
+    );
+    expect(card.textContent).toContain("Anima");
+    expect(card.textContent).toContain("old brush");
+    expect(card.textContent).toContain("画像なし");
+
+    // One-click install queues the selected version via POST /api/loras.
+    await fireEvent.click(within(card).getByRole("button", { name: "導入" }));
+    await waitFor(() => expect(card.textContent).toContain("取得待ち"));
+    const posted = desk.sent.find(
+      (one) => one.method === "POST" && one.path === "/api/loras",
+    );
+    expect(posted?.body).toEqual({
+      source: "https://civitai.red/models/101?modelVersionId=2002",
+    });
+
+    // Cursor pagination appends more results.
+    await fireEvent.click(screen.getByRole("button", { name: "もっと見る" }));
+    await waitFor(() =>
+      expect(
+        list.querySelector('[data-search-model="202"]')?.textContent,
+      ).toContain("Second Style"),
+    );
+    expect(desk.loraSearches[1]).toContain("cursor=page2");
+    expect(screen.queryByRole("button", { name: "もっと見る" })).toBeNull();
+  });
+
+  it("shows a link to settings when search returns 401 / needs_key", async () => {
+    const desk = new FakeDesk();
+    desk.loraSearch = () => ({
+      status: 401,
+      error:
+        "API キーが必要または無効です。設定画面で Civitai API キーを確認してください。",
+      needs_key: true,
+    });
+    await opened(desk);
+    await openScreen();
+
+    await fireEvent.click(screen.getByRole("button", { name: "検索" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("API キーが必要または無効です");
+    const link = within(alert).getByRole("link", {
+      name: "設定画面でAPIキーを確認",
+    });
+    expect(link.getAttribute("href")).toBe("/settings");
+    await fireEvent.click(link);
+    await waitFor(() => expect(router.screen).toBe("settings"));
+  });
 });

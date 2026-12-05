@@ -184,10 +184,12 @@ export interface Asked {
 /** What the desk refused, with the reason it told. */
 export class Refused extends Error {
   readonly status: number;
+  readonly needsKey: boolean;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, needsKey = false) {
     super(message);
     this.status = status;
+    this.needsKey = needsKey;
   }
 }
 
@@ -198,15 +200,22 @@ async function request<T>(
   const response = await fetch(url, init);
   if (!response.ok) {
     let told = `HTTP ${response.status}`;
+    let needsKey = false;
     try {
-      const body = (await response.json()) as { error?: unknown };
+      const body = (await response.json()) as {
+        error?: unknown;
+        needs_key?: unknown;
+      };
       if (typeof body.error === "string") {
         told = body.error;
+      }
+      if (body.needs_key === true) {
+        needsKey = true;
       }
     } catch {
       // the body was no JSON: the status tells it
     }
-    throw new Refused(response.status, told);
+    throw new Refused(response.status, told, needsKey);
   }
   return response.status === 204 ? null : ((await response.json()) as T);
 }
@@ -747,6 +756,73 @@ export function addLora(asked: {
   name?: string;
 }): Promise<Lora> {
   return send("POST", "/api/loras", asked);
+}
+
+/** A version of a LoRA returned by Civitai search. */
+export interface LoraSearchVersion {
+  version_id: number;
+  name: string;
+  base_model: string;
+  family: string | null;
+  trained_words: string[];
+  size: number;
+  preview: string | null;
+  installed_state: LoraState | null;
+}
+
+/** A LoRA model returned by Civitai search. */
+export interface LoraSearchModel {
+  model_id: number;
+  site: string;
+  name: string;
+  creator: string;
+  downloads: number;
+  versions: LoraSearchVersion[];
+}
+
+/** Result of `GET /api/loras/search`. */
+export interface LoraSearchResult {
+  items: LoraSearchModel[];
+  next_cursor: string | null;
+  has_key: boolean;
+}
+
+/** Parameters for searching LoRAs on Civitai / Civitai.red. */
+export interface LoraSearchParams {
+  site?: string;
+  q?: string;
+  base_model?: string;
+  sort?: string;
+  cursor?: string;
+  limit?: number;
+}
+
+/** Searches LoRAs via the desk proxy (`GET /api/loras/search`). */
+export function searchLoras(
+  params: LoraSearchParams,
+  signal?: AbortSignal,
+): Promise<LoraSearchResult> {
+  const query = new URLSearchParams();
+  if (params.site !== undefined && params.site !== "") {
+    query.set("site", params.site);
+  }
+  if (params.q !== undefined && params.q.trim() !== "") {
+    query.set("q", params.q.trim());
+  }
+  if (params.base_model !== undefined && params.base_model !== "") {
+    query.set("base_model", params.base_model);
+  }
+  if (params.sort !== undefined && params.sort !== "") {
+    query.set("sort", params.sort);
+  }
+  if (params.cursor !== undefined && params.cursor !== "") {
+    query.set("cursor", params.cursor);
+  }
+  if (params.limit !== undefined) {
+    query.set("limit", String(params.limit));
+  }
+  const qs = query.toString();
+  return requestJson(`/api/loras/search${qs === "" ? "" : `?${qs}`}`, signal);
 }
 
 export function changeLora(

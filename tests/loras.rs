@@ -645,3 +645,378 @@ async fn without_a_models_folder_no_lora_is_installed_and_the_key_is_never_told(
     let log = std::fs::read_to_string(rig.home.path().join("server.log")).unwrap();
     assert!(!log.contains(KEY), "the key is not logged");
 }
+
+type RecordedRequests = std::sync::Arc<std::sync::Mutex<Vec<(String, Option<String>)>>>;
+
+struct SearchStub {
+    base: String,
+    response: std::sync::Arc<std::sync::Mutex<(u16, Vec<u8>)>>,
+    files: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    requests: RecordedRequests,
+}
+
+impl SearchStub {
+    fn start() -> Self {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stub");
+        let base = format!("http://{}", listener.local_addr().expect("stub addr"));
+        let response = std::sync::Arc::new(std::sync::Mutex::new((200u16, Vec::new())));
+        let files = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
+            String,
+            Vec<u8>,
+        >::new()));
+        let requests: RecordedRequests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (resp_ref, files_ref, reqs_ref) = (
+            std::sync::Arc::clone(&response),
+            std::sync::Arc::clone(&files),
+            std::sync::Arc::clone(&requests),
+        );
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() {
+                    continue;
+                }
+                let path = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let mut auth = None;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':')
+                        && name.eq_ignore_ascii_case("authorization")
+                    {
+                        auth = Some(value.trim().to_owned());
+                    }
+                }
+                reqs_ref
+                    .lock()
+                    .expect("requests")
+                    .push((path.clone(), auth));
+                let (status, body) = if path.starts_with("/api/v1/models") {
+                    resp_ref.lock().expect("response").clone()
+                } else if let Some(bytes) = files_ref.lock().expect("files").get(&path).cloned() {
+                    (200, bytes)
+                } else {
+                    (404, Vec::new())
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        Self {
+            base,
+            response,
+            files,
+            requests,
+        }
+    }
+
+    fn set_models(&self, status: u16, body: Vec<u8>) {
+        *self.response.lock().expect("response") = (status, body);
+    }
+
+    fn set_file(&self, path: &str, body: Vec<u8>) {
+        self.files
+            .lock()
+            .expect("files")
+            .insert(path.to_owned(), body);
+    }
+
+    fn requests(&self) -> Vec<(String, Option<String>)> {
+        self.requests.lock().expect("requests").clone()
+    }
+}
+
+fn sample_search_answer(base: &str) -> Vec<u8> {
+    json!({
+        "items": [{
+            "id": 2001,
+            "name": "Sample Lighthouse Style",
+            "type": "LORA",
+            "creator": {"username": "keeper"},
+            "stats": {"downloadCount": 9001},
+            "modelVersions": [
+                {
+                    "id": ANIMA, "name": "v1", "baseModel": "Anima",
+                    "trainedWords": ["sample lighthouse"],
+                    "files": [{
+                        "name": "sample.safetensors", "type": "Model", "primary": true,
+                        "sizeKB": 64.0, "metadata": {"format": "SafeTensor"},
+                        "downloadUrl": format!("{base}/files/{ANIMA}")
+                    }],
+                    "images": [
+                        {"url": format!("{base}/images/nsfw.png"), "nsfwLevel": 4},
+                        {"url": format!("{base}/images/safe.png"), "nsfwLevel": 1}
+                    ]
+                },
+                {
+                    "id": 2999, "name": "v2", "baseModel": "Illustrious",
+                    "trainedWords": ["bright lighthouse"],
+                    "files": [{
+                        "name": "sample2.safetensors", "type": "Model", "primary": true,
+                        "sizeKB": 128.0, "metadata": {"format": "SafeTensor"},
+                        "downloadUrl": format!("{base}/files/2999")
+                    }],
+                    "images": []
+                }
+            ]
+        }],
+        "metadata": {"nextCursor": "next-page-token"}
+    })
+    .to_string()
+    .into_bytes()
+}
+
+fn search_query_path(base: &str) -> String {
+    let url = reqwest::Url::parse_with_params(
+        "http://desk/api/loras/search",
+        &[
+            ("site", base),
+            ("q", "lighthouse"),
+            ("base_model", "Illustrious"),
+            ("sort", "Newest"),
+            ("limit", "10"),
+        ],
+    )
+    .expect("valid search url");
+    format!("{}?{}", url.path(), url.query().expect("query"))
+}
+
+fn start_with_stub(stub: &SearchStub) -> (tempfile::TempDir, Server, reqwest::Client) {
+    let home = tempfile::tempdir().expect("home dir");
+    std::fs::write(home.path().join("catalog.yaml"), catalog()).expect("catalog");
+    std::fs::write(
+        home.path().join("config.yaml"),
+        "comfyui: http://127.0.0.1:1\ncatalogs: [catalog.yaml]\nmanage_models: false\ncomfyui_models: models\n",
+    )
+    .expect("config");
+    let settings = home.path().join("config.yaml");
+    let base = stub.base.clone();
+    let server = Server::start(home.path(), |command| {
+        command
+            .arg("--config")
+            .arg(&settings)
+            .env("IMAGE_DESK_CIVITAI_STAND_IN", &base);
+    });
+    (home, server, reqwest::Client::new())
+}
+
+async fn assert_preview_proxy(
+    http: &reqwest::Client,
+    server: &Server,
+    base: &str,
+    preview_url: &str,
+    png: &[u8],
+) {
+    assert!(
+        preview_url.starts_with("/api/loras/search/preview?url="),
+        "preview url should use proxy: {preview_url}"
+    );
+    let resp = http.get(server.url(preview_url)).send().await.expect("img");
+    assert_eq!(resp.status().as_u16(), 200, "preview proxy status");
+    assert_eq!(
+        resp.headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png"),
+        "preview content-type"
+    );
+    assert_eq!(
+        resp.headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("private, max-age=3600"),
+        "preview cache-control"
+    );
+    assert_eq!(
+        resp.bytes().await.expect("bytes").as_ref(),
+        png,
+        "preview bytes"
+    );
+
+    for bad_host in [
+        "https://evil.example/a.png",
+        "https://user@image.civitai.com/a.png",
+    ] {
+        let u = reqwest::Url::parse_with_params(
+            "http://desk/api/loras/search/preview",
+            &[("url", bad_host)],
+        )
+        .expect("url");
+        let code = http
+            .get(server.url(&format!("{}?{}", u.path(), u.query().expect("q"))))
+            .send()
+            .await
+            .expect("send")
+            .status()
+            .as_u16();
+        assert_eq!(code, 400, "{bad_host}");
+    }
+    let bad_img = reqwest::Url::parse_with_params(
+        "http://desk/api/loras/search/preview",
+        &[("url", format!("{base}/images/bad.txt"))],
+    )
+    .expect("url");
+    let code = http
+        .get(server.url(&format!(
+            "{}?{}",
+            bad_img.path(),
+            bad_img.query().expect("q")
+        )))
+        .send()
+        .await
+        .expect("send")
+        .status()
+        .as_u16();
+    assert_eq!(code, 502, "non-image preview should return 502");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn search_queries_civitai_and_proxies_preview() {
+    let stub = SearchStub::start();
+    let base = stub.base.clone();
+    let bytes = lora_file(1);
+    stub.set_file(
+        &format!("/api/v1/model-versions/{ANIMA}"),
+        version(&base, ANIMA, "Anima", &bytes),
+    );
+    stub.set_file(&format!("/files/{ANIMA}"), bytes);
+    stub.set_models(200, sample_search_answer(&base));
+    let png = b"\x89PNG\r\n\x1a\nfake-png-bytes".to_vec();
+    stub.set_file("/images/safe.png", png.clone());
+    stub.set_file("/images/bad.txt", b"not an image".to_vec());
+
+    let (_home, server, http) = start_with_stub(&stub);
+    let put = http
+        .put(server.url("/api/civitai/key"))
+        .json(&json!({"key": KEY}))
+        .send()
+        .await
+        .expect("put key");
+    assert_eq!(put.status().as_u16(), 204);
+    let add = http
+        .post(server.url("/api/loras"))
+        .json(&json!({"source": format!("{base}/models/2001?modelVersionId={ANIMA}"), "name": "sea_view"}))
+        .send()
+        .await
+        .expect("add lora");
+    assert_eq!(add.status().as_u16(), 201);
+
+    let resp = http
+        .get(server.url(&search_query_path(&base)))
+        .send()
+        .await
+        .expect("search");
+    assert_eq!(resp.status().as_u16(), 200);
+    let found: Value = resp.json().await.expect("json");
+    assert_eq!(found["has_key"], true);
+    assert_eq!(found["next_cursor"], "next-page-token");
+    assert_eq!(found["items"][0]["model_id"], 2001);
+    assert_eq!(found["items"][0]["creator"], "keeper");
+    assert_eq!(found["items"][0]["downloads"], 9001);
+    assert!(
+        found["items"][0]["versions"][0]["installed_state"].is_string(),
+        "{found}"
+    );
+    assert_eq!(
+        found["items"][0]["versions"][1]["installed_state"],
+        Value::Null
+    );
+    assert_eq!(found["items"][0]["versions"][1]["family"], "sdxl");
+
+    let (req_path, req_auth) = stub
+        .requests()
+        .into_iter()
+        .rev()
+        .find(|(path, _)| path.starts_with("/api/v1/models?"))
+        .expect("search request recorded");
+    for expected in [
+        "types=LORA",
+        "limit=10",
+        "sort=Newest",
+        "nsfw=false",
+        "query=lighthouse",
+        "baseModels=Illustrious",
+    ] {
+        assert!(req_path.contains(expected), "{req_path}");
+    }
+    assert_eq!(req_auth, None, "key must not be sent to non-civitai origin");
+
+    let preview_url = found["items"][0]["versions"][0]["preview"]
+        .as_str()
+        .expect("preview proxy url");
+    assert_preview_proxy(&http, &server, &base, preview_url, &png).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn search_maps_upstream_errors_and_rejects_bad_queries() {
+    let stub = SearchStub::start();
+    let (_home, server, http) = start_with_stub(&stub);
+    let search_path = search_query_path(&stub.base);
+
+    for bad in [
+        "/api/loras/search?site=evil.example",
+        "/api/loras/search?limit=51",
+        "/api/loras/search?sort=Bogus",
+    ] {
+        let code = http
+            .get(server.url(bad))
+            .send()
+            .await
+            .expect("send")
+            .status()
+            .as_u16();
+        assert_eq!(code, 400, "{bad}");
+    }
+
+    for code in [401u16, 403] {
+        stub.set_models(code, Vec::new());
+        let resp = http
+            .get(server.url(&search_path))
+            .send()
+            .await
+            .expect("send");
+        assert_eq!(resp.status().as_u16(), code);
+        let body: Value = resp.json().await.expect("json");
+        assert_eq!(body["needs_key"], true, "{body}");
+    }
+    stub.set_models(429, Vec::new());
+    assert_eq!(
+        http.get(server.url(&search_path))
+            .send()
+            .await
+            .expect("send")
+            .status()
+            .as_u16(),
+        429
+    );
+
+    stub.set_models(500, Vec::new());
+    assert_eq!(
+        http.get(server.url(&search_path))
+            .send()
+            .await
+            .expect("send")
+            .status()
+            .as_u16(),
+        502
+    );
+
+    stub.set_models(200, b"not-json".to_vec());
+    assert_eq!(
+        http.get(server.url(&search_path))
+            .send()
+            .await
+            .expect("send")
+            .status()
+            .as_u16(),
+        502
+    );
+}

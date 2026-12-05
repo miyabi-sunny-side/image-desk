@@ -19,6 +19,8 @@ import type {
   Gacha,
   HistoryEntry,
   Lora,
+  LoraSearchModel,
+  LoraSearchResult,
   JobState,
   Model,
   SetCategory,
@@ -213,6 +215,16 @@ export class FakeDesk {
   installs = true;
   /** Whether the key of Civitai is kept. */
   civitaiKey = false;
+  /** Custom handler or result for `GET /api/loras/search`. */
+  loraSearch:
+    | ((
+        params: URLSearchParams,
+      ) =>
+        | LoraSearchResult
+        | { status: number; error: string; needs_key?: boolean })
+    | null = null;
+  /** Recorded `GET /api/loras/search` query strings. */
+  loraSearches: string[] = [];
   /** Why the next gachas are refused, if they are. */
   refusing: string | null = null;
   /** Whether an LLM converts prompts, and why it fails when it does. */
@@ -1231,6 +1243,28 @@ export class FakeDesk {
           installs: this.installs,
           loras: structuredClone(this.loras),
         });
+      case "GET /api/loras/search": {
+        this.loraSearches.push(searchParams.toString());
+        if (this.loraSearch !== null) {
+          const out = this.loraSearch(searchParams);
+          if ("status" in out) {
+            return json(
+              {
+                error: out.error,
+                ...(out.needs_key ? { needs_key: true } : {}),
+              },
+              out.status,
+            );
+          }
+          return json(out);
+        }
+        const items: LoraSearchModel[] = [];
+        return json({
+          items,
+          next_cursor: null,
+          has_key: this.civitaiKey,
+        });
+      }
       case "POST /api/loras": {
         const asked = body as { source: string; name?: string };
         if (!this.installs) {
@@ -1239,8 +1273,11 @@ export class FakeDesk {
         if (!/\d/.test(asked.source)) {
           return json({ error: "the source names no LoRA" }, 400);
         }
+        const versionMatch = /modelVersionId=(\d+)/.exec(asked.source);
         const made = this.lora({
           name: asked.name ?? `sample_${this.loras.length + 1}`,
+          version_id:
+            versionMatch === null ? undefined : Number(versionMatch[1]),
           state: "waiting",
           trained_words: ["soft light"],
         });

@@ -168,6 +168,35 @@ pub struct Asked {
     pub name: Option<String>,
 }
 
+/// Query parameters for searching LoRAs on Civitai / Civitai.red.
+#[derive(Debug, Clone, Default)]
+pub struct SearchQuery {
+    pub site: Option<String>,
+    pub q: Option<String>,
+    pub base_model: Option<String>,
+    pub sort: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// Answer of `GET /api/loras/search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SearchAnswer {
+    pub items: Vec<civitai::SearchModel>,
+    pub next_cursor: Option<String>,
+    pub has_key: bool,
+}
+
+/// Errors from Civitai search and search preview proxy.
+#[derive(Debug)]
+pub enum SearchError {
+    Bad(String),
+    Unauthorized(axum::http::StatusCode, String),
+    RateLimited(String),
+    Upstream(String),
+    Internal(String),
+}
+
 impl Loras {
     /// The LoRAs of `conn`, the database of the desk, installed into the models folder of
     /// ComfyUI `models` when there is one; the restricted categories are shown when `on`. The
@@ -385,6 +414,201 @@ impl Loras {
         // told by what it is, not by what Civitai says it is
         let kind = picture_kind(&bytes)
             .ok_or_else(|| Refused::Failed("the preview is no picture".to_owned()))?;
+        Ok((kind.to_owned(), bytes))
+    }
+
+    fn search_url(
+        &self,
+        query: &SearchQuery,
+    ) -> std::result::Result<(String, reqwest::Url), SearchError> {
+        let origin = self
+            .shared
+            .sites
+            .search_origin(query.site.as_deref())
+            .map_err(SearchError::Bad)?;
+        let limit = query.limit.unwrap_or(20);
+        if !(1..=50).contains(&limit) {
+            return Err(SearchError::Bad(
+                "limit: must be between 1 and 50".to_owned(),
+            ));
+        }
+        let sort = query
+            .sort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Most Downloaded");
+        if !matches!(sort, "Most Downloaded" | "Highest Rated" | "Newest") {
+            return Err(SearchError::Bad(format!(
+                "sort: {sort:?} is not supported (Most Downloaded, Highest Rated, or Newest)"
+            )));
+        }
+        let mut url = reqwest::Url::parse(&format!("{origin}/api/v1/models"))
+            .map_err(|error| SearchError::Bad(format!("site: {error}")))?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("types", "LORA");
+            pairs.append_pair("limit", &limit.to_string());
+            pairs.append_pair("sort", sort);
+            if !self.shared.on {
+                pairs.append_pair("nsfw", "false");
+            }
+            if let Some(q) = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                pairs.append_pair("query", q);
+            }
+            if let Some(base) = query
+                .base_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                pairs.append_pair("baseModels", base);
+            }
+            if let Some(cursor) = query
+                .cursor
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                pairs.append_pair("cursor", cursor);
+            }
+        }
+        Ok((origin, url))
+    }
+
+    /// Searches LoRAs on Civitai or Civitai.red via `/api/v1/models`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError`] on invalid parameters, upstream authentication/rate-limit/network
+    /// failures, or database errors.
+    pub async fn search(
+        &self,
+        query: &SearchQuery,
+    ) -> std::result::Result<SearchAnswer, SearchError> {
+        let (origin, url) = self.search_url(query)?;
+        let stored_key =
+            store::key(&self.db()).map_err(|error| SearchError::Internal(format!("{error:?}")))?;
+        let has_key = stored_key.is_some();
+        let mut request = self
+            .shared
+            .http
+            .get(url.as_str())
+            .timeout(Duration::from_secs(30));
+        if let Some(key) = stored_key
+            .as_deref()
+            .filter(|_| civitai::takes_key(url.as_str()))
+        {
+            request = request.bearer_auth(key);
+        }
+        let answer = request.send().await.map_err(|error| {
+            SearchError::Upstream(format!(
+                "Civitai との通信に失敗しました（{}）。",
+                crate::whole(&error.without_url())
+            ))
+        })?;
+        let status = answer.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            let code = axum::http::StatusCode::from_u16(status.as_u16())
+                .unwrap_or(axum::http::StatusCode::UNAUTHORIZED);
+            return Err(SearchError::Unauthorized(
+                code,
+                "API キーが必要または無効です。設定画面で Civitai API キーを確認してください。"
+                    .to_owned(),
+            ));
+        }
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(SearchError::RateLimited(
+                "Civitai のアクセス制限に達しました。少し待ってから再試行してください。".to_owned(),
+            ));
+        }
+        if !status.is_success() {
+            return Err(SearchError::Upstream(format!(
+                "Civitai からエラーが返りました（HTTP {}）。",
+                status.as_u16()
+            )));
+        }
+        let bytes = read_most(answer, MOST_ANSWER, "the search")
+            .await
+            .map_err(|error| {
+                SearchError::Upstream(format!(
+                    "Civitai の応答を読み込めませんでした（{error:?}）。"
+                ))
+            })?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| SearchError::Upstream("Civitai の応答が不正な形式でした。".to_owned()))?;
+        let mut page = civitai::parse_search(&text, &origin, &self.shared.sites, self.shared.on)
+            .map_err(|_| {
+                SearchError::Upstream("Civitai の応答を解析できませんでした。".to_owned())
+            })?;
+        let installed: std::collections::HashMap<u64, State> = store::list(&self.db())
+            .map_err(|error| SearchError::Internal(format!("{error:?}")))?
+            .into_iter()
+            .map(|lora| (lora.version_id, lora.state))
+            .collect();
+        for model in &mut page.items {
+            for ver in &mut model.versions {
+                ver.installed_state = installed.get(&ver.version_id).copied();
+                if let Some(raw_url) = ver.preview.take()
+                    && let Ok(proxy) = reqwest::Url::parse_with_params(
+                        "http://desk/api/loras/search/preview",
+                        &[("url", raw_url)],
+                    )
+                {
+                    ver.preview = Some(format!(
+                        "{}?{}",
+                        proxy.path(),
+                        proxy.query().unwrap_or_default()
+                    ));
+                }
+            }
+        }
+        Ok(SearchAnswer {
+            items: page.items,
+            next_cursor: page.next_cursor,
+            has_key,
+        })
+    }
+
+    /// Proxies a Civitai search preview image after strict SSRF and magic-byte checks.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SearchError::Bad`] for disallowed hosts or [`SearchError::Upstream`] on fetch or
+    /// image validation failure.
+    pub async fn search_preview(
+        &self,
+        url: &str,
+    ) -> std::result::Result<(String, Vec<u8>), SearchError> {
+        if !self.shared.sites.image(url) {
+            return Err(SearchError::Bad(
+                "url: not an allowed Civitai image host".to_owned(),
+            ));
+        }
+        let answer = self
+            .shared
+            .http
+            .get(url)
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|error| {
+                SearchError::Upstream(format!(
+                    "the preview: {}",
+                    crate::whole(&error.without_url())
+                ))
+            })?;
+        if !answer.status().is_success() {
+            return Err(SearchError::Upstream(format!(
+                "the preview: HTTP {}",
+                answer.status()
+            )));
+        }
+        let bytes = read_most(answer, MOST_PREVIEW, "the preview")
+            .await
+            .map_err(|error| SearchError::Upstream(format!("the preview: {error:?}")))?;
+        let kind = picture_kind(&bytes)
+            .ok_or_else(|| SearchError::Upstream("the preview is no picture".to_owned()))?;
         Ok((kind.to_owned(), bytes))
     }
 

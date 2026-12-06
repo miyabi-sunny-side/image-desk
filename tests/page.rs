@@ -2745,9 +2745,34 @@ async fn assert_picker_modal(
              const input = document.getElementById(search); \
              if (!dialog || document.activeElement !== input) return null; \
              const box = dialog.getBoundingClientRect(); \
+             const scrim = dialog.previousElementSibling; \
+             const closeBtn = dialog.querySelector('.modal-head button[aria-label=\"閉じる\"]'); \
+             const closeBox = closeBtn.getBoundingClientRect(); \
+             const cx = Math.round(box.left + box.width / 2); \
+             const cy = Math.round(box.top + box.height / 2); \
+             const closeX = Math.round(closeBox.left + closeBox.width / 2); \
+             const closeY = Math.round(closeBox.top + closeBox.height / 2); \
+             const pics = document.querySelector('#pictures'); \
+             const picsBox = pics ? pics.getBoundingClientRect() : null; \
+             const overlapLeft = picsBox ? Math.max(box.left + 4, picsBox.left + 4) : cx; \
+             const overlapRight = picsBox ? Math.min(box.right - 4, picsBox.right - 4) : cx; \
+             const overlapX = overlapRight > overlapLeft ? Math.round((overlapLeft + overlapRight) / 2) : cx; \
+             const scrimX = Math.min(innerWidth - 4, Math.round(box.right + 12)); \
+             const hitCenter = document.elementFromPoint(cx, cy); \
+             const hitOverlap = document.elementFromPoint(overlapX, cy); \
+             const hitClose = document.elementFromPoint(closeX, closeY); \
+             const hitScrim = scrimX < innerWidth && box.right + 8 < innerWidth \
+               ? document.elementFromPoint(scrimX, cy) === scrim \
+               : true; \
              return { \
                pageWidth: document.documentElement.scrollWidth, \
                inside: box.left >= 15.5 && box.right <= innerWidth - 15.5 && box.top >= 0 && box.bottom <= innerHeight, \
+               portaled: dialog.parentElement === document.body && dialog.closest('.side') === null && scrim?.parentElement === document.body, \
+               hasPastGachas: document.querySelectorAll('#pictures [data-gacha]').length > 0, \
+               hitCenter: dialog.contains(hitCenter), \
+               hitOverlap: dialog.contains(hitOverlap), \
+               hitClose: dialog.contains(hitClose), \
+               hitScrim, \
              };",
             json!({"label": dialog_label, "search": search_id}),
         )
@@ -2760,12 +2785,133 @@ async fn assert_picker_modal(
         modal_at["inside"], true,
         "{look}: {dialog_label} leaves the viewport: {modal_at}"
     );
+    assert_eq!(
+        modal_at["portaled"], true,
+        "{look}: {dialog_label} is not portaled directly under document.body outside .side: {modal_at}"
+    );
+    assert_eq!(
+        modal_at["hasPastGachas"], true,
+        "{look}: expected past gachas in #pictures while testing {dialog_label}: {modal_at}"
+    );
+    assert_eq!(
+        modal_at["hitCenter"], true,
+        "{look}: {dialog_label} center is occluded behind another stacking context: {modal_at}"
+    );
+    assert_eq!(
+        modal_at["hitOverlap"], true,
+        "{look}: {dialog_label} over #pictures is occluded: {modal_at}"
+    );
+    assert_eq!(
+        modal_at["hitClose"], true,
+        "{look}: {dialog_label} close button is occluded: {modal_at}"
+    );
+    assert_eq!(
+        modal_at["hitScrim"], true,
+        "{look}: {dialog_label} scrim over #pictures is occluded: {modal_at}"
+    );
     page.keys(&[ESCAPE]).await;
     page.until(
         &format!("{dialog_label} closes and restores focus to trigger"),
         "return document.querySelector('[role=dialog]') === null \
             && document.activeElement === document.querySelector(arguments[0]);",
         json!(trigger),
+    )
+    .await;
+}
+
+/// Verifies that in a wide layout with past gachas rendered in `#pictures`, a modal opened from
+/// the sticky left column (`aside.side`) accepts real pointer clicks over `#pictures` without
+/// clicking through to past gachas behind it.
+async fn assert_wide_modal_pointer_clickable(page: &Page, look: &str) {
+    page.js(
+        "const btn = document.querySelector('.gacha-form [data-loras-open]'); btn.focus(); btn.click();",
+        Value::Null,
+    )
+    .await;
+    let action_spot = page
+        .until(
+            "LoRA picker action button lies over #pictures and is hit-testable",
+            "const dialog = document.querySelector('[role=dialog][aria-label=\"LoRA を選ぶ\"]'); \
+             const btn = dialog?.querySelector('[data-picker-lora=\"style_a\"] button'); \
+             const pics = document.querySelector('#pictures'); \
+             if (!dialog || !btn || !pics) return null; \
+             const b = btn.getBoundingClientRect(); \
+             const p = pics.getBoundingClientRect(); \
+             const x = Math.round(b.left + b.width / 2); \
+             const y = Math.round(b.top + b.height / 2); \
+             const hit = document.elementFromPoint(x, y); \
+             return { \
+               x, y, \
+               overPictures: x >= p.left && x <= p.right && y >= p.top && y <= p.bottom, \
+               hitButton: hit === btn || btn.contains(hit), \
+               label: btn.textContent.trim(), \
+             };",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        action_spot["overPictures"], true,
+        "{look}: expected LoRA row action button to overlap #pictures: {action_spot}"
+    );
+    assert_eq!(
+        action_spot["hitButton"], true,
+        "{look}: LoRA row action button over #pictures is occluded: {action_spot}"
+    );
+    assert_eq!(
+        action_spot["label"], "解除",
+        "{look}: expected applied LoRA button to show 解除: {action_spot}"
+    );
+
+    // Real pointer click on the LoRA action button over #pictures toggles the LoRA.
+    page.pointer(&[
+        json!({"type": "pointerMove", "x": action_spot["x"], "y": action_spot["y"]}),
+        json!({"type": "pointerDown", "button": 0}),
+        json!({"type": "pointerUp", "button": 0}),
+    ])
+    .await;
+    let toggled = page
+        .until(
+            "real pointer click removes style_a LoRA and keeps only LoRA picker open",
+            "const dialog = document.querySelector('[role=dialog][aria-label=\"LoRA を選ぶ\"]'); \
+             const btn = dialog?.querySelector('[data-picker-lora=\"style_a\"] button'); \
+             const prompt = document.querySelector('#positive')?.value ?? ''; \
+             if (!btn || btn.textContent.trim() !== '追加') return null; \
+             return { \
+               dialogs: document.querySelectorAll('[aria-modal=\"true\"]').length, \
+               removedFromPrompt: !prompt.includes('<lora:style_a:'), \
+             };",
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        toggled["dialogs"], 1,
+        "{look}: clicking over #pictures opened another dialog behind LoRA picker: {toggled}"
+    );
+    assert_eq!(
+        toggled["removedFromPrompt"], true,
+        "{look}: real pointer click did not remove style_a from prompt: {toggled}"
+    );
+
+    // Real pointer click on the modal close button (also over #pictures) closes the modal.
+    let close_spot = page
+        .js(
+            "const btn = document.querySelector('[role=dialog][aria-label=\"LoRA を選ぶ\"] .modal-head button[aria-label=\"閉じる\"]'); \
+             const b = btn.getBoundingClientRect(); \
+             return [Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2)];",
+            Value::Null,
+        )
+        .await;
+    page.pointer(&[
+        json!({"type": "pointerMove", "x": close_spot[0], "y": close_spot[1]}),
+        json!({"type": "pointerDown", "button": 0}),
+        json!({"type": "pointerUp", "button": 0}),
+    ])
+    .await;
+    page.until(
+        "real pointer click on close button closes LoRA picker and restores focus",
+        "return document.querySelector('[role=dialog]') === null \
+            && document.activeElement === document.querySelector('.gacha-form [data-loras-open]');",
+        Value::Null,
     )
     .await;
 }
@@ -2831,6 +2977,9 @@ async fn prompt_tools_and_pickers_in_the_windows(page: Arc<Page>, server: Arc<Se
             "lora-search",
         )
         .await;
+        if width >= 1024 {
+            assert_wide_modal_pointer_clickable(&page, &look).await;
+        }
     }
 
     page.forget(hook).await;

@@ -3,6 +3,7 @@
 
   import { scrollCues } from "./cues";
   import Icon from "./Icon.svelte";
+  import { portal } from "./portal";
 
   let {
     title,
@@ -21,6 +22,7 @@
     size?: "narrow" | "wide" | "fit" | "full";
   } = $props();
 
+  let scrim = $state<HTMLElement | undefined>();
   let dialog = $state<HTMLElement | undefined>();
 
   /** The controls of the dialog the keys can be on, in order. */
@@ -37,10 +39,19 @@
         );
   }
 
-  // the keys begin on the control marked for them, else on the first: one that shows it
+  // Move scrim and dialog to document.body before focusing so reparenting never blurs them.
   $effect(() => {
-    const autofocus = dialog?.querySelector<HTMLElement>("[data-autofocus]");
-    (autofocus ?? controls()[0] ?? dialog)?.focus();
+    if (scrim === undefined || dialog === undefined) {
+      return;
+    }
+    const mountedScrim = portal(scrim);
+    const mountedDialog = portal(dialog);
+    const autofocus = dialog.querySelector<HTMLElement>("[data-autofocus]");
+    (autofocus ?? controls()[0] ?? dialog).focus();
+    return () => {
+      mountedDialog.destroy();
+      mountedScrim.destroy();
+    };
   });
 
   /** Whether this is the dialog on top: only that one answers the keys. */
@@ -83,7 +94,12 @@
 
 <svelte:window {onkeydown} />
 
-<button class="scrim" type="button" aria-label="閉じる" onclick={onclose}
+<button
+  class="scrim"
+  type="button"
+  aria-label="閉じる"
+  bind:this={scrim}
+  onclick={onclose}
 ></button>
 <div
   class="modal {size}"
@@ -129,7 +145,7 @@
 
   .modal
     position: fixed
-    z-index: 21
+    z-index: 20
     top: 50%
     left: 50%
     transform: translate(-50%, -50%)

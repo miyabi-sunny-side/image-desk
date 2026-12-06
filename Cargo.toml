@@ -61,15 +61,17 @@ zune-jpeg = "0.5.15"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 tempfile = "3.27.0"
-tokio = { version = "1.53.1", features = ["time"] }
+tokio = { version = "1.53.1", features = ["sync", "time"] }
+tokio-tungstenite = "0.30.0"
 tower = { version = "0.5.3", features = ["util"] }
 
 # What a test starts is ended by the kernel when the test is: the version the lock has already.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "0.2.191"
 
-# The page in a real browser: its own runner runs the tests one after another (tests/page.rs).
+# The page in a real browser: its own runner shares one browser across parallel contexts (tests/page.rs).
 [[test]]
 name = "page"
 harness = false

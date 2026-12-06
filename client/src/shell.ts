@@ -1,4 +1,4 @@
-// What the jsdom tests do with the frame of the page: go to a screen by the rail, and show
+// What the Vitest DOM tests do with the frame of the page: go to a screen by the rail, and show
 // the pictures of a tab of the desk.
 import { fireEvent, screen, within } from "@testing-library/svelte";
 

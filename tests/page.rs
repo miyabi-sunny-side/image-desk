@@ -1,24 +1,30 @@
 //! The page of the real binary in a real browser, for what only a browser's engine shows:
 //! where things lie and how big they are, what overflows, and the colours the theme resolves
-//! to. The rest of the page is tested in jsdom (client/src/**/*.test.ts).
+//! to. The rest of the page is tested in happy-dom (client/src/**/*.test.ts).
 //!
-//! One browser and one server: the tests run one after another, in the order they are
-//! written, each on a page of no state in a window of 1280 by 720 in the light. The server
-//! draws with a stand-in for ComfyUI, and holds what the tests look at, made once before them:
-//! a gacha of three landscape candidates, all drawn, and the finished picture of the first; then
-//! one of seven squares, four drawn, one failed, one being drawn and one waiting, and the
-//! finished pictures of the four drawn. `cargo test --test page -- <words>` runs the tests whose titles
-//! hold any of the words; `--skip <words>` leaves those out.
+//! One `chrome-headless-shell` browser over CDP shared across up to four concurrent
+//! `BrowserContext`s: read-only tests share a prepared server while tests that mutate server
+//! state run sequentially against an isolated prepared server. Each test starts in its own
+//! clean `BrowserContext` in a 1280 by 720 light window. The server draws with a stand-in for
+//! ComfyUI, and holds what the tests look at, made once per server: a gacha of three landscape
+//! candidates, all drawn, and the finished picture of the first; then one of seven squares,
+//! four drawn, one failed, one being drawn and one waiting, and the finished pictures of the
+//! four drawn. Set `CHROME_CDP_URL=ws://...` to reuse an already running `chrome-headless-shell`.
+//! `cargo test --test page -- <words>` runs the tests whose titles hold any of the words;
+//! `--skip <words>` leaves those out.
 #![allow(clippy::unwrap_used)] // helpers outside #[test] fns
 use serde_json::{Value, json};
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
+use tokio::sync::Semaphore;
 
-use browser::Page;
+use browser::{Browser, Page};
 use painter::Painter;
 use server::Server;
 
 #[path = "support/browser.rs"]
 mod browser;
+#[path = "support/cdp.rs"]
+mod cdp;
 #[path = "support/listing.rs"]
 mod listing;
 #[path = "support/painter.rs"]
@@ -27,6 +33,9 @@ mod painter;
 mod painter_held;
 #[path = "support/server.rs"]
 mod server;
+
+/// Maximum number of concurrent `BrowserContext`s sharing the single browser process.
+const CONCURRENCY: usize = 4;
 
 type Run = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// A test: its title, and what it does on the page of the server.
@@ -38,10 +47,10 @@ macro_rules! test {
     };
 }
 
-/// The tests, in the order they run.
-const TESTS: &[Test] = &[
+/// Read-only tests that share one prepared server concurrently across isolated `BrowserContext`s.
+const READ_ONLY: &[Test] = &[
     test!(
-        "the rail of a wide window and the bar of a narrow one hold the screens, and the bar of a desk its form's button, its tabs and the sizes, in four windows in the dark and the light, clear of what stands, and the page stays within them",
+        "the rail of a wide window and the bar of a narrow one hold the screens, and the bar of a desk its form's button, its tabs and the sizes, in four windows in the dark and the light, and the page stays within them",
         shell_in_the_windows
     ),
     test!(
@@ -81,8 +90,24 @@ const TESTS: &[Test] = &[
         settings_in_the_windows
     ),
     test!(
-        "the screens that are no desk stay within the window in five windows in the dark and the light, the shelf and the album across it and the others in one column, the row at their head on one line where it has the room",
-        screens_in_the_windows
+        "the screens that are no desk stay within 1440x900 in dark and light, the shelf and the album across it and the others in one column, the row at their head on one line",
+        screens_1440x900
+    ),
+    test!(
+        "the screens that are no desk stay within 1280x720 in dark and light, the shelf and the album across it and the others in one column, the row at their head on one line",
+        screens_1280x720
+    ),
+    test!(
+        "the screens that are no desk stay within 768x1024 in dark and light, the shelf and the album across it and the others in one column, the row at their head on one line",
+        screens_768x1024
+    ),
+    test!(
+        "the screens that are no desk stay within 375x812 in dark and light, the shelf and the album across it and the others in one column",
+        screens_375x812
+    ),
+    test!(
+        "the screens that are no desk stay within 320x640 in dark and light, the shelf and the album across it and the others in one column",
+        screens_320x640
     ),
     test!(
         "the candidates open under the caret's line within the window, also at its right edge, for an item that wraps, in a field scrolled, near its bottom and in a low window, and a candidate chosen is undone",
@@ -129,10 +154,6 @@ const TESTS: &[Test] = &[
         words_in_the_windows
     ),
     test!(
-        "a gacha drawn from a narrow window is brought into view, with the keys on its first cell",
-        drawn_in_a_narrow_window
-    ),
-    test!(
         "the menu of a picture opens back from the right and the bottom edge of the window, and in a small window lies within it, scrolling within itself",
         menu_of_a_picture
     ),
@@ -147,6 +168,19 @@ const TESTS: &[Test] = &[
     test!(
         "poses, pose editor, and 3d models screens focus their heading, keep one primary button, and stay within wide and narrow windows",
         poses_and_models3d_in_the_windows
+    ),
+];
+
+/// Tests that mutate server state (queue hold, gacha submission, picture import/deletion),
+/// run sequentially against their own isolated prepared server.
+const MUTATING: &[Test] = &[
+    test!(
+        "what stands in the band (the queue held) stays clear of the rest of the band in wide and narrow windows",
+        standing_in_the_band_test
+    ),
+    test!(
+        "a gacha drawn from a narrow window is brought into view, with the keys on its first cell",
+        drawn_in_a_narrow_window
     ),
     test!(
         "shelf deletes pictures consecutively from viewer and context menu without confirmation while keeping 409 protection",
@@ -400,7 +434,6 @@ async fn shell_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
             assert_form(&at, width, height, &look);
         }
     }
-    standing_in_the_band(&page, &server).await;
 }
 
 /// Checks the form told of by `SHELL_JS`, with its model list, against the pictures.
@@ -511,6 +544,10 @@ async fn standing_in_the_band(page: &Page, server: &Server) {
     }
 }
 
+async fn standing_in_the_band_test(page: Arc<Page>, server: Arc<Server>) {
+    standing_in_the_band(&page, &server).await;
+}
+
 /// Clicks the element of `selector` whose text is `text`.
 async fn click(page: &Page, selector: &str, text: &str) {
     page.until(
@@ -595,7 +632,8 @@ async fn menu_and_theme(page: Arc<Page>, server: Arc<Server>) {
         .await;
         page.until(
             "the menu opens",
-            "return document.querySelector('nav.menu') !== null;",
+            "const menu = document.querySelector('nav.menu'); \
+             return menu !== null && menu.getAnimations().every((a) => a.playState !== 'running');",
             Value::Null,
         )
         .await;
@@ -1061,14 +1099,14 @@ return {
   pageWidth: document.documentElement.scrollWidth,
 };";
 
-/// The keys of `WebDriver` for the keys that are no characters.
-const LEFT: &str = "\u{E012}";
-const RIGHT: &str = "\u{E014}";
-const DOWN: &str = "\u{E015}";
-const ENTER: &str = "\u{E007}";
-const ESCAPE: &str = "\u{E00C}";
-const TAB: &str = "\u{E004}";
-const SHIFT: &str = "\u{E008}";
+/// Standard DOM key names for non-character keys sent over CDP.
+const LEFT: &str = "ArrowLeft";
+const RIGHT: &str = "ArrowRight";
+const DOWN: &str = "ArrowDown";
+const ENTER: &str = "Enter";
+const ESCAPE: &str = "Escape";
+const TAB: &str = "Tab";
+const SHIFT: &str = "Shift";
 
 async fn keys_in_the_grid(page: Arc<Page>, server: Arc<Server>) {
     for (width, height) in [(1280, 720), (375, 812)] {
@@ -1726,7 +1764,7 @@ return {
   background: getComputedStyle(document.body).backgroundColor,
 };";
 
-async fn screens_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
+async fn screens_in_window(page: &Page, server: &Server, width: u32, height: u32) {
     // each screen, what it must hold before it is measured, and whether its pictures take the
     // width of the window
     let screens = [
@@ -1738,66 +1776,74 @@ async fn screens_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
         ("sets", Some("[data-set]"), false),
         ("templates", None, false),
     ];
-    for (width, height) in [
-        (1440, 900),
-        (1280, 720),
-        (768, 1024),
-        (375, 812),
-        (320, 640),
-    ] {
-        for (name, needs, across) in screens {
-            page.look("dark", width, height).await;
-            page.open(&server.url(&format!("/{name}"))).await;
-            page.until(
-                &format!("the screen {name} opens with what it holds"),
-                SCREEN_JS,
-                json!([name, needs]),
-            )
-            .await;
-            // the three parts of the templates, each in its turn
-            let parts: &[&str] = if name == "templates" {
-                &["型", "流れ", "実行履歴"]
-            } else {
-                &[""]
-            };
-            for part in parts {
-                if !part.is_empty() {
-                    click(&page, "[data-screen=templates] [role=tab]", part).await;
-                }
-                for (theme, background) in [("dark", SUMI), ("light", KINARI)] {
-                    let look = format!("{name} {part} {width}x{height} {theme}");
-                    page.look(theme, width, height).await;
-                    let at = page.settled(SCREEN_JS, json!([name, needs])).await;
-                    assert_eq!(
-                        at["pageWidth"], width,
-                        "{look}: the page is wider than the window: {at}"
-                    );
-                    assert_eq!(at["background"], background, "{look}: {at}");
-                    let column = numbers(&at["column"]);
-                    if across {
-                        assert!(
-                            near(column[0], column[1]) && column[0] <= 16.0 + 0.5,
-                            "{look}: the pictures do not take the width of the window: {at}"
-                        );
-                    } else {
-                        assert!(
-                            near(column[0], column[1])
-                                && column[0] >= 12.0
-                                && column[2] <= 720.0 + 0.5,
-                            "{look}: the screen is not one column of at most 720px in the middle: {at}"
-                        );
-                    }
-                    let bar = numbers(&at["bar"]);
+    for (name, needs, across) in screens {
+        page.look("dark", width, height).await;
+        page.open(&server.url(&format!("/{name}"))).await;
+        page.until(
+            &format!("the screen {name} opens with what it holds"),
+            SCREEN_JS,
+            json!([name, needs]),
+        )
+        .await;
+        // the three parts of the templates, each in its turn
+        let parts: &[&str] = if name == "templates" {
+            &["型", "流れ", "実行履歴"]
+        } else {
+            &[""]
+        };
+        for part in parts {
+            if !part.is_empty() {
+                click(page, "[data-screen=templates] [role=tab]", part).await;
+            }
+            for (theme, background) in [("dark", SUMI), ("light", KINARI)] {
+                let look = format!("{name} {part} {width}x{height} {theme}");
+                page.look(theme, width, height).await;
+                let at = page.settled(SCREEN_JS, json!([name, needs])).await;
+                assert_eq!(
+                    at["pageWidth"], width,
+                    "{look}: the page is wider than the window: {at}"
+                );
+                assert_eq!(at["background"], background, "{look}: {at}");
+                let column = numbers(&at["column"]);
+                if across {
                     assert!(
-                        width < 768 || near(bar[0], bar[1]),
-                        "{look}: the row at the head of the screen is not one line: {at}"
+                        near(column[0], column[1]) && column[0] <= 16.0 + 0.5,
+                        "{look}: the pictures do not take the width of the window: {at}"
+                    );
+                } else {
+                    assert!(
+                        near(column[0], column[1]) && column[0] >= 12.0 && column[2] <= 720.0 + 0.5,
+                        "{look}: the screen is not one column of at most 720px in the middle: {at}"
                     );
                 }
+                let bar = numbers(&at["bar"]);
+                assert!(
+                    width < 768 || near(bar[0], bar[1]),
+                    "{look}: the row at the head of the screen is not one line: {at}"
+                );
             }
         }
     }
-    // the part of the templates shown is kept by the browser: the first again, for what follows
-    click(&page, "[data-screen=templates] [role=tab]", "型").await;
+}
+
+async fn screens_1440x900(page: Arc<Page>, server: Arc<Server>) {
+    screens_in_window(&page, &server, 1440, 900).await;
+}
+
+async fn screens_1280x720(page: Arc<Page>, server: Arc<Server>) {
+    screens_in_window(&page, &server, 1280, 720).await;
+}
+
+async fn screens_768x1024(page: Arc<Page>, server: Arc<Server>) {
+    screens_in_window(&page, &server, 768, 1024).await;
+}
+
+async fn screens_375x812(page: Arc<Page>, server: Arc<Server>) {
+    screens_in_window(&page, &server, 375, 812).await;
+}
+
+async fn screens_320x640(page: Arc<Page>, server: Arc<Server>) {
+    screens_in_window(&page, &server, 320, 640).await;
 }
 
 /// Where the list of the candidates lies against the prompt field, the line of its caret and
@@ -1843,7 +1889,7 @@ return now;";
 fn typed_after(before: &str, item: &str) -> Vec<String> {
     let key = |c: char| {
         if c == '\n' {
-            "\u{E007}".to_owned()
+            ENTER.to_owned()
         } else {
             c.to_string()
         }
@@ -1975,7 +2021,7 @@ async fn candidates_by_the_caret(page: Arc<Page>, server: Arc<Server>) {
         if case == "the first line" {
             // nothing is chosen: Tab takes the first, and the browser's undo takes it back,
             // leaving nothing selected to be typed over
-            page.keys(&["\u{E004}"]).await;
+            page.keys(&[TAB]).await;
             let chosen = page.js(VALUE_JS, Value::Null).await;
             assert_eq!(
                 chosen,
@@ -2040,7 +2086,7 @@ async fn candidates_in_a_dialog(page: Arc<Page>, server: Arc<Server>) {
             )
             .await;
         assert_eq!(over, true, "{look}: the list is under the dialog");
-        page.keys(&["\u{E00C}", "\u{E00C}"]).await;
+        page.keys(&[ESCAPE, ESCAPE]).await;
     }
 }
 
@@ -2739,7 +2785,8 @@ async fn words_in_a_narrow_window(page: &Page, server: &Server) {
     .await;
     page.until(
         "the menu opens",
-        "return document.querySelector('nav.menu') !== null;",
+        "const menu = document.querySelector('nav.menu'); \
+         return menu !== null && menu.getAnimations().every((a) => a.playState !== 'running');",
         Value::Null,
     )
     .await;
@@ -2787,7 +2834,7 @@ async fn history_by_ctrl_r(page: Arc<Page>, server: Arc<Server>) {
         .until("the history opens from the page", HISTORY_JS, Value::Null)
         .await;
     let first = listed[0].as_str().unwrap().to_owned();
-    page.keys(&["\u{E00C}"]).await;
+    page.keys(&[ESCAPE]).await;
     page.until(
         "the history closes",
         "return document.querySelector('[aria-label=プロンプト履歴]') === null;",
@@ -2813,7 +2860,7 @@ async fn history_by_ctrl_r(page: Arc<Page>, server: Arc<Server>) {
         json!([true, [false, false]]),
         "Ctrl+R loads the page again"
     );
-    page.keys(&["\u{E007}"]).await;
+    page.keys(&[ENTER]).await;
     let back = page
         .until(
             "the prompt comes back",
@@ -3786,7 +3833,7 @@ async fn shelf_consecutive_deletes(page: Arc<Page>, server: Arc<Server>) {
     assert_eq!(gone.status(), 204, "delete cleaned-up picture");
 }
 
-const CONTROL: &str = "\u{E009}";
+const CONTROL: &str = "Control";
 
 // ---- running them ----
 
@@ -4067,87 +4114,193 @@ models:
     )
 }
 
+/// One prepared desk server backed by its own temporary directory and stand-in ComfyUI.
+struct Site {
+    _home: tempfile::TempDir,
+    _painter: Painter,
+    server: Arc<Server>,
+}
+
+impl Site {
+    async fn start() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        // a ComfyUI that has the files of the Anima models of the built-in catalog and no others,
+        // and draws a prompt only when it is let through
+        let painter = Painter::start(
+            &[
+                (
+                    "UNETLoader",
+                    "unet_name",
+                    &[
+                        "anima-turbo-v1.2.safetensors",
+                        "anima-aesthetic-v1.1.safetensors",
+                    ],
+                ),
+                ("CLIPLoader", "clip_name", &["qwen_3_06b_base.safetensors"]),
+                ("VAELoader", "vae_name", &["qwen_image_vae.safetensors"]),
+                // the nodes an inpaint is drawn with, so that the page lets one be asked for
+                ("InpaintCropImproved", "image", &["IMAGE"]),
+                ("InpaintStitchImproved", "stitcher", &["STITCHER"]),
+            ],
+            true,
+        )
+        .await;
+        let catalog = home.path().join("catalog.yaml");
+        std::fs::write(&catalog, page_catalog()).unwrap();
+        let settings = home.path().join("settings.yaml");
+        std::fs::write(
+            &settings,
+            format!(
+                "comfyui: {}\ncatalogs:\n  - catalog.yaml\n",
+                painter.address
+            ),
+        )
+        .unwrap();
+        let server = Arc::new(Server::start(home.path(), |command| {
+            command.arg("--config").arg(&settings);
+        }));
+        prepare(&painter, &server).await;
+        Self {
+            _home: home,
+            _painter: painter,
+            server,
+        }
+    }
+}
+
+/// Runs a single page test inside a fresh isolated `BrowserContext` while holding a concurrency
+/// permit on `limit`.
+async fn run_one(
+    title: &'static str,
+    test: fn(Arc<Page>, Arc<Server>) -> Run,
+    browser: Arc<Browser>,
+    server: Arc<Server>,
+    limit: Arc<Semaphore>,
+) -> (&'static str, Result<(), tokio::task::JoinError>, f64) {
+    let _permit = limit.acquire_owned().await.unwrap();
+    let page = Arc::new(browser.new_page().await);
+    // each test begins in an isolated BrowserContext on the server's origin,
+    // in a 1280 by 720 light window
+    page.open(&server.url("/healthz")).await;
+    page.look("light", 1280, 720).await;
+    let began = Instant::now();
+    let ran = tokio::spawn(test(Arc::clone(&page), Arc::clone(&server))).await;
+    let took = began.elapsed().as_secs_f64();
+    page.close().await;
+    (title, ran, took)
+}
+
+/// Runs the chosen read-only and mutating page tests against a single shared browser,
+/// returning the titles of any tests that failed.
+async fn run_all(read_only: &[&Test], mutating: &[&Test]) -> Vec<&'static str> {
+    let (browser, shared_site, mutating_site) = tokio::join!(
+        Browser::start(),
+        async {
+            if read_only.is_empty() {
+                None
+            } else {
+                Some(Site::start().await)
+            }
+        },
+        async {
+            if mutating.is_empty() {
+                None
+            } else {
+                Some(Site::start().await)
+            }
+        },
+    );
+    let browser = Arc::new(browser);
+    let limit = Arc::new(Semaphore::new(CONCURRENCY));
+
+    let mut handles = Vec::with_capacity(read_only.len());
+    if let Some(site) = &shared_site {
+        for &&(title, test) in read_only {
+            handles.push(tokio::spawn(run_one(
+                title,
+                test,
+                Arc::clone(&browser),
+                Arc::clone(&site.server),
+                Arc::clone(&limit),
+            )));
+        }
+    }
+    let mutating_handle = mutating_site.as_ref().map(|site| {
+        let browser = Arc::clone(&browser);
+        let server = Arc::clone(&site.server);
+        let limit = Arc::clone(&limit);
+        let tests: Vec<Test> = mutating.iter().copied().copied().collect();
+        tokio::spawn(async move {
+            let mut outcomes = Vec::with_capacity(tests.len());
+            for (title, test) in tests {
+                outcomes.push(
+                    run_one(
+                        title,
+                        test,
+                        Arc::clone(&browser),
+                        Arc::clone(&server),
+                        Arc::clone(&limit),
+                    )
+                    .await,
+                );
+            }
+            outcomes
+        })
+    });
+
+    let mut failed = Vec::new();
+    for handle in handles {
+        let (title, ran, took) = handle.await.unwrap();
+        report(title, ran, took, &mut failed);
+    }
+    if let Some(handle) = mutating_handle {
+        for (title, ran, took) in handle.await.unwrap() {
+            report(title, ran, took, &mut failed);
+        }
+    }
+    Arc::try_unwrap(browser).ok().unwrap().close().await;
+    drop(shared_site);
+    drop(mutating_site);
+    failed
+}
+
+fn report(
+    title: &'static str,
+    ran: Result<(), tokio::task::JoinError>,
+    took: f64,
+    failed: &mut Vec<&'static str>,
+) {
+    match ran {
+        Ok(()) => println!("test {title} ... ok ({took:.2}s)"),
+        Err(error) => {
+            println!("test {title} ... FAILED: {}", said(&*error.into_panic()));
+            failed.push(title);
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let chosen = chosen(&args);
-    let tests: Vec<&Test> = TESTS.iter().filter(|test| chosen(test.0)).collect();
+    let read_only: Vec<&Test> = READ_ONLY.iter().filter(|test| chosen(test.0)).collect();
+    let mutating: Vec<&Test> = MUTATING.iter().filter(|test| chosen(test.0)).collect();
     if args.iter().any(|arg| arg == "--list") {
-        for (title, _) in &tests {
+        for (title, _) in read_only.iter().chain(mutating.iter()) {
             println!("{title}: test");
         }
         return std::process::ExitCode::SUCCESS;
     }
-    println!("\nrunning {} tests", tests.len());
-    if tests.is_empty() {
+    let total = read_only.len() + mutating.len();
+    println!("\nrunning {total} tests");
+    if total == 0 {
         return std::process::ExitCode::SUCCESS;
     }
     let began = Instant::now();
-    let home = tempfile::tempdir().unwrap();
-    // a ComfyUI that has the files of the Anima models of the built-in catalog and no others,
-    // and draws a prompt only when it is let through
-    let painter = Painter::start(
-        &[
-            (
-                "UNETLoader",
-                "unet_name",
-                &[
-                    "anima-turbo-v1.2.safetensors",
-                    "anima-aesthetic-v1.1.safetensors",
-                ],
-            ),
-            ("CLIPLoader", "clip_name", &["qwen_3_06b_base.safetensors"]),
-            ("VAELoader", "vae_name", &["qwen_image_vae.safetensors"]),
-            // the nodes an inpaint is drawn with, so that the page lets one be asked for
-            ("InpaintCropImproved", "image", &["IMAGE"]),
-            ("InpaintStitchImproved", "stitcher", &["STITCHER"]),
-        ],
-        true,
-    )
-    .await;
-    let catalog = home.path().join("catalog.yaml");
-    std::fs::write(&catalog, page_catalog()).unwrap();
-    let settings = home.path().join("settings.yaml");
-    std::fs::write(
-        &settings,
-        format!(
-            "comfyui: {}\ncatalogs:\n  - catalog.yaml\n",
-            painter.address
-        ),
-    )
-    .unwrap();
-    let server = Arc::new(Server::start(home.path(), |command| {
-        command.arg("--config").arg(&settings);
-    }));
-    prepare(&painter, &server).await;
-    let page = Arc::new(Page::start().await);
-    let mut failed = Vec::new();
-    for (title, test) in &tests {
-        // each test begins on a page of no state, in a window of 1280 by 720 in the light
-        page.open(&server.url("/healthz")).await;
-        page.js("localStorage.clear(); sessionStorage.clear();", Value::Null)
-            .await;
-        page.look("light", 1280, 720).await;
-        let began = Instant::now();
-        let ran = tokio::spawn(test(page.clone(), server.clone())).await;
-        let took = began.elapsed().as_secs_f64();
-        match ran {
-            Ok(()) => println!("test {title} ... ok ({took:.2}s)"),
-            Err(error) => {
-                println!("test {title} ... FAILED: {}", said(&*error.into_panic()));
-                failed.push(*title);
-            }
-        }
-    }
-    let page = Arc::try_unwrap(page).ok().unwrap();
-    page.close().await;
-    drop(server);
+    let failed = run_all(&read_only, &mutating).await;
     let seconds = began.elapsed().as_secs_f64();
     if failed.is_empty() {
-        println!(
-            "\ntest result: ok. {} passed; 0 failed; finished in {seconds:.2}s\n",
-            tests.len()
-        );
+        println!("\ntest result: ok. {total} passed; 0 failed; finished in {seconds:.2}s\n");
         std::process::ExitCode::SUCCESS
     } else {
         println!("\nfailures:");
@@ -4156,7 +4309,7 @@ async fn main() -> std::process::ExitCode {
         }
         println!(
             "\ntest result: FAILED. {} passed; {} failed; finished in {seconds:.2}s\n",
-            tests.len() - failed.len(),
+            total - failed.len(),
             failed.len()
         );
         std::process::ExitCode::from(101)

@@ -22,6 +22,7 @@
     "@testing-library/svelte": "5.4.2",
     "@types/node": "24.13.3",
     "@types/three": "^0.187.0",
+    "happy-dom": "21.0.4",
     "jsdom": "29.1.1",
     "normalize.css": "8.0.1",
     "prettier": "3.9.6",

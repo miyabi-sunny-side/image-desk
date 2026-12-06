@@ -1,4 +1,4 @@
-// What the jsdom tests do with a finished picture: use it by one of the choices of 使う.
+// What the Vitest DOM tests do with a finished picture: use it by one of the choices of 使う.
 import { fireEvent, within } from "@testing-library/svelte";
 
 /** Opens the choices of the viewer `viewer` and presses the one named `label`, the keys on

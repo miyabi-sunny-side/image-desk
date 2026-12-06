@@ -1,5 +1,5 @@
 // Pure 3D pose document schema, validation, JSON serialization, and quaternion math.
-// Kept free of Three.js imports so unit tests run directly in jsdom without WebGL.
+// Kept free of Three.js imports so unit tests run directly in the test DOM without WebGL.
 
 export type Vec3 = [number, number, number];
 export type Quat = [number, number, number, number];

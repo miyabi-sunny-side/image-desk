@@ -1,4 +1,4 @@
-// What every jsdom test begins with: the frame of the page as it is the first time it opens.
+// What every Vitest DOM test begins with: the frame of the page as it is the first time it opens.
 import { beforeEach } from "vitest";
 
 import { panels } from "./lib/panels.svelte";

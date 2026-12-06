@@ -58,8 +58,8 @@ STAGES = {
     "chrome": (["python3", "-B", "bin/browser"], [], BROWSER, False),
     # the other Rust tests, as `cargo test --workspace --no-fail-fast` runs them (`--test` would
     # leave out a file it does not name): the integration tests and the doc tests, the test
-    # binaries a few at a time beside each other; the page tests among them, one after another
-    # in one browser
+    # binaries a few at a time beside each other; the page tests among them, sharing one browser
+    # across parallel contexts
     "integration": (["python3", "-B", "bin/tests"], ["compile", "chrome"], CLIENT + RUST + BROWSER + TESTS, False),
 }
 # What a stage that builds for the stages waiting for it does when none of them will run: the

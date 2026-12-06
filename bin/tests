@@ -2,7 +2,7 @@
 """Runs the integration tests and the doc tests of the workspace, as `cargo test --workspace
 --no-fail-fast` does with the unit tests (which bin/verify runs in a stage of their own), but
 the test binaries a few at a time beside each other rather than one after another: the longest
-(the page tests, which drive one browser through their tests in turn) begin first. The binaries
+(the page tests, which share one browser over CDP across parallel contexts) begin first. The binaries
 are those the build of the tests (`cargo test --no-run`, as the stage `compile` of bin/verify
 runs it) made, each run in the folder of its package as cargo runs it; the doc tests are run by
 cargo beside them. What each says is told whole once it ends, and the run fails when any did."""

@@ -14,10 +14,10 @@ import GachaForm from "./lib/GachaForm.svelte";
 import { loadModels } from "./lib/models.svelte";
 import PosesScreen from "./lib/PosesScreen.svelte";
 
-// Mock Three.js viewport so jsdom tests run without WebGL.
+// Mock Three.js viewport so DOM tests run without WebGL.
 vi.mock("./lib/pose/skeleton", () => ({
   createPoseViewport: () => {
-    throw new Error("no webgl in jsdom");
+    throw new Error("no webgl in test DOM");
   },
 }));
 

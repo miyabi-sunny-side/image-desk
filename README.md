@@ -1015,8 +1015,8 @@ bin/verify --force  # also the stages that passed on the same files before
 ```
 
 `bin/verify` runs the formatters and linters of both languages, the type check of the page,
-`designmd lint` on [`DESIGN.md`](DESIGN.md), the unit tests, the jsdom tests of the page
-(`client/src/**/*.test.ts`), the Rust integration tests, and the tests of the
+`designmd lint` on [`DESIGN.md`](DESIGN.md), the unit tests, the Vitest DOM tests of the page
+(`client/src/**/*.test.ts`, running in `happy-dom` by default with `jsdom` per-file fallback where needed), the Rust integration tests, and the tests of the
 [node of the cutout](#upscales-and-cutouts) with Python's `unittest` (those that need PyTorch are
 skipped where `python3` has none; ComfyUI's Python runs them all). Stages that do not wait for each
 other run side by side, and a stage is not run again on files it passed on. The logs of the
@@ -1034,10 +1034,12 @@ the test binaries a few at a time beside each other, the page tests first, and t
 binary's output once it ends.
 
 The integration tests start the real executable. [`tests/page.rs`](tests/page.rs) measures the
-page in Chrome for Testing's headless shell, driven through its `chromedriver` over WebDriver,
-one test after another. [`bin/browser`](bin/browser) downloads both programs of a pinned version,
-checked against pinned SHA-256 sums, into `${XDG_CACHE_HOME:-~/.cache}/chrome-for-testing/` on
-first use. The browser tests need Linux on x86-64 and Python 3.
+page in a single Chrome for Testing `chrome-headless-shell` process driven directly over the
+Chrome DevTools Protocol (CDP) WebSocket across up to four parallel `BrowserContext`s (or an
+already running browser when `CHROME_CDP_URL=ws://...` is set). [`bin/browser`](bin/browser)
+downloads the pinned `chrome-headless-shell` archive, checked against its pinned SHA-256 sum,
+into `${XDG_CACHE_HOME:-~/.cache}/chrome-for-testing/` on first use. The browser tests need
+Linux on x86-64 and Python 3.
 
 ## Releases
 
@@ -1052,7 +1054,7 @@ archives with their `.sha256` files on a GitHub Release.
 .
 ├── .github/workflows/  # Release builds for Linux and Windows
 ├── bin/                # bin/verify, the page build and the test runner it uses, and the download of the browser for the page tests
-├── client/             # The page: Svelte 5, Vite, jsdom tests and the npm lockfile
+├── client/             # The page: Svelte 5, Vite, Vitest DOM tests and the npm lockfile
 ├── crates/catalog/     # The model catalog: its types, reading and checking
 ├── crates/config/      # The settings file of the server, read by it and written by the launcher
 ├── crates/nodes/       # The files of the ComfyUI node of the cutout, built in for an installer

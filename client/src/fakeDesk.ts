@@ -1,4 +1,4 @@
-// A stand-in for the desk in the jsdom tests: it answers the routes of the page from what it
+// A stand-in for the desk in the Vitest DOM tests: it answers the routes of the page from what it
 // holds, and holds a long poll of the queue until something changes (`bump`).
 import { vi } from "vitest";
 

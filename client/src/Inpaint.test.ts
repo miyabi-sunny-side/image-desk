@@ -25,7 +25,7 @@ let drawn: ImageData[] = [];
 
 beforeEach(() => {
   drawn = [];
-  // a canvas of jsdom draws nothing: a stand-in keeps what the mask is made of
+  // a canvas in the test DOM draws nothing: a stand-in keeps what the mask is made of
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
     () =>
       ({

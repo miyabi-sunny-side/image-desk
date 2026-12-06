@@ -29,6 +29,7 @@
   import Icon from "./Icon.svelte";
   import { action, editable } from "./keys";
   import Modal from "./Modal.svelte";
+  import { portal } from "./portal";
   import Recipe from "./RecipeList.svelte";
   import { markOf, sizeOf } from "./shelf";
   import { finalLayout } from "./viewer";
@@ -162,8 +163,47 @@
 
   /** Whether the picture is shown at its own size, to be looked over part by part. */
   let whole = $state(false);
+  /** Whether the picture is shown in distraction-free full-viewport viewing mode. */
+  let fullscreen = $state(false);
+  let fullscreenDialog = $state<HTMLElement | null | undefined>();
+  let fullscreenExit = $state<HTMLButtonElement | null | undefined>();
   let failed = $state<string | null>(null);
   let holder = $state<HTMLElement | null | undefined>();
+
+  const title = $derived(
+    final === null
+      ? ""
+      : index >= 0
+        ? `${markOf(final, models.list)} ${index + 1}/${total ?? sequence.length}`
+        : markOf(final, models.list),
+  );
+  const pictureSize = $derived(final === null ? null : sizeOf(final));
+  const pictureSrc = $derived(
+    final === null
+      ? ""
+      : finalPicture(original && source !== null ? source : final.id),
+  );
+  const pictureAlt = $derived(
+    final === null
+      ? ""
+      : original && source !== null
+        ? final.recipe?.masked === false
+          ? "元の絵"
+          : "描き直す前の絵"
+        : `${markOf(final, models.list)} seed ${final.seed}`,
+  );
+
+  // Move fullscreen overlay to document.body after Modal so it stacks on top and stays topmost.
+  $effect(() => {
+    if (!fullscreen || fullscreenDialog == null) {
+      return;
+    }
+    const mountedOverlay = portal(fullscreenDialog);
+    (fullscreenExit ?? fullscreenDialog).focus();
+    return () => {
+      mountedOverlay.destroy();
+    };
+  });
 
   // another picture is shown fitted, and clears per-picture state
   $effect(() => {
@@ -194,6 +234,7 @@
     if (
       active !== null &&
       active !== document.body &&
+      active.isConnected &&
       holder?.closest("[role=dialog]")?.contains(active) !== true
     ) {
       return;
@@ -268,6 +309,8 @@
 
   const PREVIOUS = 'button[aria-label="前の絵"]';
   const NEXT = 'button[aria-label="次の絵"]';
+  const FULLSCREEN = "button[data-fullscreen-enter]";
+  const WHOLE = 'button[aria-label="原寸"]';
   const DELETE = "button[data-delete]";
 
   function neighbour(step: -1 | 1): number | null {
@@ -278,8 +321,25 @@
     const next = neighbour(step);
     if (next !== null) {
       onmove(next);
-      void (step < 0 ? focusOn(PREVIOUS, NEXT) : focusOn(NEXT, PREVIOUS));
+      if (!fullscreen) {
+        void (step < 0 ? focusOn(PREVIOUS, NEXT) : focusOn(NEXT, PREVIOUS));
+      }
     }
+  }
+
+  function enterFullscreen() {
+    if (final?.state !== "done") {
+      return;
+    }
+    fullscreen = true;
+  }
+
+  async function exitFullscreen() {
+    if (!fullscreen) {
+      return;
+    }
+    fullscreen = false;
+    await focusOn(FULLSCREEN, WHOLE, NEXT, PREVIOUS, DELETE);
   }
 
   async function act(what: () => Promise<void>) {
@@ -335,11 +395,30 @@
     const top = open[open.length - 1];
     if (
       event.defaultPrevented ||
-      holder == null ||
       top === undefined ||
-      !top.contains(holder) ||
       editable(event.target as Element | null)
     ) {
+      return;
+    }
+    if (fullscreen && fullscreenDialog != null && top === fullscreenDialog) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        void exitFullscreen();
+        return;
+      }
+      if (event.key === "Tab") {
+        event.preventDefault();
+        (fullscreenExit ?? fullscreenDialog).focus();
+        return;
+      }
+      const act = action(event, "viewer");
+      if (act === "previous" || act === "next") {
+        event.preventDefault();
+        move(act === "previous" ? -1 : 1);
+      }
+      return;
+    }
+    if (holder == null || !top.contains(holder)) {
       return;
     }
     const act = action(event, "viewer");
@@ -366,13 +445,7 @@
 <svelte:window {onkeydown} bind:innerWidth bind:innerHeight />
 
 {#if final !== null && layout !== null}
-  <Modal
-    title={index >= 0
-      ? `${markOf(final, models.list)} ${index + 1}/${total ?? sequence.length}`
-      : markOf(final, models.list)}
-    size={layout.beside ? "fit" : "full"}
-    {onclose}
-  >
+  <Modal {title} size={layout.beside ? "fit" : "full"} {onclose}>
     <div
       class="final-viewer"
       class:beside={layout.beside}
@@ -414,6 +487,17 @@
                 aria-pressed={whole}
                 data-autofocus
                 onclick={() => (whole = !whole)}
+              >
+                <Icon name={whole ? "zoom-out" : "zoom-in"} />
+              </button>
+              <button
+                class="icon-btn"
+                type="button"
+                data-fullscreen-enter
+                aria-label="全画面表示"
+                title="全画面で見る"
+                aria-pressed={fullscreen}
+                onclick={enterFullscreen}
               >
                 <Icon name="maximize" />
               </button>
@@ -552,14 +636,10 @@
         >
           <img
             class="checker"
-            src={finalPicture(original && source !== null ? source : final.id)}
-            alt={original && source !== null
-              ? final.recipe?.masked === false
-                ? "元の絵"
-                : "描き直す前の絵"
-              : `${markOf(final, models.list)} seed ${final.seed}`}
-            width={sizeOf(final).width}
-            height={sizeOf(final).height}
+            src={pictureSrc}
+            alt={pictureAlt}
+            width={pictureSize?.width}
+            height={pictureSize?.height}
           />
         </div>
       {:else}
@@ -585,6 +665,51 @@
       </div>
     </div>
   </Modal>
+  {#if fullscreen}
+    <div
+      class="fullscreen-viewer"
+      data-fullscreen-viewer
+      data-state={final.state}
+      role="dialog"
+      aria-modal="true"
+      aria-label="{title} 全画面表示"
+      tabindex="-1"
+      bind:this={fullscreenDialog}
+    >
+      <button
+        class="fullscreen-exit"
+        type="button"
+        data-fullscreen-exit
+        aria-label="全画面を閉じる"
+        title="全画面を閉じる（Esc）"
+        bind:this={fullscreenExit}
+        onclick={() => void exitFullscreen()}
+      >
+        <Icon name="minimize" />
+      </button>
+      {#if final.state === "done" && pictureSize !== null}
+        <img
+          class="fullscreen-image checker"
+          src={pictureSrc}
+          alt={pictureAlt}
+          width={pictureSize.width}
+          height={pictureSize.height}
+          style:--ratio={pictureSize.width / Math.max(pictureSize.height, 1)}
+        />
+      {:else}
+        <p
+          class="fullscreen-state state-line"
+          class:error={final.state === "failed"}
+        >
+          {#if final.state === "running"}
+            <span class="spinner" aria-hidden="true"></span>
+          {/if}
+          {markOf(final, models.list)}
+          {stateName(final.state)}{#if final.error !== null}: {final.error}{/if}
+        </p>
+      {/if}
+    </div>
+  {/if}
 {/if}
 
 <style lang="sass">
@@ -703,4 +828,56 @@
     .spinner
       width: 0.9rem
       height: 0.9rem
+
+  // full-viewport viewing overlay: picture centered and maximized, single quiet corner exit
+  .fullscreen-viewer
+    position: fixed
+    inset: 0
+    z-index: 20
+    display: flex
+    align-items: center
+    justify-content: center
+    width: 100vw
+    height: 100dvh
+    overflow: hidden
+    background: var(--c-surface)
+
+    &:focus-visible
+      outline: none
+
+  .fullscreen-image
+    display: block
+    width: min(100vw, calc(100dvh * var(--ratio)))
+    height: min(100dvh, calc(100vw / var(--ratio)))
+    max-width: 100vw
+    max-height: 100dvh
+    object-fit: contain
+
+  .fullscreen-state
+    max-width: min(480px, calc(100vw - 2 * var(--sp-4)))
+    text-align: center
+
+  .fullscreen-exit
+    position: fixed
+    top: var(--sp-3)
+    right: var(--sp-3)
+    z-index: 1
+    display: inline-flex
+    align-items: center
+    justify-content: center
+    width: 36px
+    height: 36px
+    padding: 0
+    border: 1px solid color-mix(in srgb, var(--c-border-strong) 70%, transparent)
+    border-radius: var(--radius-sm)
+    background: color-mix(in srgb, var(--c-surface-raised) 55%, transparent)
+    color: var(--c-on-surface)
+    opacity: 0.45
+    cursor: pointer
+    transition: opacity 150ms, background 150ms, border-color 150ms
+
+    &:hover, &:focus-visible
+      opacity: 1
+      border-color: var(--c-border-strong)
+      background: var(--c-surface-raised)
 </style>

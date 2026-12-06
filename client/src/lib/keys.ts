@@ -554,8 +554,16 @@ const SHORTCUTS: readonly Shortcut[] = [
       "升の絵の操作のメニューを開く（右クリックと同じ。Shift+右クリックはブラウザのメニュー）",
     group: "一覧",
   },
-  { keys: ["h", "k", "←", "↑"], description: "前の候補へ", group: "拡大中" },
-  { keys: ["l", "j", "→", "↓"], description: "次の候補へ", group: "拡大中" },
+  {
+    keys: ["h", "k", "←", "↑"],
+    description: "前の絵・候補へ（全画面表示中も）",
+    group: "拡大中",
+  },
+  {
+    keys: ["l", "j", "→", "↓"],
+    description: "次の絵・候補へ（全画面表示中も）",
+    group: "拡大中",
+  },
   {
     keys: ["a"],
     description: "棚の絵を加工へ渡す（ほかの使い方は「使う」のボタンから）",
@@ -564,6 +572,11 @@ const SHORTCUTS: readonly Shortcut[] = [
   {
     keys: ["f"],
     description: "本番出力を頼む・できた本番を開く",
+    group: "拡大中",
+  },
+  {
+    keys: ["Esc"],
+    description: "全画面表示を閉じる・拡大を閉じる",
     group: "拡大中",
   },
   { keys: ["g"], description: "ガチャへ", group: "全般" },

@@ -73,6 +73,10 @@ const TESTS: &[Test] = &[
         final_in_the_windows
     ),
     test!(
+        "fullscreen viewing maximizes the picture with a quiet corner exit, steps with arrow keys, and returns to the normal viewer on Escape or click",
+        fullscreen_viewer_in_the_windows
+    ),
+    test!(
         "the settings stand in one column within the window, stay on a reload, and Back goes to the gachas",
         settings_in_the_windows
     ),
@@ -1058,6 +1062,8 @@ return {
 };";
 
 /// The keys of `WebDriver` for the keys that are no characters.
+const LEFT: &str = "\u{E012}";
+const RIGHT: &str = "\u{E014}";
 const DOWN: &str = "\u{E015}";
 const ENTER: &str = "\u{E007}";
 const ESCAPE: &str = "\u{E00C}";
@@ -1348,6 +1354,272 @@ async fn final_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
         );
         page.keys(&[ESCAPE]).await;
     }
+}
+
+/// Geometry and state of the fullscreen viewing overlay.
+const FULLSCREEN_JS: &str = "
+const box = (element) => element.getBoundingClientRect();
+const overlay = document.querySelector('[data-fullscreen-viewer]');
+if (!overlay) return null;
+const area = box(overlay);
+const img = overlay.querySelector('img');
+const pic = img ? box(img) : null;
+const exit = overlay.querySelector('[data-fullscreen-exit]');
+const exitBox = exit ? box(exit) : null;
+return {
+  overlay: [area.left, area.top, area.width, area.height],
+  background: getComputedStyle(overlay).backgroundColor,
+  picture: pic ? [pic.left, innerWidth - pic.right, pic.top, innerHeight - pic.bottom, pic.width, pic.height] : null,
+  src: img?.getAttribute('src') ?? null,
+  exit: exitBox ? [exitBox.top, innerWidth - exitBox.right, exitBox.width, exitBox.height] : null,
+  exitOpacity: exit ? Number(getComputedStyle(exit).opacity) : null,
+  buttons: overlay.querySelectorAll('button').length,
+  pageWidth: document.documentElement.scrollWidth,
+};";
+
+async fn fullscreen_viewer_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
+    for (width, height, theme, background) in [
+        (1280, 720, "dark", SUMI),
+        (1440, 900, "light", KINARI),
+        (375, 812, "dark", SUMI),
+    ] {
+        check_fullscreen_in_window(&page, &server, width, height, theme, background).await;
+    }
+}
+
+async fn pointer_click_selector(page: &Page, selector: &str) {
+    let spot = page
+        .js(
+            "const el = document.querySelector(arguments[0]); \
+             const at = el.getBoundingClientRect(); \
+             return [Math.round(at.left + at.width / 2), Math.round(at.top + at.height / 2)];",
+            json!([selector]),
+        )
+        .await;
+    page.pointer(&[
+        json!({"type": "pointerMove", "x": spot[0], "y": spot[1]}),
+        json!({"type": "pointerDown", "button": 0}),
+        json!({"type": "pointerUp", "button": 0}),
+        json!({"type": "pointerMove", "x": 0, "y": 0}),
+    ])
+    .await;
+}
+
+async fn check_fullscreen_in_window(
+    page: &Page,
+    server: &Server,
+    width: u32,
+    height: u32,
+    theme: &str,
+    background: &str,
+) {
+    let look = format!("{width}x{height} {theme}");
+    page.look(theme, width, height).await;
+    open_shelf(page, server).await;
+    page.js(
+        "document.querySelectorAll('[data-region=finals] [data-cell]')[0].click();",
+        Value::Null,
+    )
+    .await;
+    page.until(
+        "the finished picture is shown in the normal viewer",
+        "const img = document.querySelector('[role=dialog] .frame img'); \
+         return Boolean(img?.complete && img.naturalWidth > 0);",
+        Value::Null,
+    )
+    .await;
+    let normal = page.settled(FINAL_JS, Value::Null).await;
+    let normal_w = numbers(&normal["picture"])[0];
+
+    pointer_click_selector(page, "[role=dialog] button[data-fullscreen-enter]").await;
+    page.until(
+        "the fullscreen overlay renders the picture",
+        "const img = document.querySelector('[data-fullscreen-viewer] img'); \
+         return Boolean(img?.complete && img.naturalWidth > 0);",
+        Value::Null,
+    )
+    .await;
+    let fs = page.settled(FULLSCREEN_JS, Value::Null).await;
+    assert_fullscreen_layout(&look, &fs, width, height, background, normal_w);
+    check_fullscreen_exit_visibility(page).await;
+    check_fullscreen_stepping(page, &look, &fs, width, height).await;
+    check_fullscreen_exit(page, &look).await;
+}
+
+fn assert_fullscreen_layout(
+    look: &str,
+    fs: &Value,
+    width: u32,
+    height: u32,
+    background: &str,
+    normal_w: f64,
+) {
+    assert_eq!(fs["background"], background, "{look}: {fs}");
+    assert_eq!(fs["buttons"], 1, "{look}: {fs}");
+    assert_eq!(fs["pageWidth"], width, "{look}: {fs}");
+    let overlay = numbers(&fs["overlay"]);
+    assert!(
+        near(overlay[0], 0.0)
+            && near(overlay[1], 0.0)
+            && near(overlay[2], f64::from(width))
+            && near(overlay[3], f64::from(height)),
+        "{look}: overlay does not fill viewport: {fs}"
+    );
+    let pic = numbers(&fs["picture"]);
+    let expected_side = f64::from(width.min(height));
+    assert!(
+        near(pic[0], pic[1]) && near(pic[2], pic[3]),
+        "{look}: picture is not centered: {fs}"
+    );
+    assert!(
+        near(pic[4], expected_side) && near(pic[5], expected_side),
+        "{look}: square picture is not maximized to viewport: {fs}"
+    );
+    assert!(
+        pic[4] > normal_w,
+        "{look}: fullscreen picture ({}) is not larger than normal viewer ({normal_w}): {fs}",
+        pic[4]
+    );
+    let exit = numbers(&fs["exit"]);
+    assert!(
+        exit[0] >= 8.0
+            && exit[0] <= 24.0
+            && exit[1] >= 8.0
+            && exit[1] <= 24.0
+            && near(exit[2], 36.0)
+            && near(exit[3], 36.0),
+        "{look}: exit button is not placed cleanly in top-right corner: {fs}"
+    );
+    let exit_opacity = fs["exitOpacity"].as_f64().unwrap();
+    assert!(
+        exit_opacity < 0.7 && exit_opacity > 0.2,
+        "{look}: exit button should be semi-transparent when resting: {fs}"
+    );
+}
+
+async fn check_fullscreen_exit_visibility(page: &Page) {
+    let exit_spot = page
+        .js(
+            "const btn = document.querySelector('[data-fullscreen-exit]'); \
+             const at = btn.getBoundingClientRect(); \
+             return [Math.round(at.left + at.width / 2), Math.round(at.top + at.height / 2)];",
+            Value::Null,
+        )
+        .await;
+    page.pointer(&[json!({"type": "pointerMove", "x": exit_spot[0], "y": exit_spot[1]})])
+        .await;
+    page.until(
+        "exit button becomes fully visible on hover",
+        "const btn = document.querySelector('[data-fullscreen-exit]'); \
+         return Number(getComputedStyle(btn).opacity) >= 0.99;",
+        Value::Null,
+    )
+    .await;
+    page.pointer(&[json!({"type": "pointerMove", "x": 0, "y": 0})])
+        .await;
+    page.until(
+        "exit button returns to semi-transparent when pointer leaves",
+        "const btn = document.querySelector('[data-fullscreen-exit]'); \
+         return Number(getComputedStyle(btn).opacity) <= 0.5;",
+        Value::Null,
+    )
+    .await;
+    page.keys(&[TAB]).await;
+    page.until(
+        "exit button becomes fully visible on keyboard focus",
+        "const btn = document.querySelector('[data-fullscreen-exit]'); \
+         return document.activeElement === btn && Number(getComputedStyle(btn).opacity) >= 0.99;",
+        Value::Null,
+    )
+    .await;
+}
+
+async fn check_fullscreen_stepping(page: &Page, look: &str, fs: &Value, width: u32, height: u32) {
+    let src0 = fs["src"].as_str().unwrap().to_string();
+    page.keys(&[RIGHT]).await;
+    page.until(
+        "Right arrow moves to next picture in fullscreen",
+        "const img = document.querySelector('[data-fullscreen-viewer] img'); \
+         return Boolean(img && img.getAttribute('src') !== arguments[0] && img.complete && img.naturalWidth > 0);",
+        json!([src0]),
+    )
+    .await;
+    let fs_next = page.settled(FULLSCREEN_JS, Value::Null).await;
+    assert_ne!(fs_next["src"], src0, "{look}: {fs_next}");
+
+    page.keys(&[LEFT]).await;
+    page.until(
+        "Left arrow returns to first picture in fullscreen",
+        "const img = document.querySelector('[data-fullscreen-viewer] img'); \
+         return Boolean(img && img.getAttribute('src') === arguments[0] && img.complete && img.naturalWidth > 0);",
+        json!([src0]),
+    )
+    .await;
+
+    if width == 1280 {
+        for _ in 0..(FINALS - 1) {
+            page.keys(&[RIGHT]).await;
+        }
+        page.until(
+            "landscape picture is loaded in fullscreen",
+            "const img = document.querySelector('[data-fullscreen-viewer] img'); \
+             return Boolean(img?.complete && img.naturalWidth === arguments[0]);",
+            json!([WIDE.0]),
+        )
+        .await;
+        let fs_wide = page.settled(FULLSCREEN_JS, Value::Null).await;
+        let wpic = numbers(&fs_wide["picture"]);
+        let expected_h = f64::from(height);
+        let expected_w = expected_h * f64::from(WIDE.0) / f64::from(WIDE.1);
+        assert!(
+            near(wpic[4], expected_w) && near(wpic[5], expected_h),
+            "{look}: landscape picture not maximized cleanly: {fs_wide}"
+        );
+    }
+}
+
+async fn check_fullscreen_exit(page: &Page, look: &str) {
+    let viewer_state = "return { \
+        viewer: document.querySelector('[role=dialog] .final-viewer') !== null, \
+        focusedEnter: document.activeElement === document.querySelector('[role=dialog] button[data-fullscreen-enter]'), \
+    };";
+
+    page.keys(&[ESCAPE]).await;
+    page.until(
+        "Escape closes fullscreen overlay",
+        "return document.querySelector('[data-fullscreen-viewer]') === null;",
+        Value::Null,
+    )
+    .await;
+    let after_esc = page.js(viewer_state, Value::Null).await;
+    assert_eq!(after_esc["viewer"], true, "{look}: {after_esc}");
+    assert_eq!(after_esc["focusedEnter"], true, "{look}: {after_esc}");
+
+    pointer_click_selector(page, "[role=dialog] button[data-fullscreen-enter]").await;
+    page.until(
+        "fullscreen overlay opens again",
+        "return document.querySelector('[data-fullscreen-viewer] [data-fullscreen-exit]') !== null;",
+        Value::Null,
+    )
+    .await;
+    pointer_click_selector(page, "[data-fullscreen-exit]").await;
+    page.until(
+        "clicking exit button closes fullscreen overlay",
+        "return document.querySelector('[data-fullscreen-viewer]') === null;",
+        Value::Null,
+    )
+    .await;
+    let after_click = page.js(viewer_state, Value::Null).await;
+    assert_eq!(after_click["viewer"], true, "{look}: {after_click}");
+    assert_eq!(after_click["focusedEnter"], true, "{look}: {after_click}");
+
+    page.keys(&[ESCAPE]).await;
+    page.until(
+        "second Escape closes normal viewer",
+        "return document.querySelector('[role=dialog]') === null;",
+        Value::Null,
+    )
+    .await;
 }
 
 /// Where the column of the settings lies in what the rail leaves of the window, and its

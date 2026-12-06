@@ -326,9 +326,6 @@ describe("the shelf and the edits", () => {
     await fireEvent.click(cell(a.id));
     const viewer = await screen.findByRole("dialog", { name: /^本番/ });
     await fireEvent.click(within(viewer).getByRole("button", { name: "削除" }));
-    await fireEvent.click(
-      within(viewer).getByRole("button", { name: "削除する" }),
-    );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(inputs()).toEqual([String(b.id)]));
   });

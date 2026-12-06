@@ -25,6 +25,7 @@
   import { album } from "./album.svelte";
   import { labeling } from "./labeling.svelte";
   import { feed } from "./feed.svelte";
+  import { selection } from "./selection.svelte";
   import Icon from "./Icon.svelte";
   import { action, editable } from "./keys";
   import Modal from "./Modal.svelte";
@@ -69,12 +70,20 @@
 
   // one older than the finished pictures listed is read by itself, again on each change
   let alone = $state<Final | null>(null);
+  /** ID of a picture whose deletion request is currently in flight. */
+  let deletingId = $state<number | null>(null);
+  const removing = $derived(deletingId === id);
   /** The pictures the viewer goes through: those it was opened among (the album's, narrowed),
    * else the shelf's. */
   const sequence = $derived(list ?? feed.finals);
   const index = $derived(sequence.findIndex((final) => final.id === id));
   const listed = $derived(index >= 0 ? sequence[index] : null);
-  const final = $derived(listed ?? alone);
+  const final = $derived(listed ?? (alone?.id === id ? alone : null));
+
+  let mounted = true;
+  $effect(() => () => {
+    mounted = false;
+  });
 
   /** Whether the picture an inpaint drew again is shown in the result's place. */
   let original = $state(false);
@@ -87,30 +96,50 @@
 
   $effect(() => {
     void feed.reads;
-    if (listed !== null) {
+    const target = id;
+    if (listed !== null || deletingId === target) {
       return;
     }
-    fetchFinal(id)
-      .then((read) => (alone = read))
+    const controller = new AbortController();
+    let stale = false;
+    fetchFinal(target, controller.signal)
+      .then((read) => {
+        if (!stale && id === target) {
+          alone = read;
+        }
+      })
       .catch((error: unknown) => {
+        if (
+          stale ||
+          controller.signal.aborted ||
+          deletingId === target ||
+          id !== target
+        ) {
+          return;
+        }
         // one deleted meanwhile is gone; any other failure is read again on the next change
         if (error instanceof Refused && error.status === 404) {
           onclose();
         }
       });
+    return () => {
+      stale = true;
+      controller.abort();
+    };
   });
 
   let innerWidth = $state(window.innerWidth);
   /** How high the controls are laid out: more rows of them leave the picture less room. */
   let controlsHigh = $state(0);
-  let controls = $state<HTMLElement | undefined>();
+  let controls = $state<HTMLElement | null | undefined>();
 
   // followed as they are laid out again (a browser without the observer keeps two rows)
   $effect(() => {
-    if (controls === undefined || typeof ResizeObserver === "undefined") {
+    const watching = controls;
+    if (watching == null || typeof ResizeObserver === "undefined") {
+      controlsHigh = 0;
       return;
     }
-    const watching = controls;
     const watch = new ResizeObserver(() => {
       controlsHigh = watching.offsetHeight;
     });
@@ -133,16 +162,15 @@
 
   /** Whether the picture is shown at its own size, to be looked over part by part. */
   let whole = $state(false);
-  let confirming = $state(false);
   let failed = $state<string | null>(null);
-  let holder = $state<HTMLElement | undefined>();
+  let holder = $state<HTMLElement | null | undefined>();
 
-  // another picture is shown fitted, and asks anew
+  // another picture is shown fitted, and clears per-picture state
   $effect(() => {
     void id;
+    alone = null;
     whole = false;
     original = false;
-    confirming = false;
     failed = null;
     // what was told of another picture goes with it
     untrack(() => {
@@ -263,18 +291,6 @@
     }
   }
 
-  async function ask() {
-    confirming = true;
-    await tick();
-    holder?.querySelector<HTMLButtonElement>("[data-keep]")?.focus();
-  }
-
-  /** Calls the deleting off; the keys go back to where it was asked for. */
-  function keep() {
-    confirming = false;
-    void focusOn(DELETE);
-  }
-
   /** Cancels the picture still to be drawn; the keys go on to the pictures beside it, not to
    * deleting it. */
   async function cancel(final: Final) {
@@ -282,22 +298,35 @@
     await focusOn(NEXT, PREVIOUS);
   }
 
-  /** Deletes the picture; one a character holds is refused, and who holds it told. */
+  /** Deletes the picture immediately; protected pictures return 409 with why. */
   async function remove() {
-    failed = null;
-    // read before the deleting: the viewer may close meanwhile, its picture gone
     const gone = id;
+    if (deletingId === gone) {
+      return;
+    }
+    deletingId = gone;
+    failed = null;
     try {
       await feed.removeFinal(gone);
-      // a picture gone from the shelf is no picture of the edit either
+      // a picture gone from the shelf is no picture of the edit or selection either
       edit.forget(gone);
-      onclose();
+      selection.forget(gone);
+      if (mounted && id === gone) {
+        onclose();
+      }
     } catch (error) {
-      // what keeps it (the album, characters, templates, what is still being made) and how to
-      // let it go, as the desk tells it
-      failed = `${error instanceof Refused && error.status === 409 ? "消せません" : "できませんでした"}: ${error instanceof Error ? error.message : String(error)}`;
-      confirming = false;
-      await focusOn(DELETE);
+      if (mounted && id === gone) {
+        // what keeps it (the album, characters, templates, what is still being made) and how to
+        // let it go, as the desk tells it
+        failed = `${error instanceof Refused && error.status === 409 ? "消せません" : "できませんでした"}: ${error instanceof Error ? error.message : String(error)}`;
+        deletingId = null;
+        await focusOn(DELETE);
+        return;
+      }
+    } finally {
+      if (deletingId === gone) {
+        deletingId = null;
+      }
     }
   }
 
@@ -306,7 +335,7 @@
     const top = open[open.length - 1];
     if (
       event.defaultPrevented ||
-      holder === undefined ||
+      holder == null ||
       top === undefined ||
       !top.contains(holder) ||
       editable(event.target as Element | null)
@@ -441,32 +470,14 @@
               data-delete
               aria-label="削除"
               title="削除"
-              disabled={confirming}
-              onclick={() => void ask()}
+              disabled={removing}
+              aria-busy={removing}
+              onclick={() => void remove()}
             >
               <Icon name="trash" />
             </button>
           </div>
         </div>
-        {#if confirming}
-          <div class="confirm" role="group" aria-label="削除の確認">
-            <p>
-              {final.state === "done"
-                ? "この絵の PNG を削除します。"
-                : "この絵を一覧から削除します。"}
-            </p>
-            <button class="btn" type="button" data-keep onclick={keep}>
-              キャンセル
-            </button>
-            <button
-              class="btn danger"
-              type="button"
-              onclick={() => void remove()}
-            >
-              削除する
-            </button>
-          </div>
-        {/if}
         {#if final.state === "done"}
           <!-- its labels: each taken off here, more put on by the button at their end, which
                stays where there is none -->
@@ -632,7 +643,7 @@
 
   // the ways before and after, then what is done with the picture, wrapping as one row: two
   // rows at the narrowest
-  .actions, .group, .confirm
+  .actions, .group
     display: flex
     flex-wrap: wrap
     align-items: center
@@ -647,11 +658,6 @@
   // the buttons in words as high as the signs beside them, for the row to be one line
   .actions :global(.btn)
     min-height: 36px
-
-  .confirm p
-    flex-basis: 100%
-    margin: 0
-    font-size: var(--fs-sm)
 
   // the labels it bears; what puts another on stands at their end
   .labels

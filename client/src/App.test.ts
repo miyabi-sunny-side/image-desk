@@ -574,31 +574,84 @@ describe("App", () => {
     expect(finalCells()).toHaveLength(1);
   });
 
-  it("deletes a finished picture from its viewer after asking", async () => {
+  it("deletes finished pictures consecutively from the viewer without confirmation and without crashing ResizeObserver", async () => {
+    class StrictResizeObserver {
+      observe(target: Element) {
+        if (!(target instanceof Element)) {
+          throw new TypeError(
+            "Failed to execute 'observe' on 'ResizeObserver': parameter 1 is not of type 'Element'.",
+          );
+        }
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", StrictResizeObserver);
+
     const desk = new FakeDesk();
     const gacha = desk.gacha(1);
+    const extra1 = desk.shelved("gacha");
+    const extra2 = desk.shelved("gacha");
     await opened(desk);
     await fireEvent.click(cells()[0]);
     await key("f");
-    await waitFor(() => expect(desk.finals).toHaveLength(1));
-    desk.set(desk.finals[0].id, "done");
+    await waitFor(() => expect(desk.finals).toHaveLength(3));
+    const fromGacha = desk.finals[0];
+    desk.set(fromGacha.id, "done");
     await key("Escape");
     await showTab("最近の棚");
+    await waitFor(() => expect(finalCells()).toHaveLength(3));
     await waitFor(() => expect(finalCells()[0]?.dataset.state).toBe("done"));
     expect(finalCells()[0].querySelector("img")?.getAttribute("src")).toBe(
-      `/api/finals/${desk.finals[0].id}/small`,
+      `/api/finals/${fromGacha.id}/small`,
     );
 
+    const fetchCallsBefore = desk.fetch.mock.calls.length;
+
+    // 1st delete in viewer: immediate, no confirmation prompt
     await fireEvent.click(finalCells()[0]);
-    const dialog = screen.getByRole("dialog");
-    await fireEvent.click(within(dialog).getByRole("button", { name: "削除" }));
-    expect(document.activeElement?.textContent?.trim()).toBe("キャンセル");
+    const dialog1 = screen.getByRole("dialog");
     await fireEvent.click(
-      within(dialog).getByRole("button", { name: "削除する" }),
+      within(dialog1).getByRole("button", { name: "削除" }),
+    );
+    expect(
+      within(dialog1).queryByRole("button", { name: "削除する" }),
+    ).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(desk.finals.map((one) => one.id)).toEqual([extra2.id, extra1.id]);
+    await waitFor(() => expect(finalCells()).toHaveLength(2));
+    // Must not send a spurious GET /api/finals/{deletedId} after self-deletion
+    const getsAfterFirst = desk.fetch.mock.calls
+      .slice(fetchCallsBefore)
+      .map(([url, init]) => `${init?.method ?? "GET"} ${String(url)}`);
+    expect(getsAfterFirst).not.toContain(`GET /api/finals/${fromGacha.id}`);
+
+    // Focus returns to a remaining shelf cell and the next picture can be opened & deleted immediately
+    await waitFor(() =>
+      expect(
+        (document.activeElement as HTMLElement)?.closest(
+          '[data-region="finals"]',
+        ),
+      ).not.toBeNull(),
+    );
+    await fireEvent.click(finalCells()[0]);
+    const dialog2 = await screen.findByRole("dialog");
+    await fireEvent.click(
+      within(dialog2).getByRole("button", { name: "削除" }),
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(desk.finals).toHaveLength(0);
+    await waitFor(() => expect(finalCells()).toHaveLength(1));
+    expect(desk.finals.map((one) => one.id)).toEqual([extra1.id]);
+
+    // Deleting the last picture leaves the shelf empty and restores focus without errors
+    await fireEvent.click(finalCells()[0]);
+    const dialog3 = await screen.findByRole("dialog");
+    await fireEvent.click(
+      within(dialog3).getByRole("button", { name: "削除" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(finalCells()).toHaveLength(0));
+
     await showTab("候補フィード");
     await waitFor(() =>
       expect(cells()[0].getAttribute("aria-label")).toBe("1/1 seed 1000 完成"),
@@ -722,35 +775,79 @@ describe("App", () => {
     );
   });
 
-  it("goes back to deleting when deleting a finished picture is called off, and tells what goes", async () => {
+  it("prevents duplicate delete requests in flight, keeps 409-protected pictures with reason, and deletes another picture cleanly on /shelf", async () => {
+    class StrictResizeObserver {
+      observe(target: Element) {
+        if (!(target instanceof Element)) {
+          throw new TypeError(
+            "Failed to execute 'observe' on 'ResizeObserver': parameter 1 is not of type 'Element'.",
+          );
+        }
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", StrictResizeObserver);
+
     const desk = new FakeDesk();
-    desk.gacha(2);
+    const kept = desk.shelved("gacha");
+    const waiting = desk.shelved("edit", { state: "waiting" });
+    const removable = desk.shelved("gacha");
+    desk.album.push({ id: kept.id, added: 1, labels: [] });
     await opened(desk);
-    await fireEvent.click(cells()[0]);
-    await key("f");
-    await waitFor(() => expect(desk.finals).toHaveLength(1));
-    await key("Escape");
-    await showTab("最近の棚");
-    await waitFor(() => expect(finalCells()).toHaveLength(1));
-    await fireEvent.click(finalCells()[0]);
-    const dialog = screen.getByRole("dialog");
-    await fireEvent.click(within(dialog).getByRole("button", { name: "削除" }));
-    expect(
-      within(dialog).getByText("この絵を一覧から削除します。"),
-    ).toBeTruthy();
+    await toScreen("棚");
+    await screen.findByRole("heading", { name: "棚" });
+    await waitFor(() => expect(finalCells()).toHaveLength(3));
+
+    // Protected picture returns 409 immediately, shows reason, and keeps focus on delete
     await fireEvent.click(
-      within(dialog).getByRole("button", { name: "キャンセル" }),
+      document.querySelector<HTMLElement>(
+        `[data-region="finals"] [data-cell][data-id="${kept.id}"]`,
+      )!,
+    );
+    const dialog = await screen.findByRole("dialog");
+    await fireEvent.click(within(dialog).getByRole("button", { name: "削除" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain(
+      `消せません: picture ${kept.id} cannot be deleted while it is in the album`,
     );
     await waitFor(() =>
       expect(document.activeElement?.getAttribute("aria-label")).toBe("削除"),
     );
-    // the finished picture drawn: its PNG goes
-    desk.set(desk.finals[0].id, "done");
-    await within(dialog).findByRole("button", { name: "原寸" });
-    await fireEvent.click(within(dialog).getByRole("button", { name: "削除" }));
+    expect(desk.finals.some((one) => one.id === kept.id)).toBe(true);
+
+    // Move to the waiting picture inside the same viewer: error clears, delete is guarded while in flight
+    await key("h");
+    await waitFor(() => expect(within(dialog).queryByRole("alert")).toBeNull());
+    const release = desk.hold(`delete-final:${waiting.id}`);
+    const delBtn = within(dialog).getByRole("button", {
+      name: "削除",
+    }) as HTMLButtonElement;
+    await fireEvent.click(delBtn);
+    await waitFor(() => expect(delBtn.disabled).toBe(true));
+    await fireEvent.click(delBtn);
     expect(
-      within(dialog).getByText("この絵の PNG を削除します。"),
-    ).toBeTruthy();
+      desk.sent.filter(
+        (one) =>
+          one.method === "DELETE" && one.path === `/api/finals/${waiting.id}`,
+      ),
+    ).toHaveLength(1);
+    release();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(finalCells()).toHaveLength(2));
+
+    // Next picture on /shelf opens and deletes cleanly right after
+    await fireEvent.click(
+      document.querySelector<HTMLElement>(
+        `[data-region="finals"] [data-cell][data-id="${removable.id}"]`,
+      )!,
+    );
+    const dialog2 = await screen.findByRole("dialog");
+    await fireEvent.click(
+      within(dialog2).getByRole("button", { name: "削除" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(finalCells()).toHaveLength(1));
+    expect(desk.finals.map((one) => one.id)).toEqual([kept.id]);
   });
 
   it("goes to the finished picture before and after in its viewer, by the keys and the buttons", async () => {

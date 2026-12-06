@@ -22,8 +22,8 @@
   } = $props();
 
   let open = $state(false);
-  let button = $state<HTMLButtonElement | undefined>();
-  let list = $state<HTMLElement | undefined>();
+  let button = $state<HTMLButtonElement | null | undefined>();
+  let list = $state<HTMLElement | null | undefined>();
 
   function items(): HTMLElement[] {
     return [...(list?.querySelectorAll<HTMLElement>("button") ?? [])];
@@ -37,7 +37,7 @@
   let room = $state<number | null>(null);
 
   function place() {
-    if (button === undefined || list === undefined) {
+    if (button == null || list == null) {
       return;
     }
     const at = button.getBoundingClientRect();

@@ -194,10 +194,7 @@ describe("the desks and their words", () => {
     const viewer = await screen.findByRole("dialog", { name: /^取り込み/ });
     expect(within(viewer).getByRole("button", { name: "前の絵" })).toBeTruthy();
     expect(within(viewer).queryByText(/本番/)).toBeNull();
-    await fireEvent.click(within(viewer).getByRole("button", { name: "削除" }));
-    expect(
-      within(viewer).getByText("この絵の PNG を削除します。"),
-    ).toBeTruthy();
+    expect(within(viewer).getByRole("button", { name: "削除" })).toBeTruthy();
     await fireEvent.keyDown(viewer, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 

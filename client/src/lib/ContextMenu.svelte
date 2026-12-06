@@ -23,7 +23,7 @@
     onclose: (back: boolean) => void;
   } = $props();
 
-  let list = $state<HTMLElement | undefined>();
+  let list = $state<HTMLElement | null | undefined>();
   let placed = $state<ReturnType<typeof placeMenu> | null>(null);
 
   function items(): HTMLElement[] {
@@ -32,7 +32,7 @@
 
   // laid out once its size is known, the keys on the first choice that can be done
   $effect(() => {
-    if (list === undefined) {
+    if (list == null) {
       return;
     }
     // as it is drawn, to the part of a pixel

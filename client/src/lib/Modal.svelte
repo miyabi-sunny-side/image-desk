@@ -22,12 +22,12 @@
     size?: "narrow" | "wide" | "fit" | "full";
   } = $props();
 
-  let scrim = $state<HTMLElement | undefined>();
-  let dialog = $state<HTMLElement | undefined>();
+  let scrim = $state<HTMLElement | null | undefined>();
+  let dialog = $state<HTMLElement | null | undefined>();
 
   /** The controls of the dialog the keys can be on, in order. */
   function controls(): HTMLElement[] {
-    return dialog === undefined
+    return dialog == null
       ? []
       : [
           ...dialog.querySelectorAll<HTMLElement>(
@@ -41,7 +41,7 @@
 
   // Move scrim and dialog to document.body before focusing so reparenting never blurs them.
   $effect(() => {
-    if (scrim === undefined || dialog === undefined) {
+    if (scrim == null || dialog == null) {
       return;
     }
     const mountedScrim = portal(scrim);

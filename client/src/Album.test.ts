@@ -586,9 +586,6 @@ describe("the album", () => {
     await fireEvent.click(shelfCell(a.id));
     const viewer = await screen.findByRole("dialog", { name: /^本番/ });
     await fireEvent.click(within(viewer).getByRole("button", { name: "削除" }));
-    await fireEvent.click(
-      within(viewer).getByRole("button", { name: "削除する" }),
-    );
     expect((await within(viewer).findByRole("alert")).textContent?.trim()).toBe(
       `消せません: picture ${a.id} cannot be deleted while it is in the album (take it out of the album)`,
     );

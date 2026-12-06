@@ -151,7 +151,7 @@
   /** Puts the list under the line of the caret (over it when there is more room there), from
    * the item's left on that line, within the window. */
   function position() {
-    if (!open || element === null || typed === null || list === undefined) {
+    if (!open || element === null || typed === null || list == null) {
       return;
     }
     const caret = caretPoint(element, element.selectionStart);

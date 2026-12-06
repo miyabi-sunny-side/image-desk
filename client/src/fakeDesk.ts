@@ -1767,7 +1767,9 @@ export class FakeDesk {
           ? this.#waits.get(`history:${searchParams.get("q") ?? ""}`)
           : route === "POST /api/prompts/convert"
             ? this.#waits.get("convert")
-            : undefined;
+            : route === "DELETE /api/finals/:id"
+              ? this.#waits.get(`delete-final:${id}`)
+              : undefined;
     if (waiting !== undefined) {
       await waiting;
     }

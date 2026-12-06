@@ -434,7 +434,7 @@
     const to = back;
     back = null;
     if (to !== null) {
-      void focusCell(to.region, to.id);
+      void backTo(to.region, to.id);
     }
   }
 
@@ -552,11 +552,8 @@
     });
   }
 
-  /** The finished picture asked to be deleted from its menu, until it is or that is called
-   * off. */
-  let deleting = $state<{ id: number; region: Region; drawn: boolean } | null>(
-    null,
-  );
+  /** Finished picture IDs whose menu-triggered deletion request is currently in flight. */
+  const deletingFinals = new Set<number>();
 
   /** Status banner for background 360-degree turnaround jobs or pose start errors. */
   let auxNotice = $state<{
@@ -689,8 +686,7 @@
         apply: () => applying.open([id], "menu"),
         save: () => save(id),
         cancel: () => void feed.attempt(() => feed.cancelFinal(id)),
-        remove: () =>
-          (deleting = { id, region, drawn: final.state === "done" }),
+        remove: () => void removeFinal(id, region),
       },
     );
   }
@@ -700,19 +696,30 @@
     askMenu(event, "finals", final.id, () => finalMenu(final, "finals"));
   }
 
-  /** Deletes the picture asked about, or keeps it: the keys go back to its cell, or on from
-   * the cell in its place. */
-  async function answerDeleting(remove: boolean) {
-    const asked = deleting;
-    deleting = null;
-    if (asked === null) {
+  /** Deletes finished picture `id` immediately without confirmation and restores grid focus. */
+  async function removeFinal(id: number, region: Region) {
+    if (deletingFinals.has(id)) {
       return;
     }
-    if (remove && (await feed.attempt(() => feed.removeFinal(asked.id)))) {
-      // a picture gone from the shelf is no picture of the edit either
-      edit.forget(asked.id);
+    deletingFinals.add(id);
+    try {
+      if (await feed.attempt(() => feed.removeFinal(id))) {
+        // a picture gone from the shelf is no picture of the edit or selection either
+        edit.forget(id);
+        selection.forget(id);
+      }
+    } finally {
+      deletingFinals.delete(id);
     }
-    await backTo(asked.region, asked.id);
+    if (
+      document.querySelector('[aria-modal="true"], [role="menu"]') === null &&
+      (document.activeElement === null ||
+        document.activeElement === document.body ||
+        !document.activeElement.isConnected ||
+        document.activeElement.closest(`[data-region="${region}"]`) !== null)
+    ) {
+      await backTo(region, id);
+    }
   }
 
   // what the menu of a picture told goes with the pictures it was told among
@@ -1522,18 +1529,6 @@
     action="外す"
     onconfirm={() => void album.answer(true)}
     onclose={() => void album.answer(false)}
-  />
-{/if}
-
-{#if deleting !== null}
-  <ConfirmModal
-    title="絵を削除"
-    message={deleting.drawn
-      ? "この絵の PNG を削除します。"
-      : "この絵を一覧から削除します。"}
-    action="削除する"
-    onconfirm={() => void answerDeleting(true)}
-    onclose={() => void answerDeleting(false)}
   />
 {/if}
 

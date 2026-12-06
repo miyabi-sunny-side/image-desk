@@ -122,7 +122,7 @@
     const top = open[open.length - 1];
     if (
       event.defaultPrevented ||
-      holder === undefined ||
+      holder == null ||
       top === undefined ||
       !top.contains(holder) ||
       editable(event.target as Element | null)

@@ -144,6 +144,10 @@ const TESTS: &[Test] = &[
         "poses, pose editor, and 3d models screens focus their heading, keep one primary button, and stay within wide and narrow windows",
         poses_and_models3d_in_the_windows
     ),
+    test!(
+        "shelf deletes pictures consecutively from viewer and context menu without confirmation while keeping 409 protection",
+        shelf_consecutive_deletes
+    ),
 ];
 
 /// The gachas the tests look at. The last asked for, of squares: how many candidates it has,
@@ -3323,6 +3327,191 @@ async fn poses_and_models3d_in_the_windows(page: Arc<Page>, server: Arc<Server>)
     }
 
     page.forget(hook).await;
+}
+
+/// Imports a small solid-colour PNG onto the shelf and returns its finished picture ID.
+async fn import_test_picture(http: &reqwest::Client, server: &Server, name: &str) -> i64 {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, 32, 32);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    let pixels: Vec<u8> = (0..32 * 32).flat_map(|_| [40_u8, 90, 160]).collect();
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    let answer = http
+        .post(server.url(&format!("/api/imports?name={name}")))
+        .header("content-type", "image/png")
+        .body(out)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 201, "import {name}");
+    answer.json::<Value>().await.unwrap()["id"]
+        .as_i64()
+        .unwrap()
+}
+
+/// Clicks the centre of the first element matching `selector` with mouse `button` (0 left, 2 right).
+async fn pointer_click(page: &Page, selector: &str, button: u8) {
+    let at = page
+        .js(
+            "const el = document.querySelector(arguments[0]); \
+             if (!el) return null; \
+             el.scrollIntoView({block: 'center', inline: 'center'}); \
+             const r = el.getBoundingClientRect(); \
+             return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)];",
+            json!([selector]),
+        )
+        .await;
+    let x = at[0].as_i64().unwrap();
+    let y = at[1].as_i64().unwrap();
+    page.pointer(&[
+        json!({"type": "pointerMove", "duration": 0, "x": x, "y": y}),
+        json!({"type": "pointerDown", "button": button}),
+        json!({"type": "pointerUp", "button": button}),
+    ])
+    .await;
+}
+
+/// Opens a protected picture in the viewer, clicks delete, and checks the 409 alert without confirmation.
+async fn assert_viewer_delete_refused(page: &Page, id: i64) {
+    pointer_click(
+        page,
+        &format!("[data-region=finals] [data-cell][data-id='{id}']"),
+        0,
+    )
+    .await;
+    page.until(
+        "viewer opens for protected picture",
+        "return document.querySelector('[role=dialog] [data-delete]') !== null;",
+        Value::Null,
+    )
+    .await;
+    pointer_click(page, "[role=dialog] [data-delete]", 0).await;
+    page.until(
+        "409 alert appears in viewer without confirmation",
+        "const alert = document.querySelector('[role=dialog] [role=alert]'); \
+         return alert !== null && alert.textContent.includes('消せません') \
+            && document.querySelector('[role=dialog] .confirm') === null;",
+        Value::Null,
+    )
+    .await;
+    page.keys(&[ESCAPE]).await;
+    page.until(
+        "viewer closes after protected refusal",
+        "return document.querySelector('[aria-modal=true]') === null;",
+        Value::Null,
+    )
+    .await;
+}
+
+/// Opens a shelf picture in the viewer and verifies immediate deletion closes the viewer cleanly.
+async fn assert_viewer_delete_removes(page: &Page, id: i64) {
+    pointer_click(
+        page,
+        &format!("[data-region=finals] [data-cell][data-id='{id}']"),
+        0,
+    )
+    .await;
+    page.until(
+        "viewer opens for shelf picture",
+        "return document.querySelector('[role=dialog] [data-delete]') !== null;",
+        Value::Null,
+    )
+    .await;
+    pointer_click(page, "[role=dialog] [data-delete]", 0).await;
+    page.until(
+        "picture is deleted immediately and viewer closes",
+        "return document.querySelector('[aria-modal=true]') === null \
+            && document.querySelector('.scrim') === null \
+            && document.querySelector(`[data-region=finals] [data-cell][data-id='${arguments[0]}']`) === null;",
+        json!([id]),
+    )
+    .await;
+}
+
+/// Right-clicks a shelf picture and verifies immediate deletion from the context menu.
+async fn assert_menu_delete_removes(page: &Page, id: i64) {
+    pointer_click(
+        page,
+        &format!("[data-region=finals] [data-cell][data-id='{id}']"),
+        2,
+    )
+    .await;
+    page.until(
+        "context menu opens with delete item",
+        "return document.querySelector('[role=menu] [data-delete-final]') !== null;",
+        Value::Null,
+    )
+    .await;
+    pointer_click(page, "[role=menu] [data-delete-final]", 0).await;
+    page.until(
+        "picture is deleted immediately from context menu",
+        "return document.querySelector('[role=menu]') === null \
+            && document.querySelector('[aria-modal=true]') === null \
+            && document.querySelector(`[data-region=finals] [data-cell][data-id='${arguments[0]}']`) === null;",
+        json!([id]),
+    )
+    .await;
+}
+
+async fn shelf_consecutive_deletes(page: Arc<Page>, server: Arc<Server>) {
+    let http = reqwest::Client::new();
+    let protected = import_test_picture(&http, &server, "del-protected.png").await;
+    let viewer_1 = import_test_picture(&http, &server, "del-viewer-1.png").await;
+    let viewer_2 = import_test_picture(&http, &server, "del-viewer-2.png").await;
+    let menu_1 = import_test_picture(&http, &server, "del-menu-1.png").await;
+    let menu_2 = import_test_picture(&http, &server, "del-menu-2.png").await;
+    let kept = http
+        .put(server.url(&format!("/api/album/{protected}")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(kept.status(), 200, "put protected picture in album");
+
+    let hook = page
+        .before_each_page(
+            "window.__shelfDelErrors = []; \
+             window.addEventListener('error', (e) => window.__shelfDelErrors.push(e.message)); \
+             window.addEventListener('unhandledrejection', (e) => window.__shelfDelErrors.push(String(e.reason)));",
+        )
+        .await;
+
+    page.open(&server.url("/shelf")).await;
+    page.until(
+        "shelf shows all imported test pictures",
+        "return arguments[0].every((id) => \
+             document.querySelector(`[data-region=finals] [data-cell][data-id='${id}']`) !== null);",
+        json!([[protected, viewer_1, viewer_2, menu_1, menu_2]]),
+    )
+    .await;
+
+    assert_viewer_delete_refused(&page, protected).await;
+    assert_viewer_delete_removes(&page, viewer_1).await;
+    assert_viewer_delete_removes(&page, viewer_2).await;
+    assert_menu_delete_removes(&page, menu_1).await;
+    assert_menu_delete_removes(&page, menu_2).await;
+
+    let errors = page
+        .js("return window.__shelfDelErrors;", Value::Null)
+        .await;
+    assert_eq!(errors, json!([]), "unexpected browser errors: {errors}");
+
+    // Clean up protected picture so the shared server retains its initial state.
+    page.forget(hook).await;
+    let out = http
+        .delete(server.url(&format!("/api/album/{protected}")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(out.status(), 204, "remove protected picture from album");
+    let gone = http
+        .delete(server.url(&format!("/api/finals/{protected}")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gone.status(), 204, "delete cleaned-up picture");
 }
 
 const CONTROL: &str = "\u{E009}";

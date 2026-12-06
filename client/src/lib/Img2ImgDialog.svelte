@@ -226,10 +226,7 @@
       return;
     }
     const open = document.querySelectorAll('[aria-modal="true"]');
-    if (
-      holder === undefined ||
-      open[open.length - 1]?.contains(holder) !== true
-    ) {
+    if (holder == null || open[open.length - 1]?.contains(holder) !== true) {
       return;
     }
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {

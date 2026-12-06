@@ -252,6 +252,7 @@ export class Feed {
 
   async removeFinal(id: number): Promise<void> {
     await deleteFinal(id);
+    this.failure = null;
     this.finals = this.finals.filter((final) => final.id !== id);
     await this.refresh();
   }

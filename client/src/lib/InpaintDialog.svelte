@@ -218,10 +218,7 @@
       return;
     }
     const open = document.querySelectorAll('[aria-modal="true"]');
-    if (
-      holder === undefined ||
-      open[open.length - 1]?.contains(holder) !== true
-    ) {
+    if (holder == null || open[open.length - 1]?.contains(holder) !== true) {
       return;
     }
     const target = event.target instanceof Element ? event.target : null;

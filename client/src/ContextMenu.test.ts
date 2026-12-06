@@ -287,9 +287,13 @@ describe("the menu of a picture", () => {
     expect(document.activeElement).toBe(second);
   });
 
-  it("lists what is done with a finished picture of the desk's shelf in groups, keeps it, and deletes it once asked again, the keys on the picture in its place", async () => {
+  it("lists what is done with a finished picture of the desk's shelf in groups, keeps it, and deletes pictures consecutively without confirmation", async () => {
     const desk = new FakeDesk();
-    const [older, newer] = [desk.shelved("gacha"), desk.shelved("gacha")];
+    const [oldest, older, newer] = [
+      desk.shelved("gacha"),
+      desk.shelved("gacha"),
+      desk.shelved("gacha"),
+    ];
     const waiting = desk.shelved("edit", { state: "waiting" });
     desk.inpaint = false;
     await opened(desk);
@@ -355,24 +359,10 @@ describe("the menu of a picture", () => {
       ).toHaveLength(1),
     );
 
-    // deleting asks first; called off, the keys are back on the cell
+    // deleting removes immediately without a confirmation modal, and consecutive deletes keep working
     await ask(on);
     await choose("削除");
-    const asked = await screen.findByRole("dialog", { name: "絵を削除" });
-    expect(asked.textContent).toContain("この絵の PNG を削除します。");
-    await fireEvent.click(
-      within(asked).getByRole("button", { name: "キャンセル" }),
-    );
-    await waitFor(() => expect(document.activeElement).toBe(on));
-    expect(sent(desk, "DELETE", `/api/finals/${newer.id}`)).toEqual([]);
-    await ask(on);
-    await choose("削除");
-    await fireEvent.click(
-      within(await screen.findByRole("dialog", { name: "絵を削除" })).getByRole(
-        "button",
-        { name: "削除する" },
-      ),
-    );
+    expect(screen.queryByRole("dialog", { name: "絵を削除" })).toBeNull();
     await waitFor(() => expect(cell("finals", newer.id)).toBeNull());
     expect(desk.finals.map((one) => one.id)).not.toContain(newer.id);
     await waitFor(() =>
@@ -381,12 +371,27 @@ describe("the menu of a picture", () => {
         "on a picture of the shelf still",
       ).not.toBeNull(),
     );
-    expect(cell("finals", older.id)).not.toBeNull();
+
+    // 2nd consecutive delete via keyboard context menu (Shift+F10 -> End -> click)
+    const second = cell("finals", older.id);
+    expect(second).not.toBeNull();
+    second.focus();
+    await fireEvent.keyDown(second, { key: "F10", shiftKey: true });
+    await waitFor(() => expect(menu()).not.toBeNull());
+    await fireEvent.keyDown(document.activeElement!, { key: "End" });
+    expect(nameOf(document.activeElement)).toBe("削除");
+    await fireEvent.click(document.activeElement!);
+    expect(screen.queryByRole("dialog", { name: "絵を削除" })).toBeNull();
+    await waitFor(() => expect(cell("finals", older.id)).toBeNull());
+    expect(desk.finals.map((one) => one.id)).not.toContain(older.id);
+    expect(cell("finals", oldest.id)).not.toBeNull();
   });
 
-  it("tells above the shelf why a picture could not be deleted", async () => {
+  it("tells above the shelf why a protected picture could not be deleted and then deletes another picture cleanly on /shelf", async () => {
     const desk = new FakeDesk();
-    const a = desk.shelved("gacha");
+    const kept = desk.shelved("gacha");
+    const removable1 = desk.shelved("gacha");
+    const removable2 = desk.shelved("gacha");
     desk.characters = [
       {
         id: 1,
@@ -394,25 +399,38 @@ describe("the menu of a picture", () => {
         reading: null,
         tags: "",
         description: "",
-        pictures: [{ id: a.id, name: null }],
+        pictures: [{ id: kept.id, name: null }],
         created: 0,
         updated: 0,
       } as never,
     ];
     await opened(desk);
-    await showTab("最近の棚");
-    await ask(await shown("finals", a.id));
+    go("shelf");
+    await screen.findByRole("heading", { name: "棚" });
+
+    // Protected picture is rejected with 409 immediately (no confirmation dialog) and shows alert
+    await ask(await shown("finals", kept.id));
     await choose("削除");
-    await fireEvent.click(
-      within(await screen.findByRole("dialog", { name: "絵を削除" })).getByRole(
-        "button",
-        { name: "削除する" },
-      ),
-    );
+    expect(screen.queryByRole("dialog", { name: "絵を削除" })).toBeNull();
     expect((await screen.findByRole("alert")).textContent).toContain(
       "できませんでした: picture",
     );
-    expect(cell("finals", a.id)).not.toBeNull();
+    expect(cell("finals", kept.id)).not.toBeNull();
+
+    // Deleting an unprotected picture right after clears the alert and removes it
+    await ask(await shown("finals", removable2.id));
+    await choose("削除");
+    await waitFor(() => expect(cell("finals", removable2.id)).toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // Second consecutive unprotected delete on /shelf also works cleanly
+    await ask(await shown("finals", removable1.id));
+    await choose("削除");
+    await waitFor(() => expect(cell("finals", removable1.id)).toBeNull());
+    expect(desk.finals.map((one) => one.id)).toEqual([kept.id]);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(cell("finals", kept.id)),
+    );
   });
 
   it("does one thing with the one picture asked on while others are chosen on the shelf, which stay chosen", async () => {

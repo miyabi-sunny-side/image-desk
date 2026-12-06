@@ -18,6 +18,11 @@ class Selection {
     this.on = true;
   }
 
+  /** Removes `id` from the current selection when it is deleted elsewhere. */
+  forget(id: number): void {
+    this.ids = this.ids.filter((one) => one !== id);
+  }
+
   /** Stops choosing, letting go of what was chosen. */
   stop(): void {
     this.on = false;

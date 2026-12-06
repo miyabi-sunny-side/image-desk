@@ -104,7 +104,7 @@ describe("the desks and their words", () => {
     const a = desk.shelved("gacha");
     await opened(desk);
     await fireEvent.click(cell(a.id));
-    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    const viewer = await screen.findByRole("dialog", { name: /^描画/ });
     const hand = within(viewer).getByRole("button", { name: "使う" });
     expect(hand.getAttribute("aria-expanded")).toBe("false");
     expect(
@@ -145,7 +145,7 @@ describe("the desks and their words", () => {
     await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(hand.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(hand);
-    expect(screen.getByRole("dialog", { name: /^本番/ })).toBe(viewer);
+    expect(screen.getByRole("dialog", { name: /^描画/ })).toBe(viewer);
     // ↑ opens on the last; a choice pressed does its work
     await fireEvent.keyDown(hand, { key: "ArrowUp" });
     await waitFor(() => expect(on()).toBe("キャラクターへ足す"));
@@ -193,7 +193,7 @@ describe("the desks and their words", () => {
     await fireEvent.click(cell(brought.id));
     const viewer = await screen.findByRole("dialog", { name: /^取り込み/ });
     expect(within(viewer).getByRole("button", { name: "前の絵" })).toBeTruthy();
-    expect(within(viewer).queryByText(/本番/)).toBeNull();
+    expect(within(viewer).queryByText(/描画/)).toBeNull();
     expect(within(viewer).getByRole("button", { name: "削除" })).toBeTruthy();
     await fireEvent.keyDown(viewer, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

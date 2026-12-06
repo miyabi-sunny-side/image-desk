@@ -96,7 +96,7 @@ describe("the shelf and the edits", () => {
     await waitFor(() => expect(shelf()).toHaveLength(3));
     expect(shelf()[0]).toContain("取り込み harbour.png");
     expect(shelf()[1]).toContain("加工");
-    expect(shelf()[2]).toContain("本番");
+    expect(shelf()[2]).toContain("描画");
     expect(
       [...document.querySelectorAll("[data-region=finals] .mark")].map(
         (mark) => mark.textContent,
@@ -279,13 +279,13 @@ describe("the shelf and the edits", () => {
     await fireEvent.click(screen.getByRole("button", { name: "棚から選ぶ" }));
     const picker = await screen.findByRole("dialog", { name: "棚から選ぶ" });
     const names = () => document.activeElement?.getAttribute("aria-label");
-    await waitFor(() => expect(names()).toBe(`本番 ${c.id}`));
+    await waitFor(() => expect(names()).toBe(`描画 ${c.id}`));
     await fireEvent.keyDown(document.activeElement!, { key: "l" });
-    expect(names()).toBe(`本番 ${b.id}`);
+    expect(names()).toBe(`描画 ${b.id}`);
     await fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
-    expect(names()).toBe(`本番 ${a.id}`);
+    expect(names()).toBe(`描画 ${a.id}`);
     await fireEvent.keyDown(document.activeElement!, { key: "h" });
-    expect(names()).toBe(`本番 ${b.id}`);
+    expect(names()).toBe(`描画 ${b.id}`);
     expect(
       [...picker.querySelectorAll<HTMLElement>(".grid button")].filter(
         (one) => one.tabIndex >= 0,
@@ -324,7 +324,7 @@ describe("the shelf and the edits", () => {
     edit.add(a.id);
     edit.add(b.id);
     await fireEvent.click(cell(a.id));
-    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    const viewer = await screen.findByRole("dialog", { name: /^描画/ });
     await fireEvent.click(within(viewer).getByRole("button", { name: "削除" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(inputs()).toEqual([String(b.id)]));

@@ -158,13 +158,13 @@ describe("the characters", () => {
       within(picker).getByRole("button", { name: `取り込み ${whole.id}` }),
     );
     await fireEvent.click(
-      within(picker).getByRole("button", { name: `本番 ${front.id}` }),
+      within(picker).getByRole("button", { name: `描画 ${front.id}` }),
     );
     expect(
       within(picker)
-        .getByRole("button", { name: /^本番/ })
+        .getByRole("button", { name: /^描画/ })
         .getAttribute("aria-label"),
-    ).toBe(`本番 ${front.id}（2枚目）`);
+    ).toBe(`描画 ${front.id}（2枚目）`);
     await fireEvent.click(
       within(picker).getAllByRole("button", { name: "閉じる" }).at(-1)!,
     );
@@ -427,7 +427,7 @@ describe("the characters", () => {
 
     // from the viewer of one
     await fireEvent.click(shelfCell(c.id));
-    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    const viewer = await screen.findByRole("dialog", { name: /^描画/ });
     // pressed from the keys, which go back to the button of the choices
     await handOn(viewer, "キャラクターへ足す");
     const again = await screen.findByRole("dialog", {
@@ -479,7 +479,7 @@ describe("the characters", () => {
     expect(document.activeElement).toBe(shelfCell(a.id));
     // a press opens again
     await fireEvent.click(shelfCell(a.id));
-    expect(await screen.findByRole("dialog", { name: /^本番/ })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: /^描画/ })).toBeTruthy();
   });
 
   it("are offered by the candidates, marked, and write what the family of the model reads", async () => {
@@ -600,7 +600,7 @@ describe("the characters", () => {
     go("shelf");
     await screen.findByRole("heading", { name: "棚" });
     await fireEvent.click(shelfCell(a.id));
-    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    const viewer = await screen.findByRole("dialog", { name: /^描画/ });
     await fireEvent.click(within(viewer).getByRole("button", { name: "削除" }));
     expect((await within(viewer).findByRole("alert")).textContent?.trim()).toBe(
       `消せません: picture ${a.id} cannot be deleted while it is a picture of the characters Sample Two, Sample One (take it off them)`,

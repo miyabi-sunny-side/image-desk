@@ -31,9 +31,9 @@
   import Modal from "./Modal.svelte";
   import { portal } from "./portal";
   import Recipe from "./RecipeList.svelte";
-  import { markOf, sizeOf } from "./shelf";
+  import { kindOf, markOf, sizeOf } from "./shelf";
   import { finalLayout } from "./viewer";
-  import { stateName } from "./words";
+  import { finalStateName, stateName } from "./words";
 
   let {
     id,
@@ -176,6 +176,13 @@
       : index >= 0
         ? `${markOf(final, models.list)} ${index + 1}/${total ?? sequence.length}`
         : markOf(final, models.list),
+  );
+  const statusText = $derived(
+    final === null
+      ? ""
+      : kindOf(final) === "gacha"
+        ? finalStateName(final.state)
+        : `${markOf(final, models.list)} ${stateName(final.state)}`,
   );
   const pictureSize = $derived(final === null ? null : sizeOf(final));
   const pictureSrc = $derived(
@@ -647,8 +654,7 @@
           {#if final.state === "running"}
             <span class="spinner" aria-hidden="true"></span>
           {/if}
-          {markOf(final, models.list)}
-          {stateName(final.state)}{#if final.error !== null}: {final.error}{/if}
+          {statusText}{#if final.error !== null}: {final.error}{/if}
         </p>
       {/if}
       <div class="recipe">
@@ -704,8 +710,7 @@
           {#if final.state === "running"}
             <span class="spinner" aria-hidden="true"></span>
           {/if}
-          {markOf(final, models.list)}
-          {stateName(final.state)}{#if final.error !== null}: {final.error}{/if}
+          {statusText}{#if final.error !== null}: {final.error}{/if}
         </p>
       {/if}
     </div>

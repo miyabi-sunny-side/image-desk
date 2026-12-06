@@ -76,7 +76,7 @@ bar set how large the pictures are shown. Choose a model, which sets the size it
 (the shapes above the width and the height set both at once), write the prompt and press
 ガチャを回す. The candidates fill the width in columns, in
 the shape of the size drawn, and fill in as each is drawn. Open one to see its draft at full
-size with the settings and seed it was drawn with, and ask for its finished picture (本番出力).
+size with the settings and seed it was drawn with, and ask for its finished picture (描画する).
 A candidate whose finished picture was asked for shows where it stands. A finished picture
 opens fitted to the window or at its own size, and 保存 downloads the PNG.
 What uses a finished picture (handing it on to an edit, drawing a part of it again, making it

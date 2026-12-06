@@ -140,7 +140,7 @@ describe("the album", () => {
     expect(shelfCell(a.id).querySelector(".kept")).toBeTruthy();
 
     await fireEvent.click(shelfCell(a.id));
-    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    const viewer = await screen.findByRole("dialog", { name: /^描画/ });
     const star = within(viewer).getByRole("button", {
       name: "アルバムから外す",
     });
@@ -218,16 +218,16 @@ describe("the album", () => {
     ].map((cell) => Number(cell.dataset.id));
 
     await fireEvent.click(albumCell(shown[0])!);
-    await screen.findByRole("dialog", { name: "本番 1/2" });
+    await screen.findByRole("dialog", { name: "描画 1/2" });
     await fireEvent.keyDown(document.activeElement ?? document.body, {
       key: "l",
     });
-    await screen.findByRole("dialog", { name: "本番 2/2" });
+    await screen.findByRole("dialog", { name: "描画 2/2" });
     // the last of them: on to none outside it
     await fireEvent.keyDown(document.activeElement ?? document.body, {
       key: "l",
     });
-    expect(screen.getByRole("dialog", { name: "本番 2/2" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "描画 2/2" })).toBeTruthy();
     await fireEvent.keyDown(document.activeElement ?? document.body, {
       key: "Escape",
     });
@@ -316,7 +316,7 @@ describe("the album", () => {
     await opened(desk);
     await toShelf();
     await fireEvent.click(shelfCell(a.id));
-    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    const viewer = await screen.findByRole("dialog", { name: /^描画/ });
     const labels = within(viewer).getByRole("list", { name: "この絵のラベル" });
     expect(
       within(labels)
@@ -356,7 +356,7 @@ describe("the album", () => {
     await opened(desk);
     await toShelf();
     await fireEvent.click(shelfCell(a.id));
-    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    const viewer = await screen.findByRole("dialog", { name: /^描画/ });
     const labels = within(viewer).getByRole("list", { name: "この絵のラベル" });
     expect(labels.textContent?.replace(/\s+/g, " ").trim()).toBe(
       "Sea Sky ラベル",
@@ -584,7 +584,7 @@ describe("the album", () => {
     await opened(desk);
     await toShelf();
     await fireEvent.click(shelfCell(a.id));
-    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    const viewer = await screen.findByRole("dialog", { name: /^描画/ });
     await fireEvent.click(within(viewer).getByRole("button", { name: "削除" }));
     expect((await within(viewer).findByRole("alert")).textContent?.trim()).toBe(
       `消せません: picture ${a.id} cannot be deleted while it is in the album (take it out of the album)`,
@@ -617,12 +617,12 @@ describe("the album", () => {
     await waitFor(() =>
       expect(
         within(picker)
-          .getAllByRole("button", { name: /^本番 \d+/ })
+          .getAllByRole("button", { name: /^描画 \d+/ })
           .map((one) => one.getAttribute("aria-label")),
-      ).toEqual([`本番 ${a.id}`]),
+      ).toEqual([`描画 ${a.id}`]),
     );
     await fireEvent.click(
-      within(picker).getByRole("button", { name: `本番 ${a.id}` }),
+      within(picker).getByRole("button", { name: `描画 ${a.id}` }),
     );
     await fireEvent.click(
       within(picker).getAllByRole("button", { name: "閉じる" }).at(-1)!,

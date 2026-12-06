@@ -7,7 +7,7 @@
   import { action, editable } from "./keys";
   import Modal from "./Modal.svelte";
   import Recipe from "./RecipeList.svelte";
-  import { draftSize, stateName } from "./words";
+  import { draftSize, finalStateName, stateName } from "./words";
 
   let {
     id,
@@ -208,7 +208,7 @@
                 data-autofocus
                 onclick={() => onfinal(mark.id)}
               >
-                本番を開く
+                画像を開く
               </button>
               <a
                 class="btn"
@@ -221,18 +221,18 @@
               <p class="state-line">
                 {#if mark.state === "running"}
                   <span class="spinner" aria-hidden="true"></span>
-                {/if}本番 {stateName(mark.state)}
+                {/if}{finalStateName(mark.state)}
               </p>
               <button
                 class="btn danger"
                 type="button"
                 onclick={() => void cancelFinal(mark.id)}
               >
-                本番を取り消す
+                描画を取り消す
               </button>
             {:else}
               {#if mark?.state === "failed"}
-                <p class="state-line error">本番 失敗</p>
+                <p class="state-line error">{finalStateName(mark.state)}</p>
               {/if}
               <button
                 class="btn primary"
@@ -240,7 +240,7 @@
                 data-autofocus
                 onclick={() => void final()}
               >
-                本番出力
+                描画する
               </button>
             {/if}
           </div>

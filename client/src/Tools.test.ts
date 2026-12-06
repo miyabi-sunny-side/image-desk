@@ -222,9 +222,9 @@ describe("the tools and the holds of the queue", () => {
     await waitFor(() =>
       expect(
         screen
-          .getByRole("dialog", { name: /^本番/ })
+          .getByRole("dialog", { name: /^描画/ })
           .getAttribute("aria-label"),
-      ).toBe("本番 2/2"),
+      ).toBe("描画 2/2"),
     );
   });
 

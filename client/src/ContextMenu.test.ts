@@ -122,13 +122,13 @@ describe("the menu of a picture", () => {
     expect(menu()!.style.left).toBe("40px");
     expect(menu()!.style.top).toBe("60px");
     expect(menu()!.parentElement, "over the page").toBe(document.body);
-    expect(listed()).toEqual(["拡大", "本番出力", "条件を戻す"]);
+    expect(listed()).toEqual(["拡大", "描画する", "条件を戻す"]);
     // the keys begin on its first choice
     await waitFor(() =>
       expect(document.activeElement?.textContent?.trim()).toBe("拡大"),
     );
 
-    await choose("本番出力");
+    await choose("描画する");
     expect(menu()).toBeNull();
     expect(document.activeElement).toBe(on);
     await waitFor(() =>
@@ -139,11 +139,11 @@ describe("the menu of a picture", () => {
 
     // asked for: cancelled in the same place
     await waitFor(() =>
-      expect(on.getAttribute("aria-label")).toContain("本番 待機中"),
+      expect(on.getAttribute("aria-label")).toContain("描画待ち"),
     );
     await ask(on);
-    expect(listed()).toEqual(["拡大", "本番を取り消す", "条件を戻す"]);
-    await choose("本番を取り消す");
+    expect(listed()).toEqual(["拡大", "描画を取り消す", "条件を戻す"]);
+    await choose("描画を取り消す");
     const final = desk.finals[0];
     await waitFor(() =>
       expect(sent(desk, "POST", `/api/finals/${final.id}/cancel`)).toHaveLength(
@@ -154,10 +154,10 @@ describe("the menu of a picture", () => {
     // drawn: opened and saved
     desk.set(final.id, "done");
     await waitFor(() =>
-      expect(on.getAttribute("aria-label")).toContain("本番 完成"),
+      expect(on.getAttribute("aria-label")).toContain("描画済"),
     );
     await ask(on);
-    expect(listed()).toEqual(["拡大", "本番を開く", "条件を戻す", "保存"]);
+    expect(listed()).toEqual(["拡大", "画像を開く", "条件を戻す", "保存"]);
     const saved = vi
       .spyOn(HTMLAnchorElement.prototype, "click")
       .mockImplementation(() => {});
@@ -168,8 +168,8 @@ describe("the menu of a picture", () => {
       `image-desk-${final.id}.png`,
     ]);
     await ask(on);
-    await choose("本番を開く");
-    expect(await screen.findByRole("dialog", { name: /^本番/ })).toBeTruthy();
+    await choose("画像を開く");
+    expect(await screen.findByRole("dialog", { name: /^描画/ })).toBeTruthy();
     await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     await waitFor(() => expect(document.activeElement).toBe(on));
 
@@ -216,7 +216,7 @@ describe("the menu of a picture", () => {
     );
     await waitFor(() => expect(active()).toBe("拡大"));
     await fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
-    expect(active()).toBe("本番出力");
+    expect(active()).toBe("描画する");
     await fireEvent.keyDown(document.activeElement!, { key: "j" });
     expect(active()).toBe("条件を戻す");
     await fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
@@ -527,19 +527,19 @@ describe("the menu of a picture", () => {
     await ask(first);
     await waitFor(() => expect(nameOf(document.activeElement)).toBe("拡大"));
     await fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
-    expect(nameOf(document.activeElement)).toBe("本番出力");
+    expect(nameOf(document.activeElement)).toBe("描画する");
 
     // Ctrl+K / Ctrl+J / Alt+ArrowLeft must not step the menu or swallow Alt navigation
     await fireEvent.keyDown(document.activeElement!, {
       key: "k",
       ctrlKey: true,
     });
-    expect(nameOf(document.activeElement)).toBe("本番出力");
+    expect(nameOf(document.activeElement)).toBe("描画する");
     await fireEvent.keyDown(document.activeElement!, {
       key: "j",
       ctrlKey: true,
     });
-    expect(nameOf(document.activeElement)).toBe("本番出力");
+    expect(nameOf(document.activeElement)).toBe("描画する");
     expect(
       await fireEvent.keyDown(document.activeElement!, {
         key: "ArrowLeft",

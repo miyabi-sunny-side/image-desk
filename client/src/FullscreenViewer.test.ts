@@ -65,7 +65,7 @@ describe("FinalViewer fullscreen mode", () => {
 
     // Shelf lists newest first: [third, second, first]
     await fireEvent.click(finalCells()[0]);
-    const viewer = await screen.findByRole("dialog", { name: "本番 1/3" });
+    const viewer = await screen.findByRole("dialog", { name: "描画 1/3" });
 
     // Actual-size zoom and fullscreen buttons are distinct in label and icon
     const wholeBtn = within(viewer).getByRole("button", { name: "原寸" });
@@ -77,7 +77,7 @@ describe("FinalViewer fullscreen mode", () => {
     // Enter fullscreen viewing mode
     await fireEvent.click(enterBtn);
     const overlay = await screen.findByRole("dialog", {
-      name: "本番 1/3 全画面表示",
+      name: "描画 1/3 全画面表示",
     });
     expect(overlay.parentElement).toBe(document.body);
     expect(overlay.getAttribute("aria-modal")).toBe("true");
@@ -108,7 +108,7 @@ describe("FinalViewer fullscreen mode", () => {
     // Step forward with ArrowRight and 'l', staying in fullscreen
     await key("ArrowRight");
     await waitFor(() =>
-      expect(overlay.getAttribute("aria-label")).toBe("本番 2/3 全画面表示"),
+      expect(overlay.getAttribute("aria-label")).toBe("描画 2/3 全画面表示"),
     );
     expect(overlay.querySelector("img")?.getAttribute("src")).toBe(
       `/api/finals/${second.id}/picture`,
@@ -117,7 +117,7 @@ describe("FinalViewer fullscreen mode", () => {
 
     await key("l");
     await waitFor(() =>
-      expect(overlay.getAttribute("aria-label")).toBe("本番 3/3 全画面表示"),
+      expect(overlay.getAttribute("aria-label")).toBe("描画 3/3 全画面表示"),
     );
     expect(overlay.querySelector("img")?.getAttribute("src")).toBe(
       `/api/finals/${first.id}/picture`,
@@ -126,7 +126,7 @@ describe("FinalViewer fullscreen mode", () => {
     // Step backward with ArrowLeft and 'h', staying in fullscreen
     await key("ArrowLeft");
     await waitFor(() =>
-      expect(overlay.getAttribute("aria-label")).toBe("本番 2/3 全画面表示"),
+      expect(overlay.getAttribute("aria-label")).toBe("描画 2/3 全画面表示"),
     );
     expect(overlay.querySelector("img")?.getAttribute("src")).toBe(
       `/api/finals/${second.id}/picture`,
@@ -134,7 +134,7 @@ describe("FinalViewer fullscreen mode", () => {
 
     await key("h");
     await waitFor(() =>
-      expect(overlay.getAttribute("aria-label")).toBe("本番 1/3 全画面表示"),
+      expect(overlay.getAttribute("aria-label")).toBe("描画 1/3 全画面表示"),
     );
     expect(overlay.querySelector("img")?.getAttribute("src")).toBe(
       `/api/finals/${third.id}/picture`,
@@ -143,13 +143,13 @@ describe("FinalViewer fullscreen mode", () => {
     // Move to second picture then exit fullscreen via Escape: normal viewer stays open on second
     await key("ArrowRight");
     await waitFor(() =>
-      expect(overlay.getAttribute("aria-label")).toBe("本番 2/3 全画面表示"),
+      expect(overlay.getAttribute("aria-label")).toBe("描画 2/3 全画面表示"),
     );
     await key("Escape");
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: /全画面表示$/ })).toBeNull(),
     );
-    const remainingViewer = screen.getByRole("dialog", { name: "本番 2/3" });
+    const remainingViewer = screen.getByRole("dialog", { name: "描画 2/3" });
     expect(remainingViewer).toBe(viewer);
     await waitFor(() =>
       expect(document.activeElement).toBe(
@@ -162,7 +162,7 @@ describe("FinalViewer fullscreen mode", () => {
       within(remainingViewer).getByRole("button", { name: "全画面表示" }),
     );
     const reopened = await screen.findByRole("dialog", {
-      name: "本番 2/3 全画面表示",
+      name: "描画 2/3 全画面表示",
     });
     await fireEvent.click(
       within(reopened).getByRole("button", { name: "全画面を閉じる" }),
@@ -170,7 +170,7 @@ describe("FinalViewer fullscreen mode", () => {
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: /全画面表示$/ })).toBeNull(),
     );
-    expect(screen.getByRole("dialog", { name: "本番 2/3" })).toBe(viewer);
+    expect(screen.getByRole("dialog", { name: "描画 2/3" })).toBe(viewer);
     await waitFor(() =>
       expect(document.activeElement).toBe(
         within(viewer).getByRole("button", { name: "全画面表示" }),
@@ -193,12 +193,12 @@ describe("FinalViewer fullscreen mode", () => {
 
     // Open newest (done), enter fullscreen, step onto running picture
     await fireEvent.click(finalCells()[0]);
-    const viewer = await screen.findByRole("dialog", { name: "本番 1/3" });
+    const viewer = await screen.findByRole("dialog", { name: "描画 1/3" });
     await fireEvent.click(
       within(viewer).getByRole("button", { name: "全画面表示" }),
     );
     const overlay = await screen.findByRole("dialog", {
-      name: "本番 1/3 全画面表示",
+      name: "描画 1/3 全画面表示",
     });
     expect(overlay.querySelector("img")?.getAttribute("src")).toBe(
       `/api/finals/${newerDone.id}/picture`,
@@ -207,15 +207,15 @@ describe("FinalViewer fullscreen mode", () => {
     // Step to running picture: no broken img, status shown, stays in fullscreen
     await key("ArrowRight");
     await waitFor(() =>
-      expect(overlay.getAttribute("aria-label")).toBe("本番 2/3 全画面表示"),
+      expect(overlay.getAttribute("aria-label")).toBe("描画 2/3 全画面表示"),
     );
     expect(overlay.querySelector("img")).toBeNull();
-    expect(overlay.textContent).toContain("生成中");
+    expect(overlay.textContent).toContain("描画中");
 
     // Can keep stepping right to the older done picture
     await key("ArrowRight");
     await waitFor(() =>
-      expect(overlay.getAttribute("aria-label")).toBe("本番 3/3 全画面表示"),
+      expect(overlay.getAttribute("aria-label")).toBe("描画 3/3 全画面表示"),
     );
     expect(overlay.querySelector("img")?.getAttribute("src")).toBe(
       `/api/finals/${olderDone.id}/picture`,
@@ -224,13 +224,13 @@ describe("FinalViewer fullscreen mode", () => {
     // Step back to running picture and exit fullscreen via Escape: focus lands in normal viewer
     await key("ArrowLeft");
     await waitFor(() =>
-      expect(overlay.getAttribute("aria-label")).toBe("本番 2/3 全画面表示"),
+      expect(overlay.getAttribute("aria-label")).toBe("描画 2/3 全画面表示"),
     );
     await key("Escape");
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: /全画面表示$/ })).toBeNull(),
     );
-    const remainingViewer = screen.getByRole("dialog", { name: "本番 2/3" });
+    const remainingViewer = screen.getByRole("dialog", { name: "描画 2/3" });
     await waitFor(() =>
       expect(remainingViewer.contains(document.activeElement)).toBe(true),
     );
@@ -245,12 +245,12 @@ describe("FinalViewer fullscreen mode", () => {
     await waitFor(() => expect(finalCells()).toHaveLength(1));
 
     await fireEvent.click(finalCells()[0]);
-    const viewer = await screen.findByRole("dialog", { name: "本番 1/1" });
+    const viewer = await screen.findByRole("dialog", { name: "描画 1/1" });
     await fireEvent.click(
       within(viewer).getByRole("button", { name: "全画面表示" }),
     );
     const overlay = await screen.findByRole("dialog", {
-      name: "本番 1/1 全画面表示",
+      name: "描画 1/1 全画面表示",
     });
     const exitBtn = within(overlay).getByRole("button", {
       name: "全画面を閉じる",
@@ -268,7 +268,7 @@ describe("FinalViewer fullscreen mode", () => {
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "キー操作" })).toBeNull(),
     );
-    expect(screen.getByRole("dialog", { name: "本番 1/1 全画面表示" })).toBe(
+    expect(screen.getByRole("dialog", { name: "描画 1/1 全画面表示" })).toBe(
       overlay,
     );
     await waitFor(() => expect(document.activeElement).toBe(exitBtn));

@@ -81,7 +81,7 @@ async function painting(desk: FakeDesk, id: number) {
   await waitFor(() => expect(cell(id)).toBeTruthy());
   await fireEvent.click(cell(id));
   await handOn(
-    await screen.findByRole("dialog", { name: /^本番/ }),
+    await screen.findByRole("dialog", { name: /^描画/ }),
     "一部を描き直す",
   );
   return screen.findByRole("dialog", { name: "一部を描き直す" });
@@ -131,7 +131,7 @@ describe("a part drawn again", () => {
     await opened(desk);
     const dialog = await painting(desk, picture.id);
     expect(
-      screen.queryByRole("dialog", { name: /本番/ }),
+      screen.queryByRole("dialog", { name: /描画/ }),
       "the viewer closes",
     ).toBeNull();
     const surface = within(dialog).getByLabelText("塗る面");

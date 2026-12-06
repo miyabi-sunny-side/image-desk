@@ -255,10 +255,10 @@ describe("candidateChoices", () => {
       const choices = candidateChoices(candidate("done", mark), does);
       expect(names(choices), String(mark)).toEqual([
         "拡大",
-        "本番出力",
+        "描画する",
         "条件を戻す",
       ]);
-      named(choices, "本番出力").run();
+      named(choices, "描画する").run();
       expect(does.askFinal).toHaveBeenCalledTimes(1);
     }
   });
@@ -268,11 +268,11 @@ describe("candidateChoices", () => {
     const choices = candidateChoices(candidate("done", "done"), does);
     expect(names(choices)).toEqual([
       "拡大",
-      "本番を開く",
+      "画像を開く",
       "条件を戻す",
       "保存",
     ]);
-    named(choices, "本番を開く").run();
+    named(choices, "画像を開く").run();
     named(choices, "保存").run();
     named(choices, "条件を戻す").run();
     named(choices, "拡大").run();
@@ -288,11 +288,11 @@ describe("candidateChoices", () => {
       const choices = candidateChoices(candidate("done", mark), does);
       expect(names(choices), mark).toEqual([
         "拡大",
-        "本番を取り消す",
+        "描画を取り消す",
         "条件を戻す",
       ]);
-      expect(named(choices, "本番を取り消す").danger).toBe(true);
-      named(choices, "本番を取り消す").run();
+      expect(named(choices, "描画を取り消す").danger).toBe(true);
+      named(choices, "描画を取り消す").run();
       expect(does.cancelFinal).toHaveBeenCalledTimes(1);
     }
   });

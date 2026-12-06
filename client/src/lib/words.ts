@@ -9,9 +9,22 @@ const STATES: Record<JobState, string> = {
   cancelled: "取り消し",
 };
 
+const FINAL_STATES: Record<JobState, string> = {
+  waiting: "描画待ち",
+  running: "描画中",
+  done: "描画済",
+  failed: "描画失敗",
+  cancelled: "描画取り消し",
+};
+
 /** Where a candidate or a finished picture stands, in a word. */
 export function stateName(state: JobState): string {
   return STATES[state];
+}
+
+/** Where a finished drawing of a candidate stands, in a short phrase. */
+export function finalStateName(state: JobState): string {
+  return FINAL_STATES[state];
 }
 
 /** The name of the candidate at `index` of `total`: its place, its seed, where it stands
@@ -26,7 +39,7 @@ export function cellLabel(
     label += `: ${candidate.error}`;
   }
   if (candidate.final !== null) {
-    label += `、本番 ${stateName(candidate.final.state)}`;
+    label += `、${finalStateName(candidate.final.state)}`;
   }
   return label;
 }

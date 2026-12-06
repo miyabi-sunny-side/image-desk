@@ -545,7 +545,7 @@ const SHORTCUTS: readonly Shortcut[] = [
   { keys: ["Enter", "Space"], description: "拡大する", group: "一覧" },
   {
     keys: ["f"],
-    description: "本番出力を頼む・できた本番を開く",
+    description: "描画する・できた画像を開く",
     group: "一覧",
   },
   {
@@ -571,7 +571,7 @@ const SHORTCUTS: readonly Shortcut[] = [
   },
   {
     keys: ["f"],
-    description: "本番出力を頼む・できた本番を開く",
+    description: "描画する・できた画像を開く",
     group: "拡大中",
   },
   {

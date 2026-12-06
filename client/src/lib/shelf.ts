@@ -26,7 +26,7 @@ export function kindOf(final: Final): FinalKind {
 
 /** The name of each kind of picture of the shelf. */
 export const KIND_NAMES: Record<FinalKind, string> = {
-  gacha: "本番",
+  gacha: "描画",
   edit: "加工",
   import: "取り込み",
 };

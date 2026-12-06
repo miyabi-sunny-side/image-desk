@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import type { Candidate } from "./api";
-import { cellLabel, counts, draftSize, stateName, when } from "./words";
+import {
+  cellLabel,
+  counts,
+  draftSize,
+  finalStateName,
+  stateName,
+  when,
+} from "./words";
 
 function candidate(more: Partial<Candidate> = {}): Candidate {
   return {
@@ -25,6 +32,14 @@ describe("the words of the page", () => {
     ).toEqual(["待機中", "生成中", "完成", "失敗", "取り消し"]);
   });
 
+  it("names where a finished drawing of a candidate stands", () => {
+    expect(
+      (["waiting", "running", "done", "failed", "cancelled"] as const).map(
+        finalStateName,
+      ),
+    ).toEqual(["描画待ち", "描画中", "描画済", "描画失敗", "描画取り消し"]);
+  });
+
   it("tells a candidate by its place, its seed, where it stands and its finished picture", () => {
     expect(cellLabel(candidate(), 2, 25)).toBe("3/25 seed 20261204 完成");
     expect(
@@ -36,7 +51,13 @@ describe("the words of the page", () => {
     ).toBe("1/3 seed 20261204 失敗: CUDA out of memory");
     expect(
       cellLabel(candidate({ final: { id: 9, state: "running" } }), 0, 1),
-    ).toBe("1/1 seed 20261204 完成、本番 生成中");
+    ).toBe("1/1 seed 20261204 完成、描画中");
+    expect(
+      cellLabel(candidate({ final: { id: 9, state: "waiting" } }), 0, 1),
+    ).toBe("1/1 seed 20261204 完成、描画待ち");
+    expect(
+      cellLabel(candidate({ final: { id: 9, state: "done" } }), 0, 1),
+    ).toBe("1/1 seed 20261204 完成、描画済");
   });
 
   it("counts the candidates by where they stand", () => {

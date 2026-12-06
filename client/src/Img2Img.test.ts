@@ -80,7 +80,7 @@ describe("SDXL img2img", () => {
 
     // Open viewer and choose "差分を作る (img2img)" from the menu.
     await fireEvent.click(cell(source.id));
-    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    const viewer = await screen.findByRole("dialog", { name: /^描画/ });
     await handOn(viewer, "差分を作る (img2img)");
 
     const dialog = await screen.findByRole("dialog", {
@@ -203,7 +203,7 @@ describe("SDXL img2img", () => {
     await waitFor(() => expect(cell(source.id)).toBeTruthy());
 
     await fireEvent.click(cell(source.id));
-    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    const viewer = await screen.findByRole("dialog", { name: /^描画/ });
     await handOn(viewer, "差分を作る (img2img)");
 
     const dialog = await screen.findByRole("dialog", {

@@ -142,7 +142,7 @@
   <ConfirmModal
     title="ガチャを削除"
     message="候補 {gacha.candidates
-      .length} 枚の下書きを削除します。本番は残ります。"
+      .length} 枚の下書きを削除します。描画済みの画像は残ります。"
     action="削除する"
     onconfirm={() => void remove(gacha)}
     onclose={() => keep(gacha)}

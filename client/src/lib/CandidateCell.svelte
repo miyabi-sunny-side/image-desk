@@ -37,8 +37,8 @@
   );
   const FINAL_NAMES = {
     waiting: "待機",
-    running: "本番中",
-    done: "本番済",
+    running: "描画中",
+    done: "描画済",
     failed: "失敗",
   } as const;
 </script>
@@ -97,8 +97,8 @@
       type="button"
       tabindex="-1"
       data-ask-final
-      aria-label="{index + 1}枚目の本番を出力"
-      onclick={() => onfinal(candidate.id)}>本番を出力</button
+      aria-label="{index + 1}枚目を描画する"
+      onclick={() => onfinal(candidate.id)}>描画する</button
     >
   {/if}
 </div>

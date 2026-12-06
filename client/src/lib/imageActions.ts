@@ -254,7 +254,7 @@ export function candidateChoices(
       : mark === "done"
         ? [
             {
-              label: "本番を開く",
+              label: "画像を開く",
               mark: "data-final-slot",
               run: does.openFinal,
               key: "f",
@@ -263,7 +263,7 @@ export function candidateChoices(
         : mark === "waiting" || mark === "running"
           ? [
               {
-                label: "本番を取り消す",
+                label: "描画を取り消す",
                 mark: "data-final-slot",
                 run: does.cancelFinal,
                 danger: true,
@@ -271,7 +271,7 @@ export function candidateChoices(
             ]
           : [
               {
-                label: "本番出力",
+                label: "描画する",
                 mark: "data-final-slot",
                 run: does.askFinal,
                 key: "f",

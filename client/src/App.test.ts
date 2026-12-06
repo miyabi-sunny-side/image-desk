@@ -147,7 +147,7 @@ describe("App", () => {
     await showTab("最近の棚");
     expect(
       await screen.findByText(
-        "棚はまだ空です。本番を描くか、絵を取り込むとここに並びます",
+        "棚はまだ空です。候補を描画するか、絵を取り込むとここに並びます",
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/ガチャはまだありません/)).toBeNull();
@@ -417,17 +417,17 @@ describe("App", () => {
     await key("f");
     await waitFor(() => expect(sent("/api/finals", desk)).toHaveLength(1));
     expect(sent("/api/finals", desk)[0].body).toEqual({ candidate: second.id });
-    expect(await within(dialog).findByText("本番 待機中")).toBeTruthy();
+    expect(await within(dialog).findByText("描画待ち")).toBeTruthy();
     // the cell tells it too
     expect(cells()[1].getAttribute("aria-label")).toBe(
-      "2/3 seed 1001 完成、本番 待機中",
+      "2/3 seed 1001 完成、描画待ち",
     );
     await key("f");
     expect(sent("/api/finals", desk)).toHaveLength(1);
 
     desk.set(desk.finals[0].id, "done");
     const open = await within(dialog).findByRole("button", {
-      name: "本番を開く",
+      name: "画像を開く",
     });
     const save = within(dialog).getByRole("link", { name: "保存" });
     expect(save.getAttribute("href")).toBe(
@@ -438,7 +438,7 @@ describe("App", () => {
     );
     await fireEvent.click(open);
     dialog = screen.getByRole("dialog");
-    expect(dialog.getAttribute("aria-label")).toBe("本番 1/1");
+    expect(dialog.getAttribute("aria-label")).toBe("描画 1/1");
     const whole = within(dialog).getByRole("button", { name: "原寸" });
     expect(whole.getAttribute("aria-pressed")).toBe("false");
     await fireEvent.click(whole);
@@ -480,7 +480,7 @@ describe("App", () => {
     });
     await waitFor(() =>
       expect(cells()[1].getAttribute("aria-label")).toBe(
-        "2/3 seed 1001 完成、本番 待機中",
+        "2/3 seed 1001 完成、描画待ち",
       ),
     );
 
@@ -506,7 +506,7 @@ describe("App", () => {
     const help = screen.getByRole("dialog");
     expect(help.getAttribute("aria-label")).toBe("キー操作");
     expect(
-      within(help).getAllByText("本番出力を頼む・できた本番を開く"),
+      within(help).getAllByText("描画する・できた画像を開く"),
     ).toHaveLength(2);
   });
 
@@ -517,7 +517,7 @@ describe("App", () => {
     await fireEvent.click(cells()[0]);
     await fireEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", {
-        name: "本番出力",
+        name: "描画する",
       }),
     );
     await waitFor(() => expect(desk.finals).toHaveLength(1));
@@ -724,7 +724,7 @@ describe("App", () => {
     await fireEvent.click(cells()[0]);
     const dialog = () => screen.getByRole("dialog");
     // the keys begin on asking for the finished picture
-    expect(document.activeElement?.textContent?.trim()).toBe("本番出力");
+    expect(document.activeElement?.textContent?.trim()).toBe("描画する");
     // moving: on the way it went
     await key("l");
     await waitFor(() =>
@@ -750,10 +750,10 @@ describe("App", () => {
     );
     // cancelled: back on asking for it
     await fireEvent.click(
-      await within(dialog()).findByRole("button", { name: "本番を取り消す" }),
+      await within(dialog()).findByRole("button", { name: "描画を取り消す" }),
     );
     await waitFor(() =>
-      expect(document.activeElement?.textContent?.trim()).toBe("本番出力"),
+      expect(document.activeElement?.textContent?.trim()).toBe("描画する"),
     );
     expect(dialog().contains(document.activeElement)).toBe(true);
   });
@@ -863,16 +863,16 @@ describe("App", () => {
     await waitFor(() => expect(finalCells()).toHaveLength(3));
     await fireEvent.click(finalCells()[0]);
     const title = () => screen.getByRole("dialog").getAttribute("aria-label");
-    expect(title()).toBe("本番 1/3");
+    expect(title()).toBe("描画 1/3");
     expect(screen.getAllByText(String(desk.finals[0].seed))).toHaveLength(1);
     await key("l");
-    expect(title()).toBe("本番 2/3");
+    expect(title()).toBe("描画 2/3");
     await key("j");
-    expect(title()).toBe("本番 3/3");
+    expect(title()).toBe("描画 3/3");
     await key("l");
-    expect(title(), "it stays at the end").toBe("本番 3/3");
+    expect(title(), "it stays at the end").toBe("描画 3/3");
     await fireEvent.click(screen.getByRole("button", { name: "前の絵" }));
-    expect(title()).toBe("本番 2/3");
+    expect(title()).toBe("描画 2/3");
     await key("Escape");
     await waitFor(() => expect(document.activeElement).toBe(finalCells()[1]));
   });
@@ -1205,7 +1205,7 @@ describe("App", () => {
     await showTab("最近の棚");
     await waitFor(() => expect(finalCells()).toHaveLength(1));
     await fireEvent.click(finalCells()[0]);
-    const dialog = await screen.findByRole("dialog", { name: /^本番/ });
+    const dialog = await screen.findByRole("dialog", { name: /^描画/ });
     await fireEvent.click(within(dialog).getByRole("button", { name: "使う" }));
     const inpaintBtn = await within(dialog).findByRole("button", {
       name: /一部を描き直す/,

@@ -283,7 +283,7 @@ describe("the templates and the flows", () => {
         `.shelf-screen [data-cell][data-id="${a.id}"]`,
       )!,
     );
-    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    const viewer = await screen.findByRole("dialog", { name: /^描画/ });
     await handOn(viewer, "型・流れを当てる…");
     const chooser = await screen.findByRole("dialog", {
       name: "型・流れを当てる",
@@ -501,7 +501,7 @@ describe("the templates and the flows", () => {
     await fireEvent.click(
       within(done).getByRole("button", { name: "元の絵を開く" }),
     );
-    const viewer = await screen.findByRole("dialog", { name: /^本番/ });
+    const viewer = await screen.findByRole("dialog", { name: /^描画/ });
     await fireEvent.keyDown(viewer, { key: "Escape" });
 
     // the record let go of, the pictures staying

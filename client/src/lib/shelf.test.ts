@@ -70,6 +70,9 @@ describe("the name of a picture of the shelf", () => {
       });
     expect(nameOf(made("upscale"))).toBe("2倍");
     expect(nameOf(made("cutout"))).toBe("切り抜き");
+    expect(nameOf(final({ kind: "gacha", recipe: recipe({ cut: 0.4 }) }))).toBe(
+      "描画",
+    );
     expect(nameOf(final({ kind: "edit", recipe: recipe(null) }))).toBe("加工");
     expect(nameOf(final({ kind: "import", recipe: null }))).toBe("取り込み");
   });

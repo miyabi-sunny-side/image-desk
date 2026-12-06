@@ -216,7 +216,7 @@
   {#if feed.state === "ready" && feed.finals.length === 0}
     <p class="msg">
       {feed.finalKind === null
-        ? "棚はまだ空です。本番を描くか、絵を取り込むとここに並びます"
+        ? "棚はまだ空です。候補を描画するか、絵を取り込むとここに並びます"
         : `${KIND_NAMES[feed.finalKind]}の絵はまだありません`}
     </p>
   {:else}

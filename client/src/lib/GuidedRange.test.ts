@@ -89,4 +89,20 @@ describe("GuidedRange", () => {
       "var(--c-warn)",
     );
   });
+
+  it("formats integer-step ranges without decimal places", () => {
+    render(GuidedRange, {
+      id: "creativity",
+      label: "描き込みの強さ",
+      value: 4,
+      min: 0,
+      max: 8,
+      step: 1,
+      recMin: 2,
+      recMax: 6,
+      onchange: vi.fn(),
+    });
+    expect(screen.getByText("4")).toBeTruthy();
+    expect(screen.getByText("推奨: 2〜6")).toBeTruthy();
+  });
 });

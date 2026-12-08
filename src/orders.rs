@@ -68,6 +68,12 @@ pub struct Asked {
     /// Whether to automatically append the linked pose's auxiliary tags (default `true`).
     #[serde(default = "default_true")]
     pub apply_pose_tags: bool,
+    /// Optional sampling step count override (`1..=150`), falling back to the model's recommended value.
+    #[serde(default)]
+    pub steps: Option<u32>,
+    /// Optional classifier-free guidance override (`1.0..=30.0`), falling back to the model's recommended value.
+    #[serde(default)]
+    pub cfg: Option<f64>,
 }
 
 /// An edit as it is asked for: a model that edits pictures makes `count` finished pictures
@@ -149,9 +155,53 @@ pub struct Img2ImgAsked {
     pub apply_pose_tags: bool,
 }
 
+/// Background fill mode for BEN3 foreground extraction (`BEN3RemoveBackground`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CutoutBackground {
+    #[default]
+    Transparent,
+    White,
+    Black,
+    Green,
+}
+
+impl CutoutBackground {
+    /// The string literal passed to ComfyUI's `BEN3RemoveBackground` `background` input.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Transparent => "transparent",
+            Self::White => "white",
+            Self::Black => "black",
+            Self::Green => "green",
+        }
+    }
+}
+
+/// Optional parameters recorded on a tool order when non-default values are chosen.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<CutoutBackground>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creativity: Option<u32>,
+}
+
+impl ToolOptions {
+    /// Whether all tool parameters use their built-in defaults.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.background.is_none() && self.scale.is_none() && self.creativity.is_none()
+    }
+}
+
 /// The work of a tool as it is asked for: a tool that does it (an upscale, a cutout) makes one
 /// finished picture of the finished picture `picture`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolAsked {
     pub picture: i64,
@@ -159,6 +209,15 @@ pub struct ToolAsked {
     /// ComfyUI has, when it is not told.
     #[serde(default)]
     pub tool: Option<String>,
+    /// Optional background fill for `cutout` (`transparent` default, `white`, `black`, `green`).
+    #[serde(default)]
+    pub background: Option<CutoutBackground>,
+    /// Optional upscale factor for `upscale` (`2` default or `4`).
+    #[serde(default)]
+    pub scale: Option<u32>,
+    /// Optional Kandinsky `ImageSR` creativity preset (`0..=8`, `4` default).
+    #[serde(default)]
+    pub creativity: Option<u32>,
 }
 
 /// How strongly an inpaint draws again when it is not told: enough to change a face, not so
@@ -277,6 +336,9 @@ pub struct Recipe {
     /// and none of the settings but its size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<Operation>,
+    /// Optional custom parameters for a tool run (cutout background, upscale scale/creativity).
+    #[serde(default, skip_serializing_if = "ToolOptions::is_empty")]
+    pub tool_options: ToolOptions,
     /// `ControlNet` guidance slots applied to SDXL gacha / final / img2img orders.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controlnets: Vec<ControlNetSlot>,
@@ -426,9 +488,21 @@ pub fn gacha(
         }
     };
     let recommended = &model.recommended;
+    let steps = match asked.steps {
+        None => recommended.steps,
+        Some(s) if (1..=150).contains(&s) => s,
+        Some(s) => return Err(format!("steps: {s} is not from 1 to 150")),
+    };
+    let cfg = match asked.cfg {
+        None => recommended.cfg,
+        Some(c) if c.is_finite() && (1.0..=30.0).contains(&c) => c,
+        Some(c) => return Err(format!("cfg: {c} is not from 1.0 to 30.0")),
+    };
     let settings = Settings {
         width: side("width", asked.width.unwrap_or(recommended.width))?,
         height: side("height", asked.height.unwrap_or(recommended.height))?,
+        steps,
+        cfg,
         ..recommended.clone()
     };
     let seeds = seeds(asked.count, asked.seed, random)?;
@@ -447,6 +521,7 @@ pub fn gacha(
         strength: None,
         masked: None,
         tool: None,
+        tool_options: ToolOptions::default(),
         controlnets: asked.controlnets,
     };
     Ok((recipe, seeds))
@@ -579,6 +654,7 @@ pub fn inpaint(
         strength: Some(strength),
         masked: Some(true),
         tool: None,
+        tool_options: ToolOptions::default(),
         controlnets: Vec::new(),
     };
     Ok((recipe, seeds))
@@ -690,6 +766,7 @@ pub fn img2img(
         strength: Some(asked.denoise),
         masked: Some(false),
         tool: None,
+        tool_options: ToolOptions::default(),
         controlnets: asked.controlnets,
     };
     Ok((recipe, seeds))
@@ -822,6 +899,7 @@ pub fn edit(
         strength: None,
         masked: None,
         tool: None,
+        tool_options: ToolOptions::default(),
         controlnets: Vec::new(),
     };
     Ok((recipe, seeds))
@@ -893,7 +971,8 @@ pub fn work(
             .find(|tool| tool.missing(&has).is_empty())
             .unwrap_or(first)
     };
-    let by = scale(operation);
+    let tool_options = validate_tool_options(operation, asked)?;
+    let by = tool_options.scale.unwrap_or_else(|| scale(operation));
     let made = (size.0.saturating_mul(by), size.1.saturating_mul(by));
     let (most_side, most_pixels) = (crate::picture::MOST_SIDE, crate::picture::MOST_PIXELS);
     if made.0 > most_side
@@ -929,8 +1008,52 @@ pub fn work(
         strength: None,
         masked: None,
         tool: Some(operation),
+        tool_options,
         controlnets: Vec::new(),
     })
+}
+
+fn validate_tool_options(operation: Operation, asked: &ToolAsked) -> Result<ToolOptions, String> {
+    match operation {
+        Operation::Cutout => {
+            if asked.scale.is_some() {
+                return Err("scale: only upscale takes a scale factor".into());
+            }
+            if asked.creativity.is_some() {
+                return Err("creativity: only upscale takes creativity".into());
+            }
+            let background = match asked.background {
+                None | Some(CutoutBackground::Transparent) => None,
+                other => other,
+            };
+            Ok(ToolOptions {
+                background,
+                scale: None,
+                creativity: None,
+            })
+        }
+        Operation::Upscale => {
+            if asked.background.is_some() {
+                return Err("background: only cutout takes a background".into());
+            }
+            let scale = match asked.scale {
+                None | Some(2) => None,
+                Some(4) => Some(4),
+                Some(other) => return Err(format!("scale: {other} is not 2 or 4")),
+            };
+            let creativity = match asked.creativity {
+                None | Some(4) => None,
+                Some(c) if c <= 8 => Some(c),
+                Some(other) => return Err(format!("creativity: {other} is not from 0 to 8")),
+            };
+            Ok(ToolOptions {
+                background: None,
+                scale,
+                creativity,
+            })
+        }
+        _ => Ok(ToolOptions::default()),
+    }
 }
 
 #[cfg(test)]
@@ -1096,6 +1219,7 @@ models:
         ToolAsked {
             picture: 7,
             tool: tool.map(str::to_owned),
+            ..ToolAsked::default()
         }
     }
 
@@ -1391,6 +1515,8 @@ models:
             controlnets: Vec::new(),
             pose_id: None,
             apply_pose_tags: true,
+            steps: None,
+            cfg: None,
         }
     }
 
@@ -1473,6 +1599,7 @@ models:
                 strength: None,
                 masked: None,
                 tool: None,
+                tool_options: ToolOptions::default(),
                 controlnets: Vec::new(),
             }
         );
@@ -1697,5 +1824,166 @@ models:
             ..asked()
         };
         assert!(gacha(&catalog(), edges, 0, &plain()).is_ok());
+    }
+
+    #[test]
+    fn gacha_steps_and_cfg_overrides_apply_when_valid_and_refuse_out_of_range() {
+        let custom = Asked {
+            steps: Some(28),
+            cfg: Some(5.5),
+            ..asked()
+        };
+        let (recipe, _) = gacha(&catalog(), custom, 0, &plain()).unwrap();
+        assert_eq!(recipe.settings.steps, 28);
+        assert!((recipe.settings.cfg - 5.5).abs() < 1e-9);
+
+        for bad_steps in [0, 151] {
+            let err = gacha(
+                &catalog(),
+                Asked {
+                    steps: Some(bad_steps),
+                    ..asked()
+                },
+                0,
+                &plain(),
+            )
+            .unwrap_err();
+            assert!(err.starts_with("steps:"), "{bad_steps}: {err}");
+        }
+        for bad_cfg in [0.5, 30.5, f64::NAN] {
+            let err = gacha(
+                &catalog(),
+                Asked {
+                    cfg: Some(bad_cfg),
+                    ..asked()
+                },
+                0,
+                &plain(),
+            )
+            .unwrap_err();
+            assert!(err.starts_with("cfg:"), "{bad_cfg}: {err}");
+        }
+    }
+
+    #[test]
+    fn tool_options_customize_cutout_and_upscale() {
+        let all = |_: &str| true;
+        let white_cut = work(
+            &catalog(),
+            Operation::Cutout,
+            &ToolAsked {
+                background: Some(CutoutBackground::White),
+                ..tool_asked(None)
+            },
+            (512, 512),
+            all,
+        )
+        .unwrap();
+        assert_eq!(
+            white_cut.tool_options.background,
+            Some(CutoutBackground::White)
+        );
+        let default_cut = work(
+            &catalog(),
+            Operation::Cutout,
+            &ToolAsked {
+                background: Some(CutoutBackground::Transparent),
+                ..tool_asked(None)
+            },
+            (512, 512),
+            all,
+        )
+        .unwrap();
+        assert!(default_cut.tool_options.is_empty());
+
+        let up4 = work(
+            &catalog(),
+            Operation::Upscale,
+            &ToolAsked {
+                scale: Some(4),
+                creativity: Some(7),
+                ..tool_asked(None)
+            },
+            (512, 768),
+            all,
+        )
+        .unwrap();
+        assert_eq!((up4.settings.width, up4.settings.height), (2048, 3072));
+        assert_eq!(up4.tool_options.scale, Some(4));
+        assert_eq!(up4.tool_options.creativity, Some(7));
+    }
+
+    #[test]
+    fn tool_options_refuse_invalid_combinations() {
+        let all = |_: &str| true;
+        // 4x upscale exceeding 8192 max side is refused
+        let too_big = work(
+            &catalog(),
+            Operation::Upscale,
+            &ToolAsked {
+                scale: Some(4),
+                ..tool_asked(None)
+            },
+            (2049, 512),
+            all,
+        )
+        .unwrap_err();
+        assert!(too_big.contains("8192"), "{too_big}");
+
+        // Invalid cross-operation options and bounds
+        let bad_scale = work(
+            &catalog(),
+            Operation::Upscale,
+            &ToolAsked {
+                scale: Some(3),
+                ..tool_asked(None)
+            },
+            (512, 512),
+            all,
+        )
+        .unwrap_err();
+        assert!(bad_scale.starts_with("scale:"), "{bad_scale}");
+
+        let bad_creativity = work(
+            &catalog(),
+            Operation::Upscale,
+            &ToolAsked {
+                creativity: Some(9),
+                ..tool_asked(None)
+            },
+            (512, 512),
+            all,
+        )
+        .unwrap_err();
+        assert!(
+            bad_creativity.starts_with("creativity:"),
+            "{bad_creativity}"
+        );
+
+        let bg_on_upscale = work(
+            &catalog(),
+            Operation::Upscale,
+            &ToolAsked {
+                background: Some(CutoutBackground::Black),
+                ..tool_asked(None)
+            },
+            (512, 512),
+            all,
+        )
+        .unwrap_err();
+        assert!(bg_on_upscale.starts_with("background:"), "{bg_on_upscale}");
+
+        let scale_on_cutout = work(
+            &catalog(),
+            Operation::Cutout,
+            &ToolAsked {
+                scale: Some(4),
+                ..tool_asked(None)
+            },
+            (512, 512),
+            all,
+        )
+        .unwrap_err();
+        assert!(scale_on_cutout.starts_with("scale:"), "{scale_on_cutout}");
     }
 }

@@ -461,7 +461,8 @@ impl Worker {
             .first()
             .ok_or_else(|| Step::Fail("the work of a tool on no picture".into()))?;
         let listed = |path: &str| installed.name(path).map(str::to_owned);
-        graph::tool(&self.catalog, tool, picture, &listed).map_err(Step::Fail)
+        graph::tool_with(&self.catalog, tool, picture, &recipe.tool_options, &listed)
+            .map_err(Step::Fail)
     }
 
     /// Uploads the finished pictures `inputs` an edit is made from into the folder [`UPLOADS`]
@@ -985,12 +986,13 @@ impl Worker {
                 .upload_tracked(&png, memory, &mut tracked_uploads)
                 .await?;
             let listed = |p: &str| installed.name(p).map(str::to_owned);
-            let graph = graph::turnaround_360(
+            let graph = graph::turnaround_360_with_seed(
                 &self.catalog,
                 tool,
                 &uploaded,
                 ta.frame_count,
                 cutout_tool,
+                ta.seed.unwrap_or(42),
                 &listed,
             )?;
             self.prepare_holds(

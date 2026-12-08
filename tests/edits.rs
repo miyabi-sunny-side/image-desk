@@ -938,6 +938,62 @@ async fn a_picture_is_cut_out_and_made_twice_as_large_keeping_what_is_transparen
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cutout_background_and_four_times_upscale_options_apply() {
+    let rig = Rig::start().await;
+    let (_, brought) = rig.import("sea.png", patterned(64, 48)).await;
+
+    // custom tool options: white background cutout and 4x upscale with custom creativity
+    let (status, white_cut) = rig
+        .post(
+            "/api/cutouts",
+            &json!({"picture": brought["id"], "background": "white"}),
+        )
+        .await;
+    assert_eq!(status, 201, "{white_cut}");
+    assert_eq!(white_cut["recipe"]["tool_options"]["background"], "white");
+    let white_cut = rig.made(&white_cut["id"]).await;
+    let g_white = rig.painter.graph(rig.painter.prompts().last().unwrap());
+    assert_eq!(g_white["cutout"]["inputs"]["background"], "white");
+    let (_, white_png) = rig
+        .bytes(&rig.server.url(&format!(
+            "/api/finals/{}/picture",
+            white_cut["finals"][0]["id"]
+        )))
+        .await;
+    let ((w_w, _), w_px) = rgba(&white_png);
+    let idx = ((40 * w_w + 60) * 4) as usize;
+    assert_eq!(w_px[idx + 3], 255, "solid background cutout is opaque");
+    let (_, white_small) = rig
+        .bytes(&rig.server.url(&format!(
+            "/api/finals/{}/small",
+            white_cut["finals"][0]["id"]
+        )))
+        .await;
+    assert!(
+        !webp_alpha(&white_small),
+        "opaque cutout small WebP has no alpha"
+    );
+
+    let (status, up4) = rig
+        .post(
+            "/api/upscales",
+            &json!({"picture": brought["id"], "scale": 4, "creativity": 6}),
+        )
+        .await;
+    assert_eq!(status, 201, "{up4}");
+    assert_eq!(up4["recipe"]["tool_options"]["scale"], 4);
+    assert_eq!(up4["recipe"]["tool_options"]["creativity"], 6);
+    let up4 = rig.made(&up4["id"]).await;
+    assert_eq!(
+        (&up4["finals"][0]["width"], &up4["finals"][0]["height"]),
+        (&json!(256), &json!(192))
+    );
+    let g_up4 = rig.painter.graph(rig.painter.prompts().last().unwrap());
+    assert_eq!(g_up4["upscale"]["inputs"]["upscale_factor"], "4");
+    assert_eq!(g_up4["upscale"]["inputs"]["creativity"], 6);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tool_is_refused_without_its_nodes_or_files_or_for_a_picture_too_large() {
     let lists: Vec<Listed> = LISTS
         .iter()

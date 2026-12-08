@@ -286,3 +286,99 @@ async fn turnaround_api_creates_lists_cancels_and_deletes_when_tools_are_install
         let _ = painter.graph(&id);
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turnaround_preserves_seed_and_saves_extracted_frame_onto_shelf() {
+    let (_home, painter, server) = start_env(LISTS_FULL).await;
+    let http = reqwest::Client::new();
+
+    // Hold the queue while checking seed creation & validation
+    http.put(server.url("/api/hold"))
+        .json(&json!({ "by": "test", "reason": "pause worker" }))
+        .send()
+        .await
+        .expect("hold");
+
+    let imported: Value = http
+        .post(server.url("/api/imports?name=hero.png"))
+        .header("content-type", "image/png")
+        .body(png())
+        .send()
+        .await
+        .expect("import")
+        .json()
+        .await
+        .expect("import json");
+    let pic_id = imported["id"].as_i64().expect("pic id");
+
+    let seeded_resp = http
+        .post(server.url("/api/turnarounds"))
+        .json(&json!({
+            "picture": pic_id,
+            "frame_count": 8,
+            "cutout": false,
+            "run_vggt": false,
+            "seed": 777
+        }))
+        .send()
+        .await
+        .expect("create seeded");
+    assert_eq!(seeded_resp.status(), 202);
+    let seeded: Value = seeded_resp.json().await.expect("seeded json");
+    assert_eq!(seeded["seed"], 777);
+    let ta_id = seeded["id"].as_i64().expect("ta id");
+
+    // Missing frame before completion returns 404 when trying to save frame 0 to shelf
+    let missing_save = http
+        .post(server.url(&format!("/api/turnarounds/{ta_id}/frames/0/save")))
+        .send()
+        .await
+        .expect("missing frame save");
+    assert_eq!(missing_save.status(), 404);
+
+    // Resume the queue and wait for Step 1 completion, then save frame 0 onto the shelf
+    let resumed = http
+        .delete(server.url("/api/hold?by=test"))
+        .send()
+        .await
+        .expect("resume");
+    assert!(resumed.status().is_success());
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let cur: Value = http
+            .get(server.url(&format!("/api/turnarounds/{ta_id}")))
+            .send()
+            .await
+            .expect("get ta")
+            .json()
+            .await
+            .expect("ta json");
+        if cur["state"] == "done" {
+            assert!(!cur["frames"].as_array().unwrap().is_empty());
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "turnaround did not complete: {cur}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    let prompts = painter.prompts();
+    assert_eq!(prompts.len(), 1);
+    let graph = painter.graph(&prompts[0]);
+    assert_eq!(graph["noise"]["inputs"]["noise_seed"], json!(777));
+
+    let save_resp = http
+        .post(server.url(&format!("/api/turnarounds/{ta_id}/frames/0/save")))
+        .send()
+        .await
+        .expect("save frame");
+    assert_eq!(save_resp.status(), 201);
+    let saved: Value = save_resp.json().await.expect("saved json");
+    assert_eq!(saved["state"], "done");
+    assert_eq!(saved["kind"], "import");
+    assert_eq!(saved["width"], 768);
+    assert_eq!(saved["height"], 768);
+}

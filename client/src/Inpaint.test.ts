@@ -112,6 +112,7 @@ describe("a part drawn again", () => {
   beforeEach(() => {
     window.localStorage.clear();
     form.draft = emptyDraft();
+    edit.reset();
     edit.draft = { model: null, inputs: [], prompt: "", count: 2, seed: null };
   });
 
@@ -370,5 +371,48 @@ describe("a part drawn again", () => {
       );
       expect(dialog.querySelector('[data-warn="true"]')).toBeNull();
     }
+  });
+
+  it("launches from /edit 部分修正 mode and sends negative prompt to POST /api/inpaints", async () => {
+    const desk = new FakeDesk();
+    const picture = desk.shelved("gacha");
+    await opened(desk);
+    await toScreen("加工");
+    const editForm = await screen.findByRole("form", { name: "加工" });
+
+    await fireEvent.click(
+      within(editForm).getByRole("button", { name: "部分修正" }),
+    );
+    edit.relay(picture.id);
+    const launchBtn = within(editForm).getByRole("button", {
+      name: "マスクを塗って描き直す",
+    }) as HTMLButtonElement;
+    await waitFor(() => expect(launchBtn.disabled).toBe(false));
+    await fireEvent.click(launchBtn);
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "一部を描き直す",
+    });
+    const surface = within(dialog).getByLabelText("塗る面");
+    await hand(surface, [100, 100], [200, 100]);
+    await fireEvent.input(within(dialog).getByLabelText("描くもの"), {
+      target: { value: "sunglasses" },
+    });
+    await fireEvent.input(within(dialog).getByLabelText("ネガティブ"), {
+      target: { value: "blurry, artifacts" },
+    });
+    await fireEvent.click(
+      within(dialog).getByRole("button", { name: "描き直す" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        desk.sent.find((one) => one.path === "/api/inpaints")?.body,
+      ).toMatchObject({
+        picture: picture.id,
+        positive: "sunglasses",
+        negative: "blurry, artifacts",
+      }),
+    );
   });
 });

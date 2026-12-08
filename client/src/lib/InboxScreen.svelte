@@ -101,7 +101,7 @@
       await load();
       await feed.refresh();
       if (intoEdit) {
-        edit.add(final.id);
+        edit.relay(final.id);
         go("edit");
         // the keys go on to the instruction of the edit it is a picture of
         await tick();

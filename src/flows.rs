@@ -726,6 +726,7 @@ mod tests {
             strength: None,
             masked: None,
             tool,
+            tool_options: crate::orders::ToolOptions::default(),
             controlnets: Vec::new(),
         }
     }

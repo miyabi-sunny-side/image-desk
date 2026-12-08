@@ -55,9 +55,8 @@ export function turnaroundChoice(
   };
 }
 
-/** What the tools do with pictures, `run` told which work: one that cannot be run stays, with
- * why (`none` first, what is missing to do anything; then that one is being asked). Nothing
- * where the desk has no tool. */
+/** What the tools do with pictures, `run` told which work: one that cannot be run stays in
+ * place, with why (`none` first, what is missing to do anything; then that one is being asked). */
 export function toolChoices(
   tools: readonly Tool[],
   sending: boolean,

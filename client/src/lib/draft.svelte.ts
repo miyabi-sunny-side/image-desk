@@ -81,7 +81,23 @@ class Form {
   /** Fills the form in from a gacha of `count` drawn before, with its model, and puts the
    * keys in it. */
   fill(recipe: Recipe, count: number): void {
-    this.draft = filled(this.draft, recipe, count);
+    const known = models.list.find((one) => one.id === recipe.model);
+    const next = filled(this.draft, recipe, count);
+    if (known !== undefined) {
+      if (
+        recipe.settings.steps > 0 &&
+        recipe.settings.steps !== known.recommended.steps
+      ) {
+        next.steps = recipe.settings.steps;
+      }
+      if (
+        recipe.settings.cfg > 0 &&
+        Math.abs(recipe.settings.cfg - known.recommended.cfg) > 1e-6
+      ) {
+        next.cfg = recipe.settings.cfg;
+      }
+    }
+    this.draft = next;
     chooseModel(recipe.model);
     this.errors =
       models.chosen === recipe.model

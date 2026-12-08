@@ -23,7 +23,6 @@
   import PoseEditor from "./PoseEditor.svelte";
   import { consumePoseModelId, go } from "./router.svelte";
   import { toolUnavailableReason } from "./tools";
-  import TurnaroundPanel from "./TurnaroundPanel.svelte";
 
   let title = $state<HTMLElement | undefined>();
   let poses = $state<Pose[]>([]);
@@ -393,8 +392,6 @@
         {/each}
       </ul>
     {/if}
-
-    <TurnaroundPanel />
   {/if}
 </div>
 

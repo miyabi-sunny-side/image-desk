@@ -80,6 +80,16 @@ export interface ControlImage {
   url: string;
 }
 
+/** Background fill mode for BEN3 foreground extraction (`POST /api/cutouts`). */
+export type CutoutBackground = "transparent" | "white" | "black" | "green";
+
+/** Optional parameters for a tool run (`POST /api/cutouts`, `POST /api/upscales`). */
+export interface ToolOptions {
+  background?: CutoutBackground;
+  scale?: 2 | 4;
+  creativity?: number;
+}
+
 /** What a tool does with a picture of the shelf. */
 export type ToolWork = "upscale" | "cutout";
 
@@ -124,6 +134,8 @@ export interface Recipe {
   /** What a tool did to its one input: the work of a tool has no prompt, and of the settings
    * its size alone. */
   tool?: ToolWork;
+  /** Custom parameters applied to a tool run, when non-default values were chosen. */
+  tool_options?: ToolOptions;
   /** ControlNet slots applied to SDXL gacha / final / img2img orders. */
   controlnets?: ControlNetSlot[];
 }
@@ -228,6 +240,10 @@ export interface Asked {
   pose_id?: number;
   /** Whether to append the linked pose's auxiliary tags (default true). */
   apply_pose_tags?: boolean;
+  /** Optional sampling step count override (`1..=150`). */
+  steps?: number;
+  /** Optional classifier-free guidance override (`1.0..=30.0`). */
+  cfg?: number;
 }
 
 /** What the desk refused, with the reason it told. */
@@ -938,6 +954,8 @@ export interface EditAsked {
   /** Ids of the shelf, in the order the prompt counts them. */
   inputs: number[];
   prompt: string;
+  width?: number;
+  height?: number;
   count: number;
   seed?: number;
 }
@@ -1191,10 +1209,18 @@ export function askTool(
   work: ToolWork,
   picture: number,
   tool?: string,
+  options?: ToolOptions,
 ): Promise<Edit> {
   return send("POST", work === "upscale" ? "/api/upscales" : "/api/cutouts", {
     picture,
     ...(tool === undefined ? {} : { tool }),
+    ...(options?.background === undefined
+      ? {}
+      : { background: options.background }),
+    ...(options?.scale === undefined ? {} : { scale: options.scale }),
+    ...(options?.creativity === undefined
+      ? {}
+      : { creativity: options.creativity }),
   });
 }
 
@@ -1521,6 +1547,7 @@ export interface Turnaround {
   frame_count: number;
   cutout: boolean;
   run_vggt: boolean;
+  seed?: number | null;
   vggt_state: "idle" | JobState;
   vggt_cameras_file: string | null;
   vggt_pointcloud_file: string | null;
@@ -1548,6 +1575,7 @@ export function createTurnaround(body: {
   frame_count?: number;
   cutout?: boolean;
   run_vggt?: boolean;
+  seed?: number;
 }): Promise<Turnaround> {
   return send("POST", "/api/turnarounds", body);
 }
@@ -1570,6 +1598,11 @@ export function runTurnaroundVggt(id: number): Promise<Turnaround> {
 /** URL of extracted turnaround frame `idx`. */
 export function turnaroundFrameUrl(id: number, idx: number): string {
   return `/api/turnarounds/${id}/frames/${idx}`;
+}
+
+/** Saves extracted turnaround frame `idx` onto the shelf as an imported finished picture. */
+export function saveTurnaroundFrame(id: number, idx: number): Promise<Final> {
+  return send("POST", `/api/turnarounds/${id}/frames/${idx}/save`);
 }
 
 /** URL of the generated `turnaround.mp4` video for turnaround `id`. */

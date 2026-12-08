@@ -501,6 +501,12 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX models_3d_character ON models_3d(character_id);
     CREATE INDEX models_3d_open ON models_3d(state);
     ",
+    // 20: optional per-run tool parameters (cutout background, upscale scale/creativity) and
+    // turnaround seed
+    "
+    ALTER TABLE orders ADD COLUMN tool_options TEXT;
+    ALTER TABLE turnarounds ADD COLUMN seed INTEGER;
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the

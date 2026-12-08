@@ -140,6 +140,7 @@ fn applied(
     let asked = ToolAsked {
         picture,
         tool: template.tool_id.clone(),
+        ..ToolAsked::default()
     };
     orders::work(&desk.catalog, operation, &asked, size, has)
         .map(|recipe| (recipe, vec![0]))

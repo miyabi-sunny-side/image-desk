@@ -13,7 +13,9 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::Desk;
-use crate::api::{Failure, Id, bad, unreadable};
+use crate::api::{Failure, Id, bad, random, unreadable};
+use crate::orders::SEED_MAX;
+use crate::store::FinalView;
 use crate::turnarounds::{FRAME_COUNT_DEFAULT, FRAME_COUNT_MAX, FRAME_COUNT_MIN, Turnaround};
 
 pub fn routes() -> Router<Desk> {
@@ -30,6 +32,10 @@ pub fn routes() -> Router<Desk> {
         .route("/turnarounds/{id}/vggt", post(run_vggt))
         .route("/turnarounds/{id}/video", get(get_video))
         .route("/turnarounds/{id}/frames/{idx}", get(get_frame))
+        .route(
+            "/turnarounds/{id}/frames/{idx}/save",
+            post(save_frame_to_shelf),
+        )
         .route("/turnarounds/{id}/vggt/cameras", get(get_cameras))
 }
 
@@ -102,6 +108,8 @@ struct CreateTurnaround {
     cutout: bool,
     #[serde(default)]
     run_vggt: bool,
+    #[serde(default)]
+    seed: Option<u64>,
 }
 
 async fn list_turnarounds(State(desk): State<Desk>) -> Result<Json<serde_json::Value>, Failure> {
@@ -130,6 +138,11 @@ async fn create_turnaround(
             "frame_count: must be between {FRAME_COUNT_MIN} and {FRAME_COUNT_MAX}"
         )));
     }
+    if let Some(seed) = input.seed
+        && seed > SEED_MAX
+    {
+        return Err(bad(format!("seed: {seed} is not at most {SEED_MAX}")));
+    }
     require_tool(&desk, ToolKind::MiniminiH3Turnaround).await?;
     if input.cutout {
         require_tool(&desk, ToolKind::Ben3).await?;
@@ -137,9 +150,14 @@ async fn create_turnaround(
     if input.run_vggt {
         require_tool(&desk, ToolKind::VggtGeometry).await?;
     }
-    let item =
-        desk.jobs
-            .create_turnaround(input.picture, frame_count, input.cutout, input.run_vggt)?;
+    let chosen_seed = input.seed.unwrap_or_else(|| random() % (SEED_MAX + 1));
+    let item = desk.jobs.create_turnaround_with_seed(
+        input.picture,
+        frame_count,
+        input.cutout,
+        input.run_vggt,
+        Some(chosen_seed),
+    )?;
     Ok((StatusCode::ACCEPTED, Json(item)))
 }
 
@@ -179,6 +197,23 @@ async fn get_frame(
     }
     let bytes = desk.jobs.turnaround_frame(id, idx)?;
     Ok(([(header::CONTENT_TYPE, "image/png")], bytes))
+}
+
+/// `POST /api/turnarounds/{id}/frames/{idx}/save`: imports extracted turnaround frame `idx`
+/// directly onto the shelf as a finished picture so the user can inspect, edit, upscale, cut out,
+/// or add that angle to a character without downloading and re-uploading.
+async fn save_frame_to_shelf(
+    State(desk): State<Desk>,
+    Path((id, idx)): Path<(i64, usize)>,
+) -> Result<(StatusCode, Json<FinalView>), Failure> {
+    if id <= 0 {
+        return Err(bad("id: must be positive"));
+    }
+    let bytes = desk.jobs.turnaround_frame(id, idx)?;
+    let kept = crate::picture::imported(&bytes).map_err(bad)?;
+    let name = format!("turnaround-{id}-frame-{}.png", idx + 1);
+    let view = desk.jobs.import(&name, &kept)?;
+    Ok((StatusCode::CREATED, Json(view)))
 }
 
 async fn get_cameras(State(desk): State<Desk>, Id(id): Id) -> Result<impl IntoResponse, Failure> {

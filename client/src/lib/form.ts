@@ -9,6 +9,10 @@ const COUNT_MAX = 100;
 const SIDE_MIN = 256;
 const SIDE_MAX = 2048;
 const SIDE_STEP = 16;
+const STEPS_MIN = 1;
+const STEPS_MAX = 150;
+const CFG_MIN = 1.0;
+const CFG_MAX = 30.0;
 
 /** The form as it is filled in; a number field left empty is null. */
 export interface Draft {
@@ -21,6 +25,10 @@ export interface Draft {
   count: number | null;
   /** Empty: the desk chooses one. */
   seed: number | null;
+  /** Optional sampling steps override; null uses the model's recommended steps. */
+  steps: number | null;
+  /** Optional classifier-free guidance override; null uses the model's recommended cfg. */
+  cfg: number | null;
   /** Optional ControlNet guidance slots (SDXL only). */
   controlnets: ControlNetSlot[];
   /** Linked saved 3D pose id (for SDXL auxiliary tag auto-attachment). */
@@ -30,7 +38,15 @@ export interface Draft {
 }
 
 export type Field =
-  "model" | "positive" | "width" | "height" | "count" | "seed" | "controlnets";
+  | "model"
+  | "positive"
+  | "width"
+  | "height"
+  | "count"
+  | "seed"
+  | "steps"
+  | "cfg"
+  | "controlnets";
 
 export type Checked =
   { asked: Asked } | { errors: Partial<Record<Field, string>> };
@@ -44,6 +60,8 @@ export function emptyDraft(): Draft {
     height: null,
     count: COUNT_DEFAULT,
     seed: null,
+    steps: null,
+    cfg: null,
     controlnets: [],
     pose_id: null,
     apply_pose_tags: true,
@@ -52,11 +70,13 @@ export function emptyDraft(): Draft {
 
 /** `draft` with the size `model` recommends. */
 export function sized(draft: Draft, model: Model): Draft {
+  const switched = draft.model !== null && draft.model !== model.id;
   return {
     ...draft,
     model: model.id,
     width: model.recommended.width,
     height: model.recommended.height,
+    ...(switched ? { steps: null, cfg: null } : {}),
   };
 }
 
@@ -126,6 +146,8 @@ export function filled(draft: Draft, recipe: Recipe, count: number): Draft {
     height: recipe.settings.height,
     count,
     seed: null,
+    steps: null,
+    cfg: null,
     controlnets: (recipe.controlnets ?? []).map((slot) => ({ ...slot })),
     pose_id: null,
     apply_pose_tags: true,
@@ -172,6 +194,15 @@ export function check(
   if (draft.seed !== null && !whole(draft.seed, 0, seedMax)) {
     errors.seed = `seed は 0〜${seedMax} の整数にしてください`;
   }
+  if (draft.steps !== null && !whole(draft.steps, STEPS_MIN, STEPS_MAX)) {
+    errors.steps = `ステップ数は ${STEPS_MIN}〜${STEPS_MAX} の整数にしてください`;
+  }
+  if (
+    draft.cfg !== null &&
+    (!Number.isFinite(draft.cfg) || draft.cfg < CFG_MIN || draft.cfg > CFG_MAX)
+  ) {
+    errors.cfg = `CFG は ${CFG_MIN}〜${CFG_MAX} の範囲にしてください`;
+  }
   const checksControlnets = family === undefined || family === "sdxl";
   if (
     checksControlnets &&
@@ -195,6 +226,12 @@ export function check(
   };
   if (draft.seed !== null) {
     asked.seed = draft.seed;
+  }
+  if (draft.steps !== null) {
+    asked.steps = draft.steps;
+  }
+  if (draft.cfg !== null) {
+    asked.cfg = draft.cfg;
   }
   const activeControlnets = checksControlnets
     ? draft.controlnets.filter(
@@ -249,6 +286,8 @@ export function restored(text: string | null): Draft {
     width: number("width"),
     height: number("height"),
     count: number("count"),
+    steps: typeof from.steps === "number" ? from.steps : null,
+    cfg: typeof from.cfg === "number" ? from.cfg : null,
     controlnets,
     pose_id: typeof from.pose_id === "number" ? from.pose_id : null,
     apply_pose_tags:

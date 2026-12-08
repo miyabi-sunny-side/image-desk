@@ -22,6 +22,8 @@ pub struct Turnaround {
     pub frame_count: u32,
     pub cutout: bool,
     pub run_vggt: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
     pub vggt_state: String,
     pub vggt_cameras_file: Option<String>,
     pub vggt_pointcloud_file: Option<String>,
@@ -53,6 +55,7 @@ fn read_turnaround(row: &Row) -> rusqlite::Result<Turnaround> {
     let frame_count: i64 = row.get("frame_count")?;
     let cutout: i64 = row.get("cutout")?;
     let run_vggt: i64 = row.get("run_vggt")?;
+    let seed: Option<i64> = row.get("seed")?;
     Ok(Turnaround {
         id: row.get("id")?,
         source_picture: row.get("source_picture")?,
@@ -62,6 +65,7 @@ fn read_turnaround(row: &Row) -> rusqlite::Result<Turnaround> {
         frame_count: u32::try_from(frame_count).unwrap_or(FRAME_COUNT_DEFAULT),
         cutout: cutout != 0,
         run_vggt: run_vggt != 0,
+        seed: seed.map(i64::cast_unsigned),
         vggt_state: row.get("vggt_state")?,
         vggt_cameras_file: row.get("vggt_cameras_file")?,
         vggt_pointcloud_file: row.get("vggt_pointcloud_file")?,
@@ -72,7 +76,7 @@ fn read_turnaround(row: &Row) -> rusqlite::Result<Turnaround> {
 }
 
 const SELECT_COLS: &str = "id, source_picture, state, video_file, frames_json, frame_count, \
-    cutout, run_vggt, vggt_state, vggt_cameras_file, vggt_pointcloud_file, error, created, updated";
+    cutout, run_vggt, seed, vggt_state, vggt_cameras_file, vggt_pointcloud_file, error, created, updated";
 
 /// Lists all turnarounds, newest first.
 ///
@@ -117,15 +121,41 @@ pub fn create(
     run_vggt: bool,
     now: i64,
 ) -> Result<Turnaround, Refused> {
+    create_with_seed(
+        conn,
+        source_picture,
+        frame_count,
+        cutout,
+        run_vggt,
+        None,
+        now,
+    )
+}
+
+/// Creates a new waiting turnaround job with an optional noise `seed`.
+///
+/// # Errors
+///
+/// [`Refused::Failed`] on database error.
+pub fn create_with_seed(
+    conn: &Connection,
+    source_picture: i64,
+    frame_count: u32,
+    cutout: bool,
+    run_vggt: bool,
+    seed: Option<u64>,
+    now: i64,
+) -> Result<Turnaround, Refused> {
     conn.execute(
         "INSERT INTO turnarounds (source_picture, state, frames_json, frame_count, cutout, \
-         run_vggt, vggt_state, created, updated) \
-         VALUES (?1, 'waiting', '[]', ?2, ?3, ?4, 'idle', ?5, ?5)",
+         run_vggt, seed, vggt_state, created, updated) \
+         VALUES (?1, 'waiting', '[]', ?2, ?3, ?4, ?5, 'idle', ?6, ?6)",
         params![
             source_picture,
             i64::from(frame_count),
             i64::from(cutout),
             i64::from(run_vggt),
+            seed.map(u64::cast_signed),
             now,
         ],
     )?;

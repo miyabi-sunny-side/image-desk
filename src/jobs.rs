@@ -1333,14 +1333,37 @@ impl Jobs {
         cutout: bool,
         run_vggt: bool,
     ) -> Result<crate::turnarounds::Turnaround, Refused> {
+        self.create_turnaround_with_seed(source_picture, frame_count, cutout, run_vggt, None)
+    }
+
+    /// Queues a 360-degree turnaround job with an optional explicit generation seed.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotFound`] if the picture does not exist, or [`Refused::Failed`].
+    pub fn create_turnaround_with_seed(
+        &self,
+        source_picture: i64,
+        frame_count: u32,
+        cutout: bool,
+        run_vggt: bool,
+        seed: Option<u64>,
+    ) -> Result<crate::turnarounds::Turnaround, Refused> {
         let db = self.db();
         if store::final_view(&db, source_picture)?.is_none() {
             return Err(Refused::NotFound(format!(
                 "there is no picture {source_picture}"
             )));
         }
-        let item =
-            crate::turnarounds::create(&db, source_picture, frame_count, cutout, run_vggt, now())?;
+        let item = crate::turnarounds::create_with_seed(
+            &db,
+            source_picture,
+            frame_count,
+            cutout,
+            run_vggt,
+            seed,
+            now(),
+        )?;
         drop(db);
         self.changed();
         Ok(item)
@@ -2007,6 +2030,7 @@ mod tests {
             strength: None,
             masked: None,
             tool: None,
+            tool_options: crate::orders::ToolOptions::default(),
             controlnets: vec![ControlNetSlot {
                 controlnet: "sdxl-union".into(),
                 mode: ControlNetType::Openpose,

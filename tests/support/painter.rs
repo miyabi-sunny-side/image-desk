@@ -139,10 +139,19 @@ fn tooled(graph: &Value, inputs: &HashMap<String, Vec<u8>>) -> Option<((u32, u32
     let png = inputs.get(name)?;
     let side = |at: usize| Some(u32::from_be_bytes(png.get(at..at + 4)?.try_into().ok()?));
     let (width, height) = (side(16)?, side(20)?);
-    if graph.get("upscale").is_some() {
-        Some(((2 * width, 2 * height), false))
+    if let Some(up) = graph.get("upscale") {
+        let factor = up["inputs"]["upscale_factor"]
+            .as_str()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(2);
+        Some(((factor * width, factor * height), false))
     } else {
-        graph.get("cutout").map(|_| ((width, height), true))
+        graph.get("cutout").map(|node| {
+            let transparent = node["inputs"]["background"]
+                .as_str()
+                .is_none_or(|bg| bg == "transparent");
+            ((width, height), transparent)
+        })
     }
 }
 

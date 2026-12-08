@@ -32,6 +32,8 @@ import type {
   TagProgress,
   TagStatus,
   TagValues,
+  ToolOptions,
+  Turnaround,
 } from "./lib/api";
 import { quoteItem } from "./lib/prompting";
 
@@ -253,6 +255,8 @@ export class FakeDesk {
   characters: Character[] = [];
   /** The 3D character models, newest first. */
   models3d: Model3d[] = [];
+  /** The 360-degree turnarounds, newest first. */
+  turnarounds: Turnaround[] = [];
   /** The tools that do one thing with a picture of the shelf. */
   tools: Tool[] = [
     {
@@ -932,6 +936,8 @@ export class FakeDesk {
           models: string[];
           inputs: number[];
           prompt: string;
+          width?: number;
+          height?: number;
           count: number;
         };
         const edits = asked.models.map((model) => {
@@ -941,7 +947,11 @@ export class FakeDesk {
             family: found.family,
             positive: asked.prompt,
             negative: "",
-            settings: { ...found.recommended },
+            settings: {
+              ...found.recommended,
+              ...(asked.width === undefined ? {} : { width: asked.width }),
+              ...(asked.height === undefined ? {} : { height: asked.height }),
+            },
             gacha: null,
             inputs: [...asked.inputs],
           };
@@ -973,13 +983,19 @@ export class FakeDesk {
         queued: 0,
         idle: true,
       });
-    switch (route) {
+    switch (route.replace(/\/frames\/\d+\/save$/, "/frames/:idx/save")) {
       case "POST /api/upscales":
       case "POST /api/cutouts": {
         const work: ToolWork = route.endsWith("upscales")
           ? "upscale"
           : "cutout";
-        const asked = body as { picture: number; tool?: string };
+        const asked = body as {
+          picture: number;
+          tool?: string;
+          background?: ToolOptions["background"];
+          scale?: 2 | 4;
+          creativity?: number;
+        };
         const tool = this.tools.find(
           (one) => one.does === work && (asked.tool ?? one.id) === one.id,
         );
@@ -1005,7 +1021,7 @@ export class FakeDesk {
           );
         }
         const [width, height] = [source.width ?? 1024, source.height ?? 1024];
-        const scale = work === "upscale" ? 2 : 1;
+        const scale = work === "upscale" ? (asked.scale ?? 2) : 1;
         if (width * scale > 8192 || height * scale > 8192) {
           return json(
             {
@@ -1014,6 +1030,19 @@ export class FakeDesk {
             400,
           );
         }
+        const toolOptions: ToolOptions = {
+          ...(work === "cutout" &&
+          asked.background !== undefined &&
+          asked.background !== "transparent"
+            ? { background: asked.background }
+            : {}),
+          ...(work === "upscale" && asked.scale === 4 ? { scale: 4 } : {}),
+          ...(work === "upscale" &&
+          asked.creativity !== undefined &&
+          asked.creativity !== 4
+            ? { creativity: asked.creativity }
+            : {}),
+        };
         const recipe = {
           model: tool.id,
           family: null,
@@ -1030,6 +1059,9 @@ export class FakeDesk {
           gacha: null,
           inputs: [asked.picture],
           tool: work,
+          ...(Object.keys(toolOptions).length > 0
+            ? { tool_options: toolOptions }
+            : {}),
         };
         const made = this.shelved("edit", {
           state: "waiting",
@@ -1043,33 +1075,53 @@ export class FakeDesk {
           201,
         );
       }
+      case "GET /api/turnarounds":
+        return json({ turnarounds: structuredClone(this.turnarounds) });
       case "POST /api/turnarounds": {
         const asked = body as {
           picture: number;
           frame_count?: number;
           cutout?: boolean;
           run_vggt?: boolean;
+          seed?: number;
         };
         const now = Math.floor(Date.now() / 1000);
-        return json(
-          {
-            id: (this.#id += 1),
-            source_picture: asked.picture,
-            state: "waiting",
-            video_file: null,
-            frames: [],
-            frame_count: asked.frame_count ?? 12,
-            cutout: asked.cutout ?? false,
-            run_vggt: asked.run_vggt ?? false,
-            vggt_state: "idle",
-            vggt_cameras_file: null,
-            vggt_pointcloud_file: null,
-            error: null,
-            created: now,
-            updated: now,
-          },
-          202,
-        );
+        const created: Turnaround = {
+          id: (this.#id += 1),
+          source_picture: asked.picture,
+          state: "waiting",
+          video_file: null,
+          frames: [],
+          frame_count: asked.frame_count ?? 12,
+          cutout: asked.cutout ?? false,
+          run_vggt: asked.run_vggt ?? false,
+          seed: asked.seed ?? 42,
+          vggt_state: "idle",
+          vggt_cameras_file: null,
+          vggt_pointcloud_file: null,
+          error: null,
+          created: now,
+          updated: now,
+        };
+        this.turnarounds = [created, ...this.turnarounds];
+        return json(structuredClone(created), 202);
+      }
+      case "POST /api/turnarounds/:id/frames/:idx/save": {
+        const parts = url.pathname.split("/");
+        const taId = Number(parts[3]);
+        const idx = Number(parts[5]);
+        const ta = this.turnarounds.find((one) => one.id === taId);
+        if (ta === undefined) {
+          return json({ error: `turnaround ${taId} not found` }, 404);
+        }
+        if (ta.state !== "done" || idx < 0 || idx >= ta.frames.length) {
+          return json({ error: "frame not ready" }, 409);
+        }
+        const saved = this.shelved("import", {
+          name: `turnaround-${taId}-frame-${idx + 1}.png`,
+        });
+        this.bump();
+        return json(structuredClone(saved), 201);
       }
       case "PUT /api/hold": {
         const asked = body as {
@@ -1904,6 +1956,8 @@ export class FakeDesk {
           model: string;
           inputs: number[];
           prompt: string;
+          width?: number;
+          height?: number;
           count: number;
         };
         for (const input of asked.inputs) {
@@ -1921,7 +1975,11 @@ export class FakeDesk {
           family: model.family,
           positive: asked.prompt,
           negative: "",
-          settings: { ...model.recommended },
+          settings: {
+            ...model.recommended,
+            ...(asked.width === undefined ? {} : { width: asked.width }),
+            ...(asked.height === undefined ? {} : { height: asked.height }),
+          },
           gacha: null,
           inputs: [...asked.inputs],
         };
@@ -1940,6 +1998,7 @@ export class FakeDesk {
           mask: string;
           model: string;
           positive: string;
+          negative?: string;
           strength: number;
           count: number;
         };
@@ -1958,7 +2017,7 @@ export class FakeDesk {
           model: model.id,
           family: model.family,
           positive: asked.positive,
-          negative: "",
+          negative: asked.negative ?? "",
           settings: { ...model.recommended },
           gacha: null,
           inputs: [asked.picture],
@@ -1984,6 +2043,8 @@ export class FakeDesk {
           height?: number;
           count: number;
           seed?: number;
+          steps?: number;
+          cfg?: number;
           controlnets?: ControlNetSlot[];
           pose_id?: number;
           apply_pose_tags?: boolean;
@@ -2014,6 +2075,8 @@ export class FakeDesk {
             ...model.recommended,
             width,
             height,
+            ...(asked.steps === undefined ? {} : { steps: asked.steps }),
+            ...(asked.cfg === undefined ? {} : { cfg: asked.cfg }),
           },
           gacha: null,
           inputs: [asked.picture],
@@ -2162,6 +2225,12 @@ export class FakeDesk {
     gacha.recipe.negative = asked.negative;
     gacha.recipe.settings.width = asked.width;
     gacha.recipe.settings.height = asked.height;
+    if (asked.steps !== undefined) {
+      gacha.recipe.settings.steps = asked.steps;
+    }
+    if (asked.cfg !== undefined) {
+      gacha.recipe.settings.cfg = asked.cfg;
+    }
     this.bump();
     return json(structuredClone(gacha), 201);
   }

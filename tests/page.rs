@@ -169,6 +169,10 @@ const READ_ONLY: &[Test] = &[
         "poses, pose editor, and 3d models screens focus their heading, keep one primary button, and stay within wide and narrow windows",
         poses_and_models3d_in_the_windows
     ),
+    test!(
+        "all 6 edit workbench modes fit wide and narrow windows without overflow or truncated tabs, keep one primary button, and show 360 turnarounds",
+        edit_workbench_modes_in_the_windows
+    ),
 ];
 
 /// Tests that mutate server state (queue hold, gacha submission, picture import/deletion),
@@ -3645,6 +3649,110 @@ async fn poses_and_models3d_in_the_windows(page: Arc<Page>, server: Arc<Server>)
         assert_models3d_screen_and_modal(&page, &server, width, &look).await;
     }
 
+    page.forget(hook).await;
+}
+
+const EDIT_WORKBENCH_JS: &str = "(() => { \
+  const sent = window.fetch; \
+  window.fetch = async (input, init) => { \
+    const url = String(input); \
+    if (url.includes('/api/models')) { \
+      const answer = await sent(input, init); \
+      const told = await answer.json(); \
+      told.inpaint = true; \
+      told.models = told.models.map((m) => (m.pictures ?? 0) > 0 \
+        ? {...m, available: true, missing: []} : m); \
+      told.tools = [ \
+        {id: 'sr', kind: 'kandinsky-imagesr', does: 'upscale', name: 'Kandinsky ImageSR 2.0', available: true, missing: [], nodes: true}, \
+        {id: 'ben3', kind: 'ben3', does: 'cutout', name: 'BEN3', available: true, missing: [], nodes: true}, \
+        {id: 'ta', kind: 'minimini-h3-turnaround', does: 'turnaround', name: 'MiniMini-H3 360°', available: true, missing: [], nodes: true}, \
+        {id: 'vggt', kind: 'vggt-geometry', does: 'vggt', name: 'VGGT 1B', available: true, missing: [], nodes: true} \
+      ]; \
+      return new Response(JSON.stringify(told), {status: 200, headers: {'content-type': 'application/json'}}); \
+    } \
+    if (url.startsWith('/api/turnarounds') && (!init || (init.method ?? 'GET') === 'GET')) { \
+      if (url.includes('/frames/')) return sent('/api/finals/1/small'); \
+      return new Response(JSON.stringify({turnarounds: [{ \
+        id: 12, source_picture: 1, state: 'done', video_file: null, \
+        frames: ['f0.png', 'f1.png', 'f2.png', 'f3.png'], frame_count: 4, \
+        cutout: true, run_vggt: false, seed: 777, vggt_state: 'idle', \
+        vggt_cameras_file: null, vggt_pointcloud_file: null, error: null, created: 1, updated: 2 \
+      }]}), {status: 200, headers: {'content-type': 'application/json'}}); \
+    } \
+    return sent(input, init); \
+  }; \
+})();";
+
+async fn edit_workbench_modes_in_the_windows(page: Arc<Page>, server: Arc<Server>) {
+    let hook = page.before_each_page(EDIT_WORKBENCH_JS).await;
+    for (width, height, theme) in [
+        (1440, 900, "dark"),
+        (1280, 720, "light"),
+        (375, 812, "dark"),
+        (320, 640, "light"),
+    ] {
+        let look = format!("{width}x{height} {theme}");
+        page.look(theme, width, height).await;
+        page.open(&server.url("/edit")).await;
+        page.until(
+            "edit workbench modes and shelf picture render",
+            "const cell = document.querySelector('[data-region=finals] [data-cell][data-state=done]'); \
+             return document.querySelectorAll('[data-edit-mode]').length === 6 && cell !== null;",
+            Value::Null,
+        )
+        .await;
+        page.js(
+            "document.querySelector('[data-region=finals] [data-cell][data-state=done]')?.focus();",
+            Value::Null,
+        )
+        .await;
+        page.keys(&["a"]).await;
+        for mode in [
+            "instruction",
+            "cutout",
+            "upscale",
+            "turnaround",
+            "img2img",
+            "inpaint",
+        ] {
+            page.js(
+                "document.querySelector(`[data-edit-mode=\"${arguments[0]}\"]`)?.click();",
+                json!([mode]),
+            )
+            .await;
+            let at = page
+                .until(
+                    "edit mode switches cleanly",
+                    "const btn = document.querySelector(`[data-edit-mode=\"${arguments[0]}\"]`); \
+                     if (!btn || btn.getAttribute('aria-pressed') !== 'true') return null; \
+                     const modes = [...document.querySelectorAll('[data-edit-mode]')]; \
+                     const clipped = modes.some((m) => m.scrollWidth > m.clientWidth + 1); \
+                     const primaries = [...document.querySelectorAll('.btn.primary')] \
+                       .filter((el) => el.getClientRects().length > 0).length; \
+                     const hasTa = !!document.querySelector('[aria-label=\"360度ターンアラウンド一覧\"]'); \
+                     return { pageWidth: document.documentElement.scrollWidth, clipped, primaries, hasTa };",
+                    json!([mode]),
+                )
+                .await;
+            assert!(
+                at["pageWidth"].as_u64().unwrap() <= u64::from(width),
+                "{look} ({mode}): horizontal overflow: {at}"
+            );
+            assert_eq!(
+                at["clipped"], false,
+                "{look} ({mode}): mode tab label truncated: {at}"
+            );
+            assert_eq!(
+                at["primaries"], 1,
+                "{look} ({mode}): expected single visible .btn.primary: {at}"
+            );
+            assert_eq!(
+                at["hasTa"],
+                mode == "turnaround",
+                "{look} ({mode}): turnaround panel visibility mismatch: {at}"
+            );
+        }
+    }
     page.forget(hook).await;
 }
 

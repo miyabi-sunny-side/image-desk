@@ -45,6 +45,7 @@
   let shown = $state(true);
   let feather = $state(featherOf(size.width, size.height));
   let prompt = $state("");
+  let negative = $state("");
   const sdxl = $derived(
     models.list.filter((model) => model.family === "sdxl" && model.available),
   );
@@ -198,6 +199,7 @@
         mask: url,
         model: chosen,
         positive: prompt,
+        ...(negative.trim() === "" ? {} : { negative }),
         strength,
         count,
         ...(seed === null ? {} : { seed }),
@@ -369,6 +371,21 @@
         bind:value={prompt}
         model={chosen}
       />
+      <details class="fold">
+        <summary
+          >ネガティブ{#if negative.trim() !== ""}<span class="filled"
+              >入力あり</span
+            >{/if}</summary
+        >
+        <PromptField
+          id="inpaint-negative"
+          label="ネガティブ"
+          quiet
+          rows={2}
+          bind:value={negative}
+          model={chosen}
+        />
+      </details>
       <div class="ask">
         <button
           class="btn primary"

@@ -63,12 +63,19 @@ describe("the pictures chosen on the shelf", () => {
 
 describe("the name of a picture of the shelf", () => {
   it("is what a tool did, for a picture a tool made, else its kind", () => {
-    const made = (tool: "upscale" | "cutout") =>
+    const made = (tool: "upscale" | "cutout", scale?: 2 | 4) =>
       final({
         kind: "edit",
-        recipe: { ...recipe(null), family: null, positive: "", tool },
+        recipe: {
+          ...recipe(null),
+          family: null,
+          positive: "",
+          tool,
+          ...(scale === undefined ? {} : { tool_options: { scale } }),
+        },
       });
     expect(nameOf(made("upscale"))).toBe("2倍");
+    expect(nameOf(made("upscale", 4))).toBe("4倍");
     expect(nameOf(made("cutout"))).toBe("切り抜き");
     expect(nameOf(final({ kind: "gacha", recipe: recipe({ cut: 0.4 }) }))).toBe(
       "描画",

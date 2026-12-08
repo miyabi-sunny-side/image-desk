@@ -133,10 +133,34 @@ describe("the gacha form", () => {
       height: 1216,
       count: 12,
       seed: null,
+      steps: null,
+      cfg: null,
       controlnets: [],
       pose_id: null,
       apply_pose_tags: true,
     });
+  });
+
+  it("includes optional steps and cfg overrides when set, and rejects out-of-range values", () => {
+    const base = {
+      ...sized(emptyDraft(), MODEL),
+      positive: "a lighthouse",
+    };
+    expect(check({ ...base, steps: 32, cfg: 6.5 }, "tall")).toEqual({
+      asked: expect.objectContaining({ steps: 32, cfg: 6.5 }),
+    });
+    for (const badSteps of [0, 151, 12.5]) {
+      const res = check({ ...base, steps: badSteps }, "tall");
+      expect("errors" in res && res.errors.steps).toBe(
+        "ステップ数は 1〜150 の整数にしてください",
+      );
+    }
+    for (const badCfg of [0.5, 30.5]) {
+      const res = check({ ...base, cfg: badCfg }, "tall");
+      expect("errors" in res && res.errors.cfg).toBe(
+        "CFG は 1〜30 の範囲にしてください",
+      );
+    }
   });
 
   it("restores what was kept of it, and only what it can use", () => {

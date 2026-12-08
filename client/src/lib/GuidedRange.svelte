@@ -33,6 +33,8 @@
   } = $props();
 
   const outOfRange = $derived(value < recMin - 1e-9 || value > recMax + 1e-9);
+  const fmt = (n: number): string =>
+    Number.isInteger(step) ? String(Math.round(n)) : n.toFixed(2);
 
   const trackBackground = $derived.by(() => {
     const span = Math.max(max - min, 1e-9);
@@ -53,7 +55,7 @@
   <div class="head">
     <label class="label" for={id}>{label}</label>
     <span class="readout" class:warn={outOfRange}>
-      <span class="num">{value.toFixed(2)}</span>
+      <span class="num">{fmt(value)}</span>
       {#if outOfRange}
         <span class="warn-text">推奨外</span>
       {/if}
@@ -72,7 +74,7 @@
     {oninput}
   />
   <div class="sub">
-    <span class="rec">推奨: {recMin.toFixed(2)}〜{recMax.toFixed(2)}</span>
+    <span class="rec">推奨: {fmt(recMin)}〜{fmt(recMax)}</span>
     {#if presets.length > 0}
       <div class="presets" role="group" aria-label={`${label}のプリセット`}>
         {#each presets as preset (preset.label)}

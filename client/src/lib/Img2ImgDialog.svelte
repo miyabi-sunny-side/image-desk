@@ -10,6 +10,8 @@
     count?: number;
     width?: number;
     height?: number;
+    steps?: number;
+    cfg?: number;
     controlnets?: ControlNetSlot[];
   }
 
@@ -103,6 +105,8 @@
   let seedText = $state("");
   let width = $state(roundTo8(seedInit?.width ?? sourceSize.width));
   let height = $state(roundTo8(seedInit?.height ?? sourceSize.height));
+  let steps = $state<number | null>(seedInit?.steps ?? null);
+  let cfg = $state<number | null>(seedInit?.cfg ?? null);
   let controlnets = $state<ControlNetSlot[]>(
     (seedInit?.controlnets ?? initialRecipe?.controlnets ?? []).map((slot) => ({
       ...slot,
@@ -144,6 +148,16 @@
       : null,
   );
 
+  const stepsError = $derived(
+    steps === null || (Number.isInteger(steps) && steps >= 1 && steps <= 150)
+      ? null
+      : "ステップ数は 1〜150 の整数にしてください",
+  );
+  const cfgError = $derived(
+    cfg === null || (Number.isFinite(cfg) && cfg >= 1 && cfg <= 30)
+      ? null
+      : "CFG は 1〜30 の範囲にしてください",
+  );
   const unable = $derived(
     sdxl.length === 0 ? "差分を作れるSDXLモデルがありません。" : null,
   );
@@ -153,6 +167,8 @@
       countError ??
       seedCheck.error ??
       sizeError ??
+      stepsError ??
+      cfgError ??
       controlnetError,
   );
 
@@ -200,6 +216,8 @@
         height,
         count,
         ...(seedCheck.seed === undefined ? {} : { seed: seedCheck.seed }),
+        ...(steps === null ? {} : { steps }),
+        ...(cfg === null ? {} : { cfg }),
         ...(activeControlnets.length > 0
           ? { controlnets: activeControlnets }
           : {}),
@@ -368,7 +386,7 @@
     </div>
 
     <details class="fold">
-      <summary>詳細設定（幅・高さ）</summary>
+      <summary>詳細設定（幅・高さ・ステップ数・CFG）</summary>
       <div class="pair more">
         <div class="field">
           <label class="label" for="img2img-width">幅 (px, 8の倍数)</label>
@@ -397,6 +415,40 @@
       </div>
       {#if sizeError !== null}
         <p class="field-error" role="alert">{sizeError}</p>
+      {/if}
+      <div class="pair more">
+        <div class="field">
+          <label class="label" for="img2img-steps">ステップ数</label>
+          <input
+            id="img2img-steps"
+            type="number"
+            min="1"
+            max="150"
+            step="1"
+            placeholder="推奨値"
+            aria-invalid={stepsError === null ? undefined : "true"}
+            bind:value={steps}
+          />
+        </div>
+        <div class="field">
+          <label class="label" for="img2img-cfg">CFG</label>
+          <input
+            id="img2img-cfg"
+            type="number"
+            min="1"
+            max="30"
+            step="0.5"
+            placeholder="推奨値"
+            aria-invalid={cfgError === null ? undefined : "true"}
+            bind:value={cfg}
+          />
+        </div>
+      </div>
+      {#if stepsError !== null}
+        <p class="field-error" role="alert">{stepsError}</p>
+      {/if}
+      {#if cfgError !== null}
+        <p class="field-error" role="alert">{cfgError}</p>
       {/if}
     </details>
 

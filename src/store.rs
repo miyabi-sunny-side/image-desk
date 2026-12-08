@@ -374,7 +374,7 @@ const RECIPE: &str = "o.model, o.family, o.positive, o.negative, \
                       coalesce(o.positive_sent, o.positive) AS positive_sent, \
                       coalesce(o.negative_sent, o.negative) AS negative_sent, o.loras, \
                       o.width, o.height, o.steps, o.cfg, o.sampler, o.scheduler, o.cut, \
-                      o.kind AS order_kind, o.strength, o.tool, \
+                      o.kind AS order_kind, o.strength, o.tool, o.tool_options, \
                       EXISTS (SELECT 1 FROM order_masks WHERE order_id = o.id) AS masked, \
                       (SELECT json_group_array(picture) FROM (SELECT picture FROM order_inputs \
                        WHERE order_id = o.id ORDER BY position)) AS inputs, \
@@ -437,6 +437,10 @@ fn recipe(row: &Row) -> rusqlite::Result<Recipe> {
             .map(|_| row.get::<_, bool>("masked"))
             .transpose()?,
         tool,
+        tool_options: match row.get::<_, Option<String>>("tool_options")? {
+            Some(_) => json(row, "tool_options")?,
+            None => crate::orders::ToolOptions::default(),
+        },
         controlnets: json(row, "controlnets")?,
     })
 }
@@ -1118,9 +1122,9 @@ pub fn add_made_in(
     tx.execute(
         "INSERT INTO orders (model, family, positive, negative, width, height, steps, cfg, \
          sampler, scheduler, cut, created, positive_sent, negative_sent, loras, kind, \
-         strength, tool) \
+         strength, tool, tool_options) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1.0, ?11, ?12, ?13, ?14, 'edit', ?15, \
-         ?16)",
+         ?16, ?17)",
         params![
             recipe.model,
             family_word(recipe),
@@ -1137,7 +1141,9 @@ pub fn add_made_in(
             recipe.sent.negative,
             serde_json::to_string(&recipe.loras).unwrap_or_default(),
             recipe.strength,
-            recipe.tool.map(word)
+            recipe.tool.map(word),
+            (!recipe.tool_options.is_empty())
+                .then(|| serde_json::to_string(&recipe.tool_options).unwrap_or_default())
         ],
     )?;
     let order = tx.last_insert_rowid();
@@ -1285,6 +1291,7 @@ mod tests {
             strength: None,
             masked: None,
             tool: None,
+            tool_options: crate::orders::ToolOptions::default(),
             controlnets: Vec::new(),
         }
     }
@@ -1315,6 +1322,7 @@ mod tests {
             strength: None,
             masked: None,
             tool: None,
+            tool_options: crate::orders::ToolOptions::default(),
             controlnets: Vec::new(),
         }
     }
@@ -1862,6 +1870,7 @@ mod tests {
             strength: None,
             masked: None,
             tool: Some(operation),
+            tool_options: crate::orders::ToolOptions::default(),
             controlnets: Vec::new(),
         }
     }
@@ -1895,6 +1904,19 @@ mod tests {
         // its picture is taken until it is made
         assert!(holders(&conn, picture).unwrap().is_empty());
         assert_eq!(needed(&conn, picture).unwrap(), Some(id));
+
+        // custom tool_options persist and round-trip cleanly via edit_view and job
+        let mut custom = tool_recipe(picture, Operation::Upscale);
+        custom.tool_options = crate::orders::ToolOptions {
+            background: None,
+            scale: Some(4),
+            creativity: Some(6),
+        };
+        let custom_id = add_edit(&mut conn, &custom, &[0], 4).unwrap();
+        let custom_view = edit_view(&conn, custom_id).unwrap().unwrap();
+        assert_eq!(custom_view.recipe.tool_options, custom.tool_options);
+        let custom_job = job(&conn, custom_view.finals[0].id).unwrap().unwrap();
+        assert_eq!(custom_job.recipe.tool_options, custom.tool_options);
     }
 
     #[test]

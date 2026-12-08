@@ -31,6 +31,14 @@
 
   let presetsOpen = $state(false);
   let lorasOpen = $state(false);
+  let samplingOpen = $state(
+    form.draft.steps !== null || form.draft.cfg !== null,
+  );
+  $effect(() => {
+    if (form.errors.steps !== undefined || form.errors.cfg !== undefined) {
+      samplingOpen = true;
+    }
+  });
   let posesOpen = $state(false);
   let savedPoses = $state<Pose[]>([]);
   let linkedPose = $state<Pose | null>(null);
@@ -412,6 +420,57 @@
       {#if form.errors.seed !== undefined}
         <p class="error" id="seed-error">{form.errors.seed}</p>
       {/if}
+      <details class="fold" data-fold="sampling" bind:open={samplingOpen}>
+        <summary
+          >詳細条件（ステップ数・CFG）{#if form.draft.steps !== null || form.draft.cfg !== null}<span
+              class="filled">指定あり</span
+            >{/if}</summary
+        >
+        <div class="more">
+          <div class="field">
+            <label class="label" for="gacha-steps">ステップ数</label>
+            <input
+              id="gacha-steps"
+              type="number"
+              inputmode="numeric"
+              min="1"
+              max="150"
+              step="1"
+              placeholder={base !== null ? `${base.steps}（推奨）` : "推奨値"}
+              bind:value={form.draft.steps}
+              aria-invalid={form.errors.steps === undefined
+                ? undefined
+                : "true"}
+              aria-describedby={form.errors.steps === undefined
+                ? undefined
+                : "steps-error"}
+            />
+          </div>
+          <div class="field">
+            <label class="label" for="gacha-cfg">CFG</label>
+            <input
+              id="gacha-cfg"
+              type="number"
+              inputmode="decimal"
+              min="1"
+              max="30"
+              step="0.5"
+              placeholder={base !== null ? `${base.cfg}（推奨）` : "推奨値"}
+              bind:value={form.draft.cfg}
+              aria-invalid={form.errors.cfg === undefined ? undefined : "true"}
+              aria-describedby={form.errors.cfg === undefined
+                ? undefined
+                : "cfg-error"}
+            />
+          </div>
+        </div>
+        {#if form.errors.steps !== undefined}
+          <p class="error" id="steps-error">{form.errors.steps}</p>
+        {/if}
+        {#if form.errors.cfg !== undefined}
+          <p class="error" id="cfg-error">{form.errors.cfg}</p>
+        {/if}
+      </details>
     </section>
     <div class="cue bottom" aria-hidden="true"></div>
   </div>

@@ -18,6 +18,7 @@
   import CandidateViewer from "./lib/CandidateViewer.svelte";
   import { desk, loadDesk } from "./lib/desk.svelte";
   import { form } from "./lib/draft.svelte";
+  import { SEED_MAX } from "./lib/form";
   import { feed } from "./lib/feed.svelte";
   import FinalList from "./lib/FinalList.svelte";
   import FinalViewer from "./lib/FinalViewer.svelte";
@@ -67,6 +68,7 @@
   import { bundling } from "./lib/bundling.svelte";
   import { selection } from "./lib/selection.svelte";
   import TemplatesScreen from "./lib/TemplatesScreen.svelte";
+  import TurnaroundPanel from "./lib/TurnaroundPanel.svelte";
   import ApplyChooser from "./lib/ApplyChooser.svelte";
   import { applying } from "./lib/applying.svelte";
   import AlbumScreen from "./lib/AlbumScreen.svelte";
@@ -268,7 +270,7 @@
     }
     // what it is handed to is shown
     panels.showSide(true);
-    edit.add(id);
+    edit.relay(id);
   }
 
   /** The picture a part of which is drawn again, while it is. */
@@ -560,6 +562,7 @@
     text: string;
     failed?: boolean;
     linkToPoses?: boolean;
+    linkToTurnarounds?: boolean;
   } | null>(null);
 
   const activeToast = $derived.by(() => {
@@ -569,6 +572,7 @@
         text: auxNotice.text,
         failed: auxNotice.failed === true,
         linkToPoses: auxNotice.linkToPoses === true,
+        linkToTurnarounds: auxNotice.linkToTurnarounds === true,
       };
     }
     if (poseExtract.notice !== null && router.screen !== "poses") {
@@ -577,6 +581,7 @@
         text: poseExtract.notice.text,
         failed: poseExtract.notice.failed,
         linkToPoses: poseExtract.notice.linkToPoses === true,
+        linkToTurnarounds: false,
       };
     }
     return null;
@@ -605,9 +610,11 @@
 
   let turnaroundAsk = $state<{
     pictureId: number;
-    frameCount: number;
+    frameCount: number | null;
     cutout: boolean;
     runVggt: boolean;
+    seed: number | null;
+    error: string | null;
     submitting: boolean;
   } | null>(null);
 
@@ -625,6 +632,8 @@
       frameCount: 12,
       cutout: false,
       runVggt: false,
+      seed: null,
+      error: null,
       submitting: false,
     };
   }
@@ -632,26 +641,41 @@
   async function submitTurnaround(event: Event) {
     event.preventDefault();
     if (turnaroundAsk === null || turnaroundAsk.submitting) return;
-    const req = { ...turnaroundAsk, submitting: true };
+    const fc = turnaroundAsk.frameCount;
+    if (fc === null || !Number.isInteger(fc) || fc < 8 || fc > 16) {
+      turnaroundAsk.error = "切り出しフレーム数は 8〜16 の整数にしてください";
+      return;
+    }
+    const seed = turnaroundAsk.seed;
+    if (
+      seed !== null &&
+      (!Number.isInteger(seed) || seed < 0 || seed > SEED_MAX)
+    ) {
+      turnaroundAsk.error = `seed は 0〜${SEED_MAX} の整数にしてください`;
+      return;
+    }
+    const req = { ...turnaroundAsk, error: null, submitting: true };
     turnaroundAsk = req;
     auxNotice = null;
     try {
       const job = await createTurnaround({
         picture: req.pictureId,
-        frame_count: req.frameCount,
+        frame_count: fc,
         cutout: req.cutout && ben3Available,
         run_vggt: req.runVggt && vggtAvailable,
+        ...(seed === null ? {} : { seed }),
       });
+      edit.turnaroundBump += 1;
       turnaroundAsk = null;
       auxNotice = {
-        text: `画像 #${req.pictureId} の 360 度ターンアラウンドを開始しました（#${job.id}・${req.frameCount}フレーム${req.runVggt && vggtAvailable ? "・VGGT 自動実行" : ""}）。`,
-        linkToPoses: true,
+        text: `画像 #${req.pictureId} の 360 度ターンアラウンドを開始しました（#${job.id}・${fc}フレーム${req.runVggt && vggtAvailable ? "・VGGT 自動実行" : ""}）。`,
+        linkToTurnarounds: true,
       };
     } catch (error) {
-      turnaroundAsk = null;
-      auxNotice = {
-        text: `ターンアラウンドを開始できませんでした: ${error instanceof Error ? error.message : String(error)}`,
-        failed: true,
+      turnaroundAsk = {
+        ...req,
+        submitting: false,
+        error: `ターンアラウンドを開始できませんでした: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
   }
@@ -1064,6 +1088,14 @@
   /** Opens the words by their categories; when they are open, puts the keys in them from
    * outside, and closes them from inside (`into`, the t of the gachas, only puts them in). */
   function toggleTags(into: boolean, target: Element | null) {
+    if (
+      !panels.tags &&
+      router.screen === "edit" &&
+      edit.mode !== "instruction" &&
+      edit.mode !== "img2img"
+    ) {
+      return;
+    }
     if (!panels.tags) {
       panels.openTags(target instanceof HTMLElement ? target : null);
     } else if (into || target?.closest(".tag-browser") == null) {
@@ -1312,6 +1344,9 @@
         aria-labelledby="tab-{view}"
         hidden={viewport.wide && panels.tags}
       >
+        {#if router.screen === "edit" && edit.mode === "turnaround"}
+          <TurnaroundPanel />
+        {/if}
         {#if view === "shelf"}
           <FinalList onopen={(id) => openFinal(id)} onmenu={askFinalMenu} />
         {:else}
@@ -1392,6 +1427,21 @@
           bind:value={turnaroundAsk.frameCount}
         />
       </div>
+      <div class="turnaround-field">
+        <label class="label" for="turnaround-seed">seed</label>
+        <input
+          id="turnaround-seed"
+          type="number"
+          min="0"
+          max={SEED_MAX}
+          step="1"
+          placeholder="自動"
+          bind:value={turnaroundAsk.seed}
+        />
+      </div>
+      {#if turnaroundAsk.error !== null}
+        <p class="turnaround-error" role="alert">{turnaroundAsk.error}</p>
+      {/if}
       <label class="turnaround-check" class:disabled={!ben3Available}>
         <input
           type="checkbox"
@@ -1448,6 +1498,20 @@
     role={activeToast.failed ? "alert" : "status"}
   >
     <span>{activeToast.text}</span>
+    {#if activeToast.linkToTurnarounds}
+      <button
+        type="button"
+        class="btn compact"
+        onclick={() => {
+          dismissToast();
+          closeViewer();
+          edit.setMode("turnaround");
+          go("edit");
+        }}
+      >
+        360°回転を見る
+      </button>
+    {/if}
     {#if activeToast.linkToPoses}
       <button
         type="button"
@@ -1661,6 +1725,11 @@
   .turnaround-lead
     margin: 0
     color: var(--c-muted)
+    font-size: var(--fs-sm)
+
+  .turnaround-error
+    margin: 0
+    color: var(--c-danger)
     font-size: var(--fs-sm)
 
   .turnaround-field

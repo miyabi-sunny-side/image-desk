@@ -41,6 +41,9 @@ export function toggled(ids: readonly number[], id: number): number[] {
 export function nameOf(final: Final): string {
   const tool = final.recipe?.tool;
   if (tool !== undefined) {
+    if (tool === "upscale" && final.recipe?.tool_options?.scale === 4) {
+      return "4倍";
+    }
     return WORKS[tool].mark;
   }
   const kind = kindOf(final);

@@ -806,6 +806,28 @@ pub fn tool(
     picture: &str,
     listed: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Value, String> {
+    tool_with(
+        catalog,
+        tool,
+        picture,
+        &crate::orders::ToolOptions::default(),
+        listed,
+    )
+}
+
+/// Builds a single-image tool graph (`KandinskyImageSr` or `Ben3`) with optional custom
+/// [`crate::orders::ToolOptions`] (`background` for cutout; `scale` and `creativity` for upscale).
+///
+/// # Errors
+///
+/// Tells which file of the tool is not there, or if `tool` is not a single-image tool.
+pub fn tool_with(
+    catalog: &Catalog,
+    tool: &Tool,
+    picture: &str,
+    options: &crate::orders::ToolOptions,
+    listed: &dyn Fn(&str) -> Option<String>,
+) -> Result<Value, String> {
     // the name each file of a role goes by in its loader's list
     let named = |role: Role| -> Result<String, String> {
         let path = tool
@@ -820,6 +842,8 @@ pub fn tool(
     nodes.add("load", "LoadImage", json!({"image": picture}));
     let made = match tool.kind {
         ToolKind::KandinskyImageSr => {
+            let factor = options.scale.unwrap_or(2).to_string();
+            let creativity = options.creativity.unwrap_or(4);
             nodes.add(
                 "model",
                 "KandinskySRModelLoader",
@@ -833,8 +857,8 @@ pub fn tool(
                     "sr_model": link("model", 0),
                     "vae": link("vae", 0),
                     "image": link("load", 0),
-                    "upscale_factor": "2",
-                    "creativity": 4,
+                    "upscale_factor": factor,
+                    "creativity": creativity,
                     "overlap": 0.25,
                     "tile_batch_size": 1,
                 }),
@@ -842,13 +866,14 @@ pub fn tool(
             "upscale"
         }
         ToolKind::Ben3 => {
+            let background = options.background.unwrap_or_default().as_str();
             nodes.add(
                 "cutout",
                 "BEN3RemoveBackground",
                 json!({
                     "image": link("load", 0),
                     "model_name": named(Role::Model)?,
-                    "background": "transparent",
+                    "background": background,
                     "batch_size": 1,
                     "precision": "fp16",
                 }),
@@ -1006,7 +1031,7 @@ pub fn sam3d_body(
 }
 
 /// Wires MiniMax-H3 sampling, video decoding, `SaveVideo` (MP4), and `PreviewImage`.
-fn wire_turnaround_sampling(nodes: &mut Nodes) {
+fn wire_turnaround_sampling(nodes: &mut Nodes, seed: u64) {
     nodes.add(
         "sigmas",
         "BasicScheduler",
@@ -1022,7 +1047,7 @@ fn wire_turnaround_sampling(nodes: &mut Nodes) {
         "KSamplerSelect",
         json!({"sampler_name": "euler"}),
     );
-    nodes.add("noise", "RandomNoise", json!({"noise_seed": 42}));
+    nodes.add("noise", "RandomNoise", json!({"noise_seed": seed}));
     nodes.add(
         "guider",
         "BasicGuider",
@@ -1092,6 +1117,24 @@ pub fn turnaround_360(
     picture: &str,
     frame_count: u32,
     cutout_tool: Option<&Tool>,
+    listed: &dyn Fn(&str) -> Option<String>,
+) -> Result<Value, String> {
+    turnaround_360_with_seed(catalog, tool, picture, frame_count, cutout_tool, 42, listed)
+}
+
+/// Same as [`turnaround_360`], using an explicit `seed` for `RandomNoise`.
+///
+/// # Errors
+///
+/// Tells when `tool` is not `MiniminiH3Turnaround`, `frame_count` is out of `8..=16`, or a
+/// required model file is missing.
+pub fn turnaround_360_with_seed(
+    catalog: &Catalog,
+    tool: &Tool,
+    picture: &str,
+    frame_count: u32,
+    cutout_tool: Option<&Tool>,
+    seed: u64,
     listed: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Value, String> {
     if tool.kind != ToolKind::MiniminiH3Turnaround {
@@ -1169,7 +1212,7 @@ pub fn turnaround_360(
             "last_frame": source_image,
         }),
     );
-    wire_turnaround_sampling(&mut nodes);
+    wire_turnaround_sampling(&mut nodes, seed);
     Ok(Value::Object(nodes.0))
 }
 
@@ -2474,6 +2517,67 @@ tools:
         }
         let (image, _) = source(&graph, cutout, "image");
         assert_eq!(node(&graph, image)["inputs"]["image"], "image-desk/aa.png");
+    }
+
+    #[test]
+    fn tool_with_applies_cutout_background_and_upscale_scale_and_creativity() {
+        let catalog = tools();
+        let sr = catalog.tool("sr").unwrap();
+        let up_opts = crate::orders::ToolOptions {
+            background: None,
+            scale: Some(4),
+            creativity: Some(7),
+        };
+        let g_up = tool_with(&catalog, sr, "image-desk/aa.png", &up_opts, &everything).unwrap();
+        let (upscale, _) = source(&g_up, PICTURE, "images");
+        assert_eq!(node(&g_up, upscale)["inputs"]["upscale_factor"], json!("4"));
+        assert_eq!(node(&g_up, upscale)["inputs"]["creativity"], json!(7));
+
+        let ben3 = catalog.tool("ben3").unwrap();
+        let cut_opts = crate::orders::ToolOptions {
+            background: Some(crate::orders::CutoutBackground::White),
+            scale: None,
+            creativity: None,
+        };
+        let g_cut = tool_with(&catalog, ben3, "image-desk/aa.png", &cut_opts, &everything).unwrap();
+        let (cutout, _) = source(&g_cut, PICTURE, "images");
+        assert_eq!(node(&g_cut, cutout)["inputs"]["background"], json!("white"));
+    }
+
+    #[test]
+    fn turnaround_360_with_seed_sets_noise_seed() {
+        let sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let cat = image_desk_catalog::parse(&format!(
+            "\
+files:
+  diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors: {{url: https://example.com/h3, sha256: {sum}, size: 1, role: model}}
+  loras/minimax_h3_flf2v_lora_v1.safetensors: {{url: https://example.com/lora, sha256: {sum}, size: 1, role: lora}}
+  text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors: {{url: https://example.com/clip, sha256: {sum}, size: 1, role: text_encoder}}
+  vae/minimax_h3_video_vae_fp16.safetensors: {{url: https://example.com/vae, sha256: {sum}, size: 1, role: vae}}
+tools:
+  - id: turnaround
+    kind: minimini-h3-turnaround
+    name: MiniMini-H3 360
+    files:
+      - path: diffusion_models/minimini-h3-fl2va-svdq-v1.0.safetensors
+      - path: loras/minimax_h3_flf2v_lora_v1.safetensors
+      - path: text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+      - path: vae/minimax_h3_video_vae_fp16.safetensors
+"
+        ))
+        .expect("parse catalog");
+        let ta = cat.tool("turnaround").unwrap();
+        let g = turnaround_360_with_seed(
+            &cat,
+            ta,
+            "image-desk/pic.png",
+            12,
+            None,
+            123_456,
+            &everything,
+        )
+        .unwrap();
+        assert_eq!(g["noise"]["inputs"]["noise_seed"], json!(123_456));
     }
 
     #[test]

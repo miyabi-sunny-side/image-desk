@@ -169,6 +169,7 @@ async fn run() -> Result<(), String> {
             gacha: args.gacha.or(model.gacha),
             loras: &[],
             controlnets: &[],
+            edit_options: image_desk::orders::EditOptions::default(),
         };
         graph::graph(&catalog, model, &order, pass, &listed)
     };

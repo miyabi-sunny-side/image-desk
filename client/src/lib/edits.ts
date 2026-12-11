@@ -41,12 +41,37 @@ export function taken(inputs: readonly number[], index: number): number[] {
 }
 
 /** The edit that writes the name of picture `n` at `caret` of `text`, apart from the words
- * around it. */
-export function pictureTag(text: string, caret: number, n: number): Edit {
+ * around it (`image N` for Ideogram 4.6, `<Picture N>` for other edit families). */
+export function pictureTag(
+  text: string,
+  caret: number,
+  n: number,
+  family?: string | null,
+): Edit {
+  const tag = family === "ideogram-4.6" ? `image ${n}` : `<Picture ${n}>`;
   const before = caret > 0 && !/\s/.test(text[caret - 1]) ? " " : "";
   const after = caret < text.length && !/\s/.test(text[caret]) ? " " : "";
-  const insert = `${before}<Picture ${n}>${after}`;
+  const insert = `${before}${tag}${after}`;
   return { from: caret, to: caret, insert, caret: caret + insert.length };
+}
+
+/** Whether `text` is already a valid non-empty JSON object (Ideogram 4.6 direct JSON prompt). */
+export function isStructuredJson(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{")) {
+    return false;
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      !Array.isArray(parsed) &&
+      Object.keys(parsed as Record<string, unknown>).length > 0
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** What of a character's pictures goes into an edit: how many are added, were there already,

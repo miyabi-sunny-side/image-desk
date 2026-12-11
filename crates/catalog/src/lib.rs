@@ -517,6 +517,10 @@ pub enum Family {
     /// Qwen-Image 2.1: makes and edits pictures, from up to 10 (`TextEncodeQwenImage21`).
     #[serde(rename = "qwen-image-2.1")]
     QwenImage21,
+    /// Ideogram 4.6: makes and edits pictures, from up to 10 (`Ideogram4Scheduler`,
+    /// `Ideogram46Snapback`, optional `Ideogram46MagicPrompt`).
+    #[serde(rename = "ideogram-4.6")]
+    Ideogram46,
 }
 
 impl Family {
@@ -526,7 +530,7 @@ impl Family {
     pub const fn edits(self) -> bool {
         matches!(
             self,
-            Self::MinimaxH3Image | Self::PH3Image | Self::QwenImage21
+            Self::MinimaxH3Image | Self::PH3Image | Self::QwenImage21 | Self::Ideogram46
         )
     }
 }
@@ -554,6 +558,18 @@ pub struct Model {
     pub gacha: Option<Gacha>,
 }
 
+/// Where a catalog LoRA file is applied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LoraTarget {
+    /// Applied to the diffusion model weights (`LoraLoaderModelOnly`).
+    #[default]
+    Model,
+    /// Applied only to the text encoder (`LoraLoader` with `strength_model = 0`) for
+    /// `Ideogram46MagicPrompt`, leaving the base text encoder untouched for `CLIPTextEncode`.
+    MagicPrompt,
+}
+
 /// A file as one model loads it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -566,6 +582,9 @@ pub struct Use {
     /// How strongly a LoRA is applied (1 when not told). Only a LoRA has one.
     #[serde(default)]
     pub strength: Option<f64>,
+    /// Where a LoRA is applied (`model` when omitted; `magic-prompt` for Ideogram 4.6 CLIP LoRA).
+    #[serde(default)]
+    pub target: Option<LoraTarget>,
 }
 
 /// The settings a picture is drawn with.
@@ -831,9 +850,9 @@ impl Catalog {
         let mut count = 0;
         for (used, file) in loaded {
             let path = &used.path;
-            if used.optional || used.strength.is_some() {
+            if used.optional || used.strength.is_some() || used.target.is_some() {
                 return Err(format!(
-                    "file `{path}`: a controlnet loads its file as it is: none is optional or has a strength"
+                    "file `{path}`: a controlnet loads its file as it is: none is optional, has a strength, or has a target"
                 ));
             }
             if file.role != Role::ControlNet {
@@ -858,10 +877,10 @@ impl Catalog {
         let mut seen_more: Vec<Role> = Vec::new();
         for (used, file) in loaded {
             let path = &used.path;
-            if used.optional || used.strength.is_some() {
+            if used.optional || used.strength.is_some() || used.target.is_some() {
                 return Err(format!(
-                    "file `{path}`: a tool loads each of its files, as it is: none is optional \
-                     or has a strength"
+                    "file `{path}`: a tool loads each of its files, as it is: none is optional, \
+                     has a strength, or has a target"
                 ));
             }
             match file.role {
@@ -921,6 +940,7 @@ impl Catalog {
             ));
         }
         let mut models = 0;
+        let mut magic_prompt_loras = 0;
         for (used, file) in loaded {
             let path = &used.path;
             if file.role == Role::Model {
@@ -938,6 +958,25 @@ impl Catalog {
                 }
                 _ => {}
             }
+            match used.target {
+                Some(_) if file.role != Role::Lora => {
+                    return Err(format!("file `{path}` is no LoRA to have a target"));
+                }
+                Some(LoraTarget::MagicPrompt) if model.family != Family::Ideogram46 => {
+                    return Err(format!(
+                        "file `{path}`: only ideogram-4.6 loads a magic-prompt LoRA"
+                    ));
+                }
+                Some(LoraTarget::MagicPrompt) => {
+                    magic_prompt_loras += 1;
+                }
+                _ => {}
+            }
+        }
+        if magic_prompt_loras > 1 {
+            return Err(format!(
+                "it loads {magic_prompt_loras} magic-prompt LoRAs, at most one"
+            ));
         }
         if models != 1 {
             return Err(format!("it loads {models} model files, not one"));
@@ -1044,6 +1083,14 @@ impl Model {
     /// The paths of the files the model cannot be drawn without that `has` says are not there.
     pub fn missing(&self, has: impl Fn(&str) -> bool) -> Vec<&str> {
         missing(&self.files, has)
+    }
+
+    /// The CLIP-only Magic Prompt LoRA declared for this model (`target: magic-prompt`), if any.
+    #[must_use]
+    pub fn magic_prompt_lora(&self) -> Option<&Use> {
+        self.files
+            .iter()
+            .find(|used| used.target == Some(LoraTarget::MagicPrompt))
     }
 }
 
@@ -1190,6 +1237,7 @@ models:
                 path: "loras/Sample/sample-style.safetensors".into(),
                 optional: true,
                 strength: Some(0.7),
+                target: None,
             }
         );
         let te = catalog.file("text_encoders/sample-te.safetensors").unwrap();
@@ -1237,6 +1285,7 @@ models:
             ("minimax-h3-image", Family::MinimaxH3Image),
             ("p-h3-image", Family::PH3Image),
             ("qwen-image-2.1", Family::QwenImage21),
+            ("ideogram-4.6", Family::Ideogram46),
         ] {
             let catalog = parse(&edits(name, SIGMAS)).unwrap();
             let model = &catalog.models[1];
@@ -2172,5 +2221,65 @@ bundles:
         .unwrap();
         let err = left.merge(right).unwrap_err();
         assert!(err.contains("shared-bundle"), "{err}");
+    }
+
+    #[test]
+    fn ideogram_46_separates_diffusion_and_magic_prompt_loras_and_rejects_invalid_targets() {
+        let base = format!(
+            "\
+files:
+  diffusion_models/ideogram-4.6.safetensors: {{url: https://example.com/m, sha256: {SUM}, size: 1, role: model}}
+  text_encoders/qwen3vl.safetensors: {{url: https://example.com/te, sha256: {SUM}, size: 1, role: text_encoder}}
+  vae/flux2-vae.safetensors: {{url: https://example.com/vae, sha256: {SUM}, size: 1, role: vae}}
+  loras/Ideogram-4.6/realism.safetensors: {{url: https://example.com/r, sha256: {SUM}, size: 1, role: lora}}
+  loras/Ideogram-4.6/turbo.safetensors: {{url: https://example.com/t, sha256: {SUM}, size: 1, role: lora}}
+  loras/Ideogram-4.6/magic.safetensors: {{url: https://example.com/mp, sha256: {SUM}, size: 1, role: lora}}
+models:
+  - id: ideogram-4.6-realism-turbotime
+    family: ideogram-4.6
+    name: Ideogram 4.6 Realism TurboTime
+    files:
+      - path: diffusion_models/ideogram-4.6.safetensors
+      - path: text_encoders/qwen3vl.safetensors
+      - path: vae/flux2-vae.safetensors
+      - path: loras/Ideogram-4.6/realism.safetensors
+        strength: 0.75
+      - path: loras/Ideogram-4.6/turbo.safetensors
+        strength: 1.0
+        target: model
+      - path: loras/Ideogram-4.6/magic.safetensors
+        target: magic-prompt
+    recommended: {{width: 1024, height: 1024, steps: 4, cfg: 1, sampler: euler, scheduler: simple}}
+"
+        );
+        let catalog = parse(&base).unwrap();
+        let model = catalog.model("ideogram-4.6-realism-turbotime").unwrap();
+        assert_eq!(model.family, Family::Ideogram46);
+        assert!(model.family.edits());
+        let mp = model.magic_prompt_lora().expect("magic prompt LoRA");
+        assert_eq!(mp.path, "loras/Ideogram-4.6/magic.safetensors");
+        assert_eq!(mp.target, Some(LoraTarget::MagicPrompt));
+        assert_eq!(model.files[3].target, None);
+        assert_eq!(model.files[4].target, Some(LoraTarget::Model));
+
+        // Non-LoRA file with target is rejected
+        refused(
+            &base.replacen(
+                "      - path: vae/flux2-vae.safetensors\n",
+                "      - path: vae/flux2-vae.safetensors\n        target: magic-prompt\n",
+                1,
+            ),
+            &["flux2-vae.safetensors", "no LoRA"],
+        );
+        // Magic-prompt LoRA on another family is rejected
+        refused(
+            &base.replacen("family: ideogram-4.6", "family: qwen-image-2.1", 1),
+            &["magic-prompt", "ideogram-4.6"],
+        );
+        // More than one magic-prompt LoRA is rejected
+        refused(
+            &base.replacen("target: model", "target: magic-prompt", 1),
+            &["magic-prompt LoRAs"],
+        );
     }
 }

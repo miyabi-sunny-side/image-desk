@@ -226,3 +226,94 @@ async fn without_catalogs_the_server_starts_with_no_models() {
     assert_eq!(answer["models"], serde_json::json!([]));
     assert_eq!(answer["tools"], serde_json::json!([]));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ideogram_46_models_require_comfyui_v048_nodes_and_report_reasons_when_missing() {
+    let catalog_yaml = format!(
+        "\
+files:
+  diffusion_models/ideogram-4.6.safetensors: {{url: https://example.com/m, sha256: {SUM}, size: 100, role: model}}
+  text_encoders/qwen3vl.safetensors: {{url: https://example.com/te, sha256: {SUM}, size: 100, role: text_encoder}}
+  vae/flux2-vae.safetensors: {{url: https://example.com/vae, sha256: {SUM}, size: 100, role: vae}}
+  loras/Ideogram-4.6/magic.safetensors: {{url: https://example.com/mp, sha256: {SUM}, size: 100, role: lora}}
+models:
+  - id: ideogram-4.6-base
+    family: ideogram-4.6
+    name: Ideogram 4.6
+    files:
+      - path: diffusion_models/ideogram-4.6.safetensors
+      - path: text_encoders/qwen3vl.safetensors
+      - path: vae/flux2-vae.safetensors
+      - path: loras/Ideogram-4.6/magic.safetensors
+        target: magic-prompt
+    recommended: {{width: 1024, height: 1024, steps: 12, cfg: 1, sampler: euler, scheduler: simple}}
+"
+    );
+
+    // ComfyUI v0.47: files present, Ideogram4Scheduler lacks `alpha`, no Snapback/MagicPrompt
+    let home_v047 = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home_v047.path().join("settings")).unwrap();
+    std::fs::write(home_v047.path().join("settings/cat.yaml"), &catalog_yaml).unwrap();
+    let v047 = comfyui::start(
+        &[
+            ("UNETLoader", "unet_name", &["ideogram-4.6.safetensors"]),
+            ("CLIPLoader", "clip_name", &["qwen3vl.safetensors"]),
+            ("VAELoader", "vae_name", &["flux2-vae.safetensors"]),
+            (
+                "LoraLoaderModelOnly",
+                "lora_name",
+                &["Ideogram-4.6/magic.safetensors"],
+            ),
+            ("Ideogram4Scheduler", "steps", &[]),
+        ],
+        &[],
+    )
+    .await;
+    let server_v047 = start(
+        home_v047.path(),
+        &format!("comfyui: {v047}/\ncatalogs:\n  - cat.yaml\n"),
+    );
+    let ans_v047 = models(&server_v047).await;
+    let m47 = model(&ans_v047, "ideogram-4.6-base");
+    assert_eq!(m47["available"], false, "{m47}");
+    assert_eq!(m47["missing"], serde_json::json!([]));
+    assert_eq!(
+        m47["missing_nodes"],
+        serde_json::json!([
+            "Ideogram4Scheduler (alpha)",
+            "Ideogram46Snapback",
+            "Ideogram46MagicPrompt"
+        ])
+    );
+
+    // ComfyUI v0.48: all nodes present -> available and magic_prompt ready
+    let home_v048 = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home_v048.path().join("settings")).unwrap();
+    std::fs::write(home_v048.path().join("settings/cat.yaml"), &catalog_yaml).unwrap();
+    let v048 = comfyui::start(
+        &[
+            ("UNETLoader", "unet_name", &["ideogram-4.6.safetensors"]),
+            ("CLIPLoader", "clip_name", &["qwen3vl.safetensors"]),
+            ("VAELoader", "vae_name", &["flux2-vae.safetensors"]),
+            (
+                "LoraLoaderModelOnly",
+                "lora_name",
+                &["Ideogram-4.6/magic.safetensors"],
+            ),
+            ("Ideogram4Scheduler", "alpha", &[]),
+            ("Ideogram46Snapback", "image", &[]),
+            ("Ideogram46MagicPrompt", "clip", &[]),
+        ],
+        &[],
+    )
+    .await;
+    let server_v048 = start(
+        home_v048.path(),
+        &format!("comfyui: {v048}/\ncatalogs:\n  - cat.yaml\n"),
+    );
+    let ans_v048 = models(&server_v048).await;
+    let m48 = model(&ans_v048, "ideogram-4.6-base");
+    assert_eq!(m48["available"], true, "{m48}");
+    assert_eq!(m48["magic_prompt"], true, "{m48}");
+    assert!(m48.get("missing_nodes").is_none(), "{m48}");
+}

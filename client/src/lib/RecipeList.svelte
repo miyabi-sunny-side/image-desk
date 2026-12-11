@@ -116,6 +116,17 @@
     <dd>
       {settings.steps} step · CFG {settings.cfg} · {settings.sampler} / {settings.scheduler}
     </dd>
+    {#if recipe.edit_options !== undefined && (recipe.edit_options.magic_prompt === false || recipe.edit_options.snapback === false)}
+      <dt>詳細</dt>
+      <dd>
+        {[
+          ...(recipe.edit_options.magic_prompt === false
+            ? ["Magic Prompt オフ"]
+            : []),
+          ...(recipe.edit_options.snapback === false ? ["Snapback オフ"] : []),
+        ].join(" · ")}
+      </dd>
+    {/if}
     {#if recipe.gacha !== null}
       <dt>下書き</dt>
       <dd>前半 {Math.round(recipe.gacha.cut * 100)}% で打ち切り</dd>

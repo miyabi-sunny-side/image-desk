@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { added, bundled, fitting, moved, pictureTag, taken } from "./edits";
+import {
+  added,
+  bundled,
+  fitting,
+  isStructuredJson,
+  moved,
+  pictureTag,
+  taken,
+} from "./edits";
 
 describe("the pictures of an edit", () => {
   it("are added in order, up to what the model takes, each once", () => {
@@ -50,6 +58,21 @@ describe("the name of a picture in the instruction", () => {
       "in front of <Picture 1>| please",
     );
     expect(at("in|to", 1)).toBe("in <Picture 1> |to");
+  });
+
+  it("writes plain image N tags for Ideogram 4.6 and detects structured JSON prompts", () => {
+    const e1 = pictureTag("", 0, 1, "ideogram-4.6");
+    expect(e1.insert).toBe("image 1");
+    const e2 = pictureTag("replace", 7, 2, "ideogram-4.6");
+    expect(e2.insert).toBe(" image 2");
+    expect(
+      isStructuredJson(
+        '{"instruction_caption":{"high_level_instruction":"change sky"}}',
+      ),
+    ).toBe(true);
+    expect(isStructuredJson("{}")).toBe(false);
+    expect(isStructuredJson("[1,2]")).toBe(false);
+    expect(isStructuredJson("image 1の空を夜にして")).toBe(false);
   });
 });
 

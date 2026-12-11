@@ -516,4 +516,138 @@ describe("the shelf and the edits", () => {
     expect(edit.draft.inputs).toEqual([newer.id]);
     void older;
   });
+
+  it("supports Ideogram 4.6 options, image 1 tag insertion, multi-model comparison, and v0.47 unavailable reasons", async () => {
+    const desk = new FakeDesk();
+    const pic = desk.shelved("gacha");
+    desk.extraModels = [
+      {
+        id: "ideogram-4.6-realism",
+        family: "ideogram-4.6",
+        name: "Ideogram 4.6 Realism",
+        available: true,
+        missing: [],
+        magic_prompt: true,
+        recommended: {
+          width: 1024,
+          height: 1024,
+          steps: 12,
+          cfg: 1,
+          sampler: "euler",
+          scheduler: "simple",
+        },
+        gacha: { cut: 0.4 },
+        pictures: 10,
+      },
+      {
+        id: "ideogram-4.6-realism-turbotime",
+        family: "ideogram-4.6",
+        name: "Ideogram 4.6 Realism TurboTime",
+        available: true,
+        missing: [],
+        magic_prompt: true,
+        recommended: {
+          width: 1024,
+          height: 1024,
+          steps: 4,
+          cfg: 1,
+          sampler: "euler",
+          scheduler: "simple",
+        },
+        gacha: { cut: 0.4 },
+        pictures: 10,
+      },
+      {
+        id: "ideogram-4.6-v047",
+        family: "ideogram-4.6",
+        name: "Ideogram 4.6 Old ComfyUI",
+        available: false,
+        missing: [],
+        missing_nodes: ["Ideogram4Scheduler (alpha)", "Ideogram46Snapback"],
+        magic_prompt: false,
+        recommended: {
+          width: 1024,
+          height: 1024,
+          steps: 12,
+          cfg: 1,
+          sampler: "euler",
+          scheduler: "simple",
+        },
+        gacha: { cut: 0.4 },
+        pictures: 10,
+      },
+    ];
+    await opened(desk);
+    await toEdits();
+
+    const select = screen.getByLabelText("加工のモデル") as HTMLSelectElement;
+    // Unavailable v0.47 model shows clear reason in option and details fold
+    const v047Option = [...select.options].find(
+      (opt) => opt.value === "ideogram-4.6-v047",
+    )!;
+    expect(v047Option.disabled).toBe(true);
+    expect(v047Option.textContent).toContain("ComfyUI v0.48以降が必要");
+    const unavailableFold = document.querySelector<HTMLDetailsElement>(
+      '[data-fold="unavailable-edit-models"]',
+    )!;
+    expect(unavailableFold).toBeTruthy();
+    expect(unavailableFold.textContent).toContain("Ideogram46Snapback");
+
+    // Select Ideogram 4.6 Realism and add a reference image
+    await fireEvent.change(select, {
+      target: { value: "ideogram-4.6-realism" },
+    });
+    edit.add(pic.id);
+    await waitFor(() => expect(inputs()).toEqual([String(pic.id)]));
+
+    // Picture tag button inserts `image 1` for Ideogram 4.6
+    await fireEvent.click(
+      screen.getByRole("button", { name: "指示に1枚目の札を入れる" }),
+    );
+    const promptField = screen.getByLabelText("指示") as HTMLTextAreaElement;
+    expect(promptField.value).toBe("image 1");
+    await fireEvent.input(promptField, {
+      target: { value: "image 1の空を夕焼けにして" },
+    });
+
+    // Ideogram 4.6 options fold is collapsed by default and toggles Magic Prompt / Snapback
+    const ideogramFold = document.querySelector<HTMLDetailsElement>(
+      '[data-fold="ideogram-options"]',
+    )!;
+    expect(ideogramFold).toBeTruthy();
+    expect(ideogramFold.open).toBe(false);
+    const magicCheckbox = within(ideogramFold).getByLabelText(
+      /Magic Prompt/,
+    ) as HTMLInputElement;
+    const snapbackCheckbox = within(ideogramFold).getByLabelText(
+      /Snapback/,
+    ) as HTMLInputElement;
+    expect(magicCheckbox.checked).toBe(true);
+    expect(snapbackCheckbox.checked).toBe(true);
+
+    // Turn Snapback OFF and compare with TurboTime via ほかのモデルにも頼む
+    await fireEvent.click(snapbackCheckbox);
+    expect(ideogramFold.querySelector("summary")?.textContent).toContain(
+      "Snapback オフ",
+    );
+    const turboCheckbox = screen.getByLabelText(
+      /Ideogram 4\.6 Realism TurboTime/,
+    ) as HTMLInputElement;
+    await fireEvent.click(turboCheckbox);
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "加工する（2モデル）" }),
+    );
+    await waitFor(() => expect(desk.editRequests).toHaveLength(1));
+    expect(desk.editRequests[0]).toMatchObject({
+      path: "/api/edits/many",
+      body: {
+        models: ["ideogram-4.6-realism", "ideogram-4.6-realism-turbotime"],
+        inputs: [pic.id],
+        prompt: "image 1の空を夕焼けにして",
+        snapback: false,
+      },
+    });
+    expect(desk.editRequests[0].body).not.toHaveProperty("magic_prompt");
+  });
 });

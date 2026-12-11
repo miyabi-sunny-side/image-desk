@@ -11,12 +11,18 @@
   import EditImg2ImgMode from "./EditImg2ImgMode.svelte";
   import EditToolModes from "./EditToolModes.svelte";
   import { write } from "./editing";
-  import { bundled, fitting, pictureTag } from "./edits";
+  import { bundled, fitting, isStructuredJson, pictureTag } from "./edits";
   import { fields, type FieldId } from "./fields.svelte";
   import { shapeOf, SHAPES, shaped } from "./form";
   import Icon from "./Icon.svelte";
   import { arranging } from "./keys";
-  import { familyLabel, loadModels, models } from "./models.svelte";
+  import {
+    familyLabel,
+    loadModels,
+    models,
+    modelUnavailableReasons,
+    modelUnavailableTag,
+  } from "./models.svelte";
   import PresetPicker from "./PresetPicker.svelte";
   import { togglePreset } from "./presets";
   import PromptField from "./PromptField.svelte";
@@ -57,7 +63,19 @@
 
   const model = $derived(edit.model);
   const usable = $derived(edit.models.filter((one) => one.available));
+  const unavailable = $derived(edit.models.filter((one) => !one.available));
   const busy = $derived(edit.sending || working.sending);
+  const jsonPrompt = $derived(isStructuredJson(edit.draft.prompt));
+  const ideogramSummary = $derived.by((): string | null => {
+    const off: string[] = [];
+    if (edit.draft.magicPrompt === false) {
+      off.push("Magic Prompt オフ");
+    }
+    if (edit.draft.snapback === false) {
+      off.push("Snapback オフ");
+    }
+    return off.length > 0 ? off.join("・") : null;
+  });
 
   const cutoutTool = $derived(
     (edit.cutout.tool !== null
@@ -237,7 +255,10 @@
     if (field === null) {
       return;
     }
-    write(field, pictureTag(field.value, field.selectionStart, n));
+    write(
+      field,
+      pictureTag(field.value, field.selectionStart, n, model?.family),
+    );
   }
 
   function applyPreset(body: string) {
@@ -328,7 +349,7 @@
             <option value={one.id} disabled={!one.available}>
               {one.name}（{familyLabel(
                 one.family,
-              )}・{one.pictures}枚まで）{one.available ? "" : "（未導入）"}
+              )}・{one.pictures}枚まで）{modelUnavailableTag(one)}
             </option>
           {/each}
         </select>
@@ -352,9 +373,28 @@
             </div>
           </details>
         {/if}
+        {#if unavailable.length > 0 && models.comfyuiError === null}
+          <details class="fold" data-fold="unavailable-edit-models">
+            <summary>利用できないモデル {unavailable.length}</summary>
+            <ul class="unavailable-list">
+              {#each unavailable as one (one.id)}
+                <li>
+                  <span class="unavailable-name">{one.name}</span>
+                  <ul>
+                    {#each modelUnavailableReasons(one) as reason (reason)}
+                      <li>{reason}</li>
+                    {/each}
+                  </ul>
+                </li>
+              {/each}
+            </ul>
+          </details>
+        {/if}
         {#if usable.length === 0}
           <p class="muted" role="status">
-            加工の系統のモデルがまだ使えません。H3-ImageやP-Image-OSSなどの加工のモデルを入れると、ここで絵を加工できます。
+            加工の系統のモデルがまだ使えません。Ideogram 4.6 や
+            H3-Image、P-Image-OSS などの加工モデルと対応バージョンの ComfyUI
+            を入れると、ここで絵を加工できます。
           </p>
         {/if}
       </section>
@@ -600,7 +640,7 @@
                   inputmode="numeric"
                   min="256"
                   max={editMaxSide}
-                  step="16"
+                  step={model?.family === "ideogram-4.6" ? 32 : 16}
                   placeholder="自動"
                   bind:value={edit.draft.width}
                   aria-invalid={edit.errors.size === undefined
@@ -619,7 +659,7 @@
                   inputmode="numeric"
                   min="256"
                   max={editMaxSide}
-                  step="16"
+                  step={model?.family === "ideogram-4.6" ? 32 : 16}
                   placeholder="自動"
                   bind:value={edit.draft.height}
                   aria-invalid={edit.errors.size === undefined
@@ -636,6 +676,52 @@
             {/if}
           </div>
         </details>
+
+        {#if edit.usesIdeogram46}
+          <details class="fold" data-fold="ideogram-options">
+            <summary>
+              Ideogram 4.6 詳細設定{#if ideogramSummary !== null}<span
+                  class="filled">{ideogramSummary}</span
+                >{/if}
+            </summary>
+            <div class="ideogram-options">
+              <label class="toggle">
+                <input
+                  type="checkbox"
+                  checked={edit.ideogram46SupportsMagicPrompt &&
+                    edit.draft.magicPrompt !== false}
+                  disabled={!edit.ideogram46SupportsMagicPrompt}
+                  onchange={(event) => {
+                    edit.draft.magicPrompt = event.currentTarget.checked;
+                  }}
+                />
+                <span>Magic Prompt（指示を構造化 JSON へ変換）</span>
+              </label>
+              {#if !edit.ideogram46SupportsMagicPrompt}
+                <p class="muted">
+                  Magic Prompt LoRA が未導入のため、指示をそのまま送ります。
+                </p>
+              {:else if jsonPrompt}
+                <p class="muted">
+                  JSON 入力を検出したため、Magic Prompt を通さず直接送ります。
+                </p>
+              {/if}
+              <label class="toggle">
+                <input
+                  type="checkbox"
+                  checked={edit.draft.snapback !== false}
+                  onchange={(event) => {
+                    edit.draft.snapback = event.currentTarget.checked;
+                  }}
+                />
+                <span>Snapback（非編集領域の劣化を防ぐ）</span>
+              </label>
+              <p class="muted">
+                参照画像ありの編集で非変更部を保ちます。全体のリスタイル時はオフにします。
+              </p>
+            </div>
+          </details>
+        {/if}
       </section>
     {:else if edit.mode === "img2img"}
       <EditImg2ImgMode onpick={() => (picking = true)} />
@@ -976,4 +1062,44 @@
     margin-left: auto
     color: var(--c-accent-text)
     font-size: var(--fs-xs)
+
+  .unavailable-list
+    list-style: none
+    display: flex
+    flex-direction: column
+    gap: var(--sp-2)
+    margin: var(--sp-1) 0 0
+    padding-left: 0
+    color: var(--c-muted)
+    font-size: var(--fs-xs)
+    overflow-wrap: anywhere
+
+    ul
+      list-style: none
+      margin: 2px 0 0
+      padding-left: var(--sp-2)
+
+  .unavailable-name
+    color: var(--c-on-surface)
+    font-weight: 500
+
+  .ideogram-options
+    display: flex
+    flex-direction: column
+    gap: var(--sp-2)
+    padding-top: var(--sp-1)
+
+  .toggle
+    display: inline-flex
+    align-items: center
+    gap: var(--sp-2)
+    min-height: 36px
+    font-size: var(--fs-sm)
+    color: var(--c-on-surface)
+    cursor: pointer
+
+    input
+      min-height: 0
+      padding: 0
+      flex-shrink: 0
 </style>

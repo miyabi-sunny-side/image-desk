@@ -130,6 +130,8 @@ fn applied(
             height: None,
             count: if one { 1 } else { template.count },
             seed,
+            magic_prompt: template.edit_options.magic_prompt,
+            snapback: template.edit_options.snapback,
         };
         return orders::edit(&desk.catalog, asked, random(), &writer(desk), Some(size))
             .map_err(failed);

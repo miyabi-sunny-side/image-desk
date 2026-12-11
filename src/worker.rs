@@ -283,6 +283,25 @@ impl Worker {
                 missing.join(", ")
             )));
         }
+        if model.family == image_desk_catalog::Family::Ideogram46 {
+            let support = self
+                .comfyui
+                .ideogram46_support()
+                .await
+                .map_err(Step::Unavailable)?;
+            let needs_mp = recipe.edit_options.use_magic_prompt()
+                && !crate::prompt::is_structured_json(&recipe.sent.positive)
+                && model
+                    .magic_prompt_lora()
+                    .is_some_and(|used| !used.optional || installed.has(&used.path));
+            let missing_nodes = support.missing_reasons(needs_mp);
+            if !missing_nodes.is_empty() {
+                return Err(Step::Fail(format!(
+                    "ComfyUI lacks the nodes ideogram-4.6 requires (ComfyUI v0.48+): {}",
+                    missing_nodes.join(", ")
+                )));
+            }
+        }
         let loras: Vec<(String, f64)> = recipe
             .loras
             .iter()
@@ -297,6 +316,7 @@ impl Worker {
             gacha: recipe.gacha,
             loras: &loras,
             controlnets: &controlnets,
+            edit_options: recipe.edit_options,
         };
         let listed = |path: &str| installed.name(path).map(str::to_owned);
         let graph = if let Some(strength) = recipe.strength {

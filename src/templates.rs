@@ -8,7 +8,7 @@ use image_desk_catalog::{Catalog, Operation};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
-use crate::orders::{EDIT_COUNT_MAX, most_pictures};
+use crate::orders::{EDIT_COUNT_MAX, EditOptions, most_pictures};
 use crate::queue::{Kind, State};
 use crate::store::Refused;
 
@@ -36,6 +36,9 @@ pub struct Template {
     /// The tool it is done by: the first that does it, of those whose files ComfyUI has, when
     /// none.
     pub tool_id: Option<String>,
+    /// Optional family-specific edit options (e.g. Ideogram 4.6 Magic Prompt / Snapback).
+    #[serde(default, skip_serializing_if = "EditOptions::is_empty")]
+    pub edit_options: EditOptions,
     /// When it was made and changed last: Unix time in milliseconds.
     pub created: i64,
     pub updated: i64,
@@ -60,6 +63,10 @@ pub struct Given {
     pub tool: Option<Operation>,
     #[serde(default)]
     pub tool_id: Option<String>,
+    #[serde(default)]
+    pub magic_prompt: Option<bool>,
+    #[serde(default)]
+    pub snapback: Option<bool>,
 }
 
 /// A template as it is kept, its name named.
@@ -74,6 +81,7 @@ pub struct Checked {
     pub count: u32,
     pub tool: Option<Operation>,
     pub tool_id: Option<String>,
+    pub edit_options: EditOptions,
 }
 
 /// The name `name` read `reading` as a template or a flow keeps it.
@@ -159,6 +167,7 @@ pub fn checked(catalog: &Catalog, given: &Given) -> std::result::Result<Checked,
             count,
             tool: None,
             tool_id: None,
+            edit_options: EditOptions::normalized(found.family, given.magic_prompt, given.snapback),
         });
     }
     let operation = tool.unwrap_or(Operation::Upscale);
@@ -190,17 +199,23 @@ pub fn checked(catalog: &Catalog, given: &Given) -> std::result::Result<Checked,
         count: 1,
         tool,
         tool_id: given.tool_id.clone(),
+        edit_options: EditOptions::default(),
     })
 }
 
 /// The columns of a template, as [`template`] reads them.
-const COLUMNS: &str = "id, name, reading, model, prompt, count, tool, tool_id, created, updated, \
+const COLUMNS: &str = "id, name, reading, model, prompt, count, tool, tool_id, edit_options, \
+     created, updated, \
      (SELECT json_group_array(picture) FROM (SELECT picture FROM template_references \
       WHERE template_id = templates.id ORDER BY position)) AS refs";
 
 fn template(row: &Row) -> rusqlite::Result<Template> {
     let refs: String = row.get("refs")?;
     let tool: Option<String> = row.get("tool")?;
+    let edit_options: EditOptions = match row.get::<_, Option<String>>("edit_options")? {
+        Some(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+        None => EditOptions::default(),
+    };
     let operation = |word: &str| match word {
         "cutout" => Operation::Cutout,
         _ => Operation::Upscale,
@@ -215,6 +230,7 @@ fn template(row: &Row) -> rusqlite::Result<Template> {
         count: row.get("count")?,
         tool: tool.as_deref().map(operation),
         tool_id: row.get("tool_id")?,
+        edit_options,
         created: row.get("created")?,
         updated: row.get("updated")?,
     })
@@ -293,11 +309,13 @@ pub fn keep(conn: &Connection, id: Option<i64>, checked: &Checked, now: i64) -> 
     }
     drawn(conn, &checked.references)?;
     let tool = checked.tool.map(crate::orders::operation_word);
+    let edit_options = (!checked.edit_options.is_empty())
+        .then(|| serde_json::to_string(&checked.edit_options).unwrap_or_default());
     let tx = conn.unchecked_transaction()?;
     let id = if let Some(id) = id {
         let changed = tx.execute(
             "UPDATE templates SET name = ?2, folded = ?3, reading = ?4, model = ?5, prompt = ?6, \
-             count = ?7, tool = ?8, tool_id = ?9, updated = ?10 WHERE id = ?1",
+             count = ?7, tool = ?8, tool_id = ?9, edit_options = ?10, updated = ?11 WHERE id = ?1",
             params![
                 id,
                 checked.name,
@@ -308,6 +326,7 @@ pub fn keep(conn: &Connection, id: Option<i64>, checked: &Checked, now: i64) -> 
                 checked.count,
                 tool,
                 checked.tool_id,
+                edit_options,
                 now
             ],
         )?;
@@ -322,7 +341,7 @@ pub fn keep(conn: &Connection, id: Option<i64>, checked: &Checked, now: i64) -> 
     } else {
         tx.execute(
             "INSERT INTO templates (name, folded, reading, model, prompt, count, tool, tool_id, \
-             created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+             edit_options, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
             params![
                 checked.name,
                 checked.folded,
@@ -332,6 +351,7 @@ pub fn keep(conn: &Connection, id: Option<i64>, checked: &Checked, now: i64) -> 
                 checked.count,
                 tool,
                 checked.tool_id,
+                edit_options,
                 now
             ],
         )?;
@@ -443,6 +463,8 @@ models:
             count: None,
             tool: None,
             tool_id: None,
+            magic_prompt: None,
+            snapback: None,
         }
     }
 

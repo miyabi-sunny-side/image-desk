@@ -76,6 +76,65 @@ pub struct Asked {
     pub cfg: Option<f64>,
 }
 
+/// Optional family-specific parameters recorded on an edit order or template when non-default
+/// values are chosen (Ideogram 4.6's Magic Prompt and Snapback switches; both default to `true`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditOptions {
+    /// Whether `Ideogram46MagicPrompt` rewrites the prompt (`None` = default `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub magic_prompt: Option<bool>,
+    /// Whether `Ideogram46Snapback` preserves unedited pixels (`None` = default `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapback: Option<bool>,
+}
+
+impl EditOptions {
+    /// Normalizes explicit options for `family`: only `Ideogram46` keeps non-default (`false`)
+    /// values; `None`, `Some(true)`, and non-Ideogram families normalize to empty defaults.
+    #[must_use]
+    pub const fn normalized(
+        family: Family,
+        magic_prompt: Option<bool>,
+        snapback: Option<bool>,
+    ) -> Self {
+        if !matches!(family, Family::Ideogram46) {
+            return Self {
+                magic_prompt: None,
+                snapback: None,
+            };
+        }
+        Self {
+            magic_prompt: match magic_prompt {
+                Some(false) => Some(false),
+                _ => None,
+            },
+            snapback: match snapback {
+                Some(false) => Some(false),
+                _ => None,
+            },
+        }
+    }
+
+    /// Whether all edit parameters use their built-in defaults.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.magic_prompt.is_none() && self.snapback.is_none()
+    }
+
+    /// Whether Magic Prompt is enabled (defaults to `true`).
+    #[must_use]
+    pub const fn use_magic_prompt(&self) -> bool {
+        !matches!(self.magic_prompt, Some(false))
+    }
+
+    /// Whether Snapback is enabled (defaults to `true`).
+    #[must_use]
+    pub const fn use_snapback(&self) -> bool {
+        !matches!(self.snapback, Some(false))
+    }
+}
+
 /// An edit as it is asked for: a model that edits pictures makes `count` finished pictures
 /// from the pictures of the shelf `inputs`, the first of them the one it edits, as `prompt`
 /// tells it; without inputs, from the words alone.
@@ -95,6 +154,12 @@ pub struct EditAsked {
     pub count: u32,
     #[serde(default)]
     pub seed: Option<u64>,
+    /// Optional Ideogram 4.6 Magic Prompt toggle (default `true`).
+    #[serde(default)]
+    pub magic_prompt: Option<bool>,
+    /// Optional Ideogram 4.6 Snapback toggle (default `true`).
+    #[serde(default)]
+    pub snapback: Option<bool>,
 }
 
 /// An inpaint as it is asked for: a model of SDXL draws the finished picture `picture` again
@@ -236,7 +301,7 @@ pub const fn most_pictures(family: Family) -> usize {
     match family {
         Family::MinimaxH3Image => 16,
         Family::PH3Image => 8,
-        Family::QwenImage21 => 10,
+        Family::QwenImage21 | Family::Ideogram46 => 10,
         Family::Sdxl | Family::Anima | Family::Krea2 | Family::MossImage => 0,
     }
 }
@@ -245,12 +310,15 @@ pub const fn most_pictures(family: Family) -> usize {
 /// as its largest picture (16, 8 and 4 megapixels). Its pictures are of that area at most.
 const fn largest_side(family: Family) -> u32 {
     match family {
-        Family::MinimaxH3Image => 4096,
+        Family::MinimaxH3Image | Family::Ideogram46 => 4096,
         Family::PH3Image => 2912,
         Family::QwenImage21 => 2048,
         Family::Sdxl | Family::Anima | Family::Krea2 | Family::MossImage => SIDE_MAX,
     }
 }
+
+/// Maximum aspect ratio (`long / short`) for `Family::Ideogram46`.
+const IDEOGRAM46_MAX_ASPECT: u64 = 6;
 
 /// The size of the pictures an edit model of `family` makes. With a first picture: its shape,
 /// at its own area or the one `asked` (each on the grid), brought within the largest the
@@ -274,6 +342,11 @@ pub fn size(
                     "{name}: {length} is not a multiple of {EDIT_GRID} of at least {SIDE_MIN}"
                 ));
             }
+            if family == Family::Ideogram46 && u64::from(length) > side {
+                return Err(format!(
+                    "{name}: {length} exceeds the maximum side {side} of ideogram-4.6"
+                ));
+            }
         }
         if u64::from(width) * u64::from(height) > most {
             return Err(format!(
@@ -281,10 +354,44 @@ pub fn size(
                 crate::loras::store::word(family)
             ));
         }
+        if family == Family::Ideogram46
+            && u64::from(width.max(height)) > u64::from(width.min(height)) * IDEOGRAM46_MAX_ASPECT
+        {
+            return Err(format!(
+                "width: {width}x{height} exceeds the {IDEOGRAM46_MAX_ASPECT}:1 aspect ratio limit of ideogram-4.6"
+            ));
+        }
     }
     let Some((width, height)) = first else {
         return Ok(asked.unwrap_or(recommended));
     };
+    let grid = u64::from(EDIT_GRID);
+    if family == Family::Ideogram46 {
+        let (mut wide, mut high) = (u64::from(width), u64::from(height).max(1));
+        if let Some((aw, ah)) = asked {
+            let area = (u64::from(aw) * u64::from(ah)).min(most);
+            let along = |of: u64, by: u64| (area * of / by.max(1)).isqrt();
+            (wide, high) = (along(wide, high), along(high, wide));
+        }
+        // Cap both area and individual side to 4096 while preserving aspect ratio.
+        if wide > side || high > side {
+            let longest = wide.max(high);
+            wide = wide * side / longest;
+            high = high * side / longest;
+        }
+        // Floor to 32px grid so `Ideogram46Snapback` recognizes `(h // 32 * 32, w // 32 * 32)`
+        // and restores the exact original dimensions.
+        let floor_grid = |length: u64| ((length / grid) * grid).clamp(u64::from(SIDE_MIN), side);
+        let (mut w, mut h) = (floor_grid(wide), floor_grid(high));
+        if w > h * IDEOGRAM46_MAX_ASPECT {
+            w = ((h * IDEOGRAM46_MAX_ASPECT) / grid) * grid;
+        } else if h > w * IDEOGRAM46_MAX_ASPECT {
+            h = ((w * IDEOGRAM46_MAX_ASPECT) / grid) * grid;
+        }
+        let fits =
+            |length: u64| u32::try_from(length).map_err(|_| "the picture is too large".to_owned());
+        return Ok((fits(w)?, fits(h)?));
+    }
     let area = asked
         .map_or(u64::from(width) * u64::from(height), |(w, h)| {
             u64::from(w) * u64::from(h)
@@ -294,7 +401,6 @@ pub fn size(
     let (wide, high) = (u64::from(width), u64::from(height).max(1));
     let along = |of: u64, by: u64| (area * of / by.max(1)).isqrt();
     let (wide, high) = (along(wide, high), along(high, wide));
-    let grid = u64::from(EDIT_GRID);
     let on_grid = |length: u64, up: u64| (((length + up) / grid) * grid).max(grid);
     let (mut w, mut h) = (on_grid(wide, grid / 2), on_grid(high, grid / 2));
     if w * h > most {
@@ -339,6 +445,9 @@ pub struct Recipe {
     /// Optional custom parameters for a tool run (cutout background, upscale scale/creativity).
     #[serde(default, skip_serializing_if = "ToolOptions::is_empty")]
     pub tool_options: ToolOptions,
+    /// Optional family-specific edit parameters (e.g. Ideogram 4.6 Magic Prompt / Snapback).
+    #[serde(default, skip_serializing_if = "EditOptions::is_empty")]
+    pub edit_options: EditOptions,
     /// `ControlNet` guidance slots applied to SDXL gacha / final / img2img orders.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controlnets: Vec<ControlNetSlot>,
@@ -522,6 +631,7 @@ pub fn gacha(
         masked: None,
         tool: None,
         tool_options: ToolOptions::default(),
+        edit_options: EditOptions::default(),
         controlnets: asked.controlnets,
     };
     Ok((recipe, seeds))
@@ -655,6 +765,7 @@ pub fn inpaint(
         masked: Some(true),
         tool: None,
         tool_options: ToolOptions::default(),
+        edit_options: EditOptions::default(),
         controlnets: Vec::new(),
     };
     Ok((recipe, seeds))
@@ -767,6 +878,7 @@ pub fn img2img(
         masked: Some(false),
         tool: None,
         tool_options: ToolOptions::default(),
+        edit_options: EditOptions::default(),
         controlnets: asked.controlnets,
     };
     Ok((recipe, seeds))
@@ -900,6 +1012,7 @@ pub fn edit(
         masked: None,
         tool: None,
         tool_options: ToolOptions::default(),
+        edit_options: EditOptions::normalized(family, asked.magic_prompt, asked.snapback),
         controlnets: Vec::new(),
     };
     Ok((recipe, seeds))
@@ -1009,6 +1122,7 @@ pub fn work(
         masked: None,
         tool: Some(operation),
         tool_options,
+        edit_options: EditOptions::default(),
         controlnets: Vec::new(),
     })
 }
@@ -1119,6 +1233,14 @@ models:
       - path: text_encoders/te.safetensors
       - path: vae/vae.safetensors
     recommended: {{width: 1024, height: 1024, steps: 8, cfg: 1, sampler: euler, scheduler: simple}}
+  - id: ideogram
+    family: ideogram-4.6
+    name: Ideogram 4.6
+    files:
+      - path: diffusion_models/one.safetensors
+      - path: text_encoders/te.safetensors
+      - path: vae/vae.safetensors
+    recommended: {{width: 1024, height: 1024, steps: 12, cfg: 1, sampler: euler, scheduler: simple}}
 "
         ))
         .unwrap()
@@ -1133,6 +1255,8 @@ models:
             height: None,
             count: 2,
             seed: Some(40),
+            magic_prompt: None,
+            snapback: None,
         }
     }
 
@@ -1473,11 +1597,85 @@ models:
             size(PH3Image, None, Some((128, 1024)), recommended).is_err(),
             "too small"
         );
+        // Ideogram 4.6 floors reference dimensions to 32px grid for Snapback and enforces 6:1 & 4096
+        assert_eq!(
+            size(Family::Ideogram46, Some((1000, 1500)), None, recommended),
+            Ok((992, 1472))
+        );
+        assert_eq!(
+            size(Family::Ideogram46, Some((1024, 1344)), None, recommended),
+            Ok((1024, 1344))
+        );
+        assert_eq!(
+            size(Family::Ideogram46, Some((6000, 3000)), None, recommended),
+            Ok((4096, 2048))
+        );
+        assert!(
+            size(Family::Ideogram46, None, Some((2048, 256)), recommended).is_err(),
+            "exceeds 6:1 aspect ratio"
+        );
+        assert_eq!(
+            size(Family::Ideogram46, None, Some((1536, 256)), recommended),
+            Ok((1536, 256)),
+            "exactly 6:1 is allowed"
+        );
+    }
+
+    #[test]
+    fn ideogram_46_edit_options_record_non_default_switches_and_ignore_on_other_families() {
+        let (recipe, _) = edit(
+            &catalog(),
+            EditAsked {
+                magic_prompt: Some(false),
+                snapback: Some(false),
+                ..edit_asked("ideogram", &[1])
+            },
+            0,
+            &plain(),
+            Some((1024, 1024)),
+        )
+        .unwrap();
+        assert_eq!(
+            recipe.edit_options,
+            EditOptions {
+                magic_prompt: Some(false),
+                snapback: Some(false),
+            }
+        );
+        let (default_recipe, _) = edit(
+            &catalog(),
+            EditAsked {
+                magic_prompt: Some(true),
+                snapback: Some(true),
+                ..edit_asked("ideogram", &[1])
+            },
+            0,
+            &plain(),
+            Some((1024, 1024)),
+        )
+        .unwrap();
+        assert!(default_recipe.edit_options.is_empty());
+        // Non-Ideogram families drop Ideogram-only edit options so `/api/edits/many` stays clean
+        let (other_recipe, _) = edit(
+            &catalog(),
+            EditAsked {
+                magic_prompt: Some(false),
+                snapback: Some(false),
+                ..edit_asked("qwen", &[1])
+            },
+            0,
+            &plain(),
+            Some((1024, 1024)),
+        )
+        .unwrap();
+        assert!(other_recipe.edit_options.is_empty());
     }
 
     #[test]
     fn a_model_takes_as_many_pictures_as_its_family_does() {
-        use Family::{Anima, Krea2, MinimaxH3Image, MossImage, PH3Image, QwenImage21, Sdxl};
+        use Family::{
+            Anima, Ideogram46, Krea2, MinimaxH3Image, MossImage, PH3Image, QwenImage21, Sdxl,
+        };
         let most: Vec<usize> = [
             Sdxl,
             Anima,
@@ -1486,11 +1684,12 @@ models:
             MinimaxH3Image,
             PH3Image,
             QwenImage21,
+            Ideogram46,
         ]
         .into_iter()
         .map(most_pictures)
         .collect();
-        assert_eq!(most, [0, 0, 0, 0, 16, 8, 10]);
+        assert_eq!(most, [0, 0, 0, 0, 16, 8, 10, 10]);
     }
 
     /// Writes a prompt as it is.
@@ -1600,6 +1799,7 @@ models:
                 masked: None,
                 tool: None,
                 tool_options: ToolOptions::default(),
+                edit_options: EditOptions::default(),
                 controlnets: Vec::new(),
             }
         );

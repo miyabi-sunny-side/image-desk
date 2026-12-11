@@ -81,6 +81,57 @@ pub fn names(object_info: &Value, lister: Lister) -> Vec<String> {
         .collect()
 }
 
+/// Whether `object_info`, the answer to `GET /object_info/{node}`, lists `input` under
+/// `required` or `optional` of `node`.
+#[must_use]
+pub fn has_input(object_info: &Value, node: &str, input: &str) -> bool {
+    let inputs = &object_info[node]["input"];
+    ["required", "optional"]
+        .iter()
+        .any(|kind| !inputs[kind][input].is_null())
+}
+
+/// ComfyUI node capabilities required by `Family::Ideogram46` (ComfyUI v0.48+).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Ideogram46Support {
+    /// `Ideogram4Scheduler` with its `alpha` input (introduced in ComfyUI v0.48).
+    pub scheduler_alpha: bool,
+    /// `Ideogram46Snapback` post-processing node.
+    pub snapback: bool,
+    /// `Ideogram46MagicPrompt` prompt-expansion node (required when a model uses a magic-prompt LoRA).
+    pub magic_prompt: bool,
+}
+
+impl Ideogram46Support {
+    /// Full support with all Ideogram 4.6 nodes present.
+    pub const ALL: Self = Self {
+        scheduler_alpha: true,
+        snapback: true,
+        magic_prompt: true,
+    };
+
+    /// Descriptions of required nodes (or inputs) missing for a model that `needs_magic_prompt`.
+    #[must_use]
+    pub fn missing_reasons(self, needs_magic_prompt: bool) -> Vec<&'static str> {
+        let mut reasons = Vec::new();
+        if !self.scheduler_alpha {
+            reasons.push("Ideogram4Scheduler (alpha)");
+        }
+        if !self.snapback {
+            reasons.push("Ideogram46Snapback");
+        }
+        if needs_magic_prompt && !self.magic_prompt {
+            reasons.push("Ideogram46MagicPrompt");
+        }
+        reasons
+    }
+
+    /// Whether ComfyUI satisfies all node requirements for a model that `needs_magic_prompt`.
+    #[must_use]
+    pub const fn ready(self, needs_magic_prompt: bool) -> bool {
+        self.scheduler_alpha && self.snapback && (!needs_magic_prompt || self.magic_prompt)
+    }
+}
 /// A picture `ComfyUI` made, as `GET /view` fetches it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picture {
@@ -725,6 +776,21 @@ impl ComfyUi {
         self.post("/history", &json!({"delete": [id]})).await
     }
 
+    /// Fetches `GET /object_info/{node}` as JSON.
+    async fn object_info(&self, node: &str) -> Result<Value, String> {
+        let url = format!("{}/object_info/{node}", self.base);
+        self.http
+            .get(&url)
+            .timeout(QUICK)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|error| format!("{url}: {}", crate::whole(&error)))?
+            .json()
+            .await
+            .map_err(|error| format!("{url}: {}", crate::whole(&error)))
+    }
+
     /// Whether `ComfyUI` has every node of `nodes`.
     ///
     /// # Errors
@@ -732,23 +798,30 @@ impl ComfyUi {
     /// Tells why `ComfyUI` could not be asked.
     pub async fn has_nodes(&self, nodes: &[&str]) -> Result<bool, String> {
         for node in nodes {
-            let url = format!("{}/object_info/{node}", self.base);
-            let answer: Value = self
-                .http
-                .get(&url)
-                .timeout(QUICK)
-                .send()
-                .await
-                .and_then(reqwest::Response::error_for_status)
-                .map_err(|error| format!("{url}: {}", crate::whole(&error)))?
-                .json()
-                .await
-                .map_err(|error| format!("{url}: {}", crate::whole(&error)))?;
+            let answer = self.object_info(node).await?;
             if answer.get(node).is_none() {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    /// Probes the ComfyUI v0.48+ nodes required by `Family::Ideogram46`:
+    /// `Ideogram4Scheduler` (specifically its `alpha` input), `Ideogram46Snapback`, and
+    /// `Ideogram46MagicPrompt`.
+    ///
+    /// # Errors
+    ///
+    /// Tells why `ComfyUI` could not be asked.
+    pub async fn ideogram46_support(&self) -> Result<Ideogram46Support, String> {
+        let scheduler = self.object_info("Ideogram4Scheduler").await?;
+        let snapback = self.object_info("Ideogram46Snapback").await?;
+        let magic_prompt = self.object_info("Ideogram46MagicPrompt").await?;
+        Ok(Ideogram46Support {
+            scheduler_alpha: has_input(&scheduler, "Ideogram4Scheduler", "alpha"),
+            snapback: snapback.get("Ideogram46Snapback").is_some(),
+            magic_prompt: magic_prompt.get("Ideogram46MagicPrompt").is_some(),
+        })
     }
 
     async fn post(&self, path: &str, body: &Value) -> Result<(), String> {
@@ -1368,5 +1441,52 @@ mod tests {
         assert_eq!(mp4s.len(), 1);
         assert_eq!(mp4s[0].filename, "image-desk-turnaround_00001_.mp4");
         assert_eq!(mp4s[0].subfolder, "video");
+    }
+
+    #[test]
+    fn ideogram_46_node_support_distinguishes_v047_from_v048() {
+        let v047_scheduler = json!({
+            "Ideogram4Scheduler": {
+                "input": {
+                    "required": {"steps": ["INT"], "width": ["INT"], "height": ["INT"], "mu": ["FLOAT"], "std": ["FLOAT"]},
+                    "optional": {}
+                }
+            }
+        });
+        let v048_scheduler = json!({
+            "Ideogram4Scheduler": {
+                "input": {
+                    "required": {"steps": ["INT"]},
+                    "optional": {"alpha": ["FLOAT", {"default": 0.5}]}
+                }
+            }
+        });
+        assert!(!has_input(&v047_scheduler, "Ideogram4Scheduler", "alpha"));
+        assert!(has_input(&v048_scheduler, "Ideogram4Scheduler", "alpha"));
+
+        let v047 = Ideogram46Support {
+            scheduler_alpha: false,
+            snapback: false,
+            magic_prompt: false,
+        };
+        assert!(!v047.ready(false));
+        assert_eq!(
+            v047.missing_reasons(true),
+            [
+                "Ideogram4Scheduler (alpha)",
+                "Ideogram46Snapback",
+                "Ideogram46MagicPrompt"
+            ]
+        );
+        let no_magic = Ideogram46Support {
+            scheduler_alpha: true,
+            snapback: true,
+            magic_prompt: false,
+        };
+        assert!(no_magic.ready(false));
+        assert!(!no_magic.ready(true));
+        assert_eq!(no_magic.missing_reasons(true), ["Ideogram46MagicPrompt"]);
+        assert!(Ideogram46Support::ALL.ready(true));
+        assert!(Ideogram46Support::ALL.missing_reasons(true).is_empty());
     }
 }

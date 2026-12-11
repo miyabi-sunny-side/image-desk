@@ -476,6 +476,19 @@ pub enum Pictures {
     Picture,
     /// `<image1>`, `<image2>`, ...
     Image,
+    /// `image 1`, `image 2`, ...
+    PlainImage,
+}
+
+/// Whether `text` is already a valid non-empty JSON object (such as Ideogram 4.6's
+/// `{"instruction_caption": ...}` or `{"high_level_description": ...}`), which should be
+/// sent verbatim to `CLIPTextEncode` without passing through `Ideogram46MagicPrompt`.
+#[must_use]
+pub fn is_structured_json(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.starts_with('{')
+        && serde_json::from_str::<serde_json::Value>(trimmed)
+            .is_ok_and(|value| value.as_object().is_some_and(|map| !map.is_empty()))
 }
 
 /// The rules of `family`. See the README (Prompts) for where each comes from.
@@ -538,46 +551,102 @@ pub fn syntax(family: Family) -> Syntax {
             pictures: Some(Pictures::Image),
             prompted: Prompted::Words,
         },
+        // Qwen3-VL with disable_weights (text_encoders/ideogram4.py); Ideogram 4.6 refers to
+        // reference images as `image 1`, `image 2`, ... in natural language or structured JSON
+        Family::Ideogram46 => Syntax {
+            weights: false,
+            artist_at: false,
+            score_underscores: false,
+            pictures: Some(Pictures::PlainImage),
+            prompted: Prompted::Words,
+        },
     }
 }
 
-/// `text` with each tag of a picture, `<Picture 2>` or `<image2>` in any case, written as
-/// `form` names it.
+fn write_picture_tag(out: &mut String, number: &str, form: Pictures) {
+    let _ = match form {
+        Pictures::Picture => write!(out, "<Picture {number}>"),
+        Pictures::Image => write!(out, "<image{number}>"),
+        Pictures::PlainImage => write!(out, "image {number}"),
+    };
+}
+
+/// Matches a bare `image N` reference at the start of `rest` (not preceded by an ASCII word char
+/// or `<`, and not followed by an ASCII word char or `>`). Returns `(number, consumed_bytes)`.
+fn bare_image_tag(prev: Option<char>, rest: &str) -> Option<(&str, usize)> {
+    if prev.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '<')) {
+        return None;
+    }
+    let head = rest.get(..5)?;
+    if !head.eq_ignore_ascii_case("image") {
+        return None;
+    }
+    let after = &rest[5..];
+    let spaces = after.bytes().take_while(|&b| b == b' ').count();
+    if spaces == 0 {
+        return None;
+    }
+    let digits = after[spaces..]
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .count();
+    if digits == 0 {
+        return None;
+    }
+    let end = 5 + spaces + digits;
+    if rest[end..]
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '>'))
+    {
+        return None;
+    }
+    Some((&rest[5 + spaces..end], end))
+}
+
+/// `text` with each tag of a picture (`<Picture 2>`, `<image2>`, or bare `image 2` in any case)
+/// written as `form` names it.
 #[must_use]
 pub fn picture_tags(text: &str, form: Pictures) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(open) = rest.find('<') {
-        out.push_str(&rest[..open]);
-        rest = &rest[open..];
-        let named = ["picture", "image"].iter().find_map(|word| {
-            let after = rest.get(1..=word.len())?;
-            after
-                .eq_ignore_ascii_case(word)
-                .then(|| &rest[1 + word.len()..])
-        });
-        let tag = named.and_then(|after| {
-            let digits_at = after.len() - after.trim_start_matches(' ').len();
-            let digits = after[digits_at..]
-                .bytes()
-                .take_while(u8::is_ascii_digit)
-                .count();
-            let end = digits_at + digits;
-            (digits > 0 && after[end..].starts_with('>'))
-                .then(|| (&after[digits_at..end], rest.len() - after.len() + end + 1))
-        });
-        if let Some((number, length)) = tag {
-            let _ = match form {
-                Pictures::Picture => write!(out, "<Picture {number}>"),
-                Pictures::Image => write!(out, "<image{number}>"),
-            };
-            rest = &rest[length..];
-        } else {
-            out.push('<');
-            rest = &rest[1..];
+    let mut at = 0;
+    while at < text.len() {
+        let rest = &text[at..];
+        if rest.starts_with('<') {
+            let named = ["picture", "image"].iter().find_map(|word| {
+                let after = rest.get(1..=word.len())?;
+                after
+                    .eq_ignore_ascii_case(word)
+                    .then(|| &rest[1 + word.len()..])
+            });
+            let tag = named.and_then(|after| {
+                let digits_at = after.len() - after.trim_start_matches(' ').len();
+                let digits = after[digits_at..]
+                    .bytes()
+                    .take_while(u8::is_ascii_digit)
+                    .count();
+                let end = digits_at + digits;
+                (digits > 0 && after[end..].starts_with('>'))
+                    .then(|| (&after[digits_at..end], rest.len() - after.len() + end + 1))
+            });
+            if let Some((number, length)) = tag {
+                write_picture_tag(&mut out, number, form);
+                at += length;
+                continue;
+            }
+        } else if rest.as_bytes()[0].eq_ignore_ascii_case(&b'i')
+            && let Some((number, length)) = bare_image_tag(text[..at].chars().next_back(), rest)
+        {
+            write_picture_tag(&mut out, number, form);
+            at += length;
+            continue;
         }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        out.push(ch);
+        at += ch.len_utf8();
     }
-    out.push_str(rest);
     out
 }
 
@@ -758,7 +827,9 @@ mod tests {
 
     #[test]
     fn a_family_is_prompted_with_tags_or_with_words() {
-        use Family::{Anima, Krea2, MinimaxH3Image, MossImage, PH3Image, QwenImage21, Sdxl};
+        use Family::{
+            Anima, Ideogram46, Krea2, MinimaxH3Image, MossImage, PH3Image, QwenImage21, Sdxl,
+        };
         let tags: Vec<bool> = [
             Sdxl,
             Anima,
@@ -767,11 +838,12 @@ mod tests {
             MinimaxH3Image,
             PH3Image,
             QwenImage21,
+            Ideogram46,
         ]
         .into_iter()
         .map(|family| syntax(family).prompted == Prompted::Tags)
         .collect();
-        assert_eq!(tags, [true, true, true, false, false, false, false]);
+        assert_eq!(tags, [true, true, true, false, false, false, false, false]);
     }
 
     #[test]
@@ -805,6 +877,42 @@ mod tests {
             ),
             "<picture> <image x> <Picture 12> <Picture 0"
         );
+        assert_eq!(
+            format(
+                &sample("put <Picture 2> on <image1>, (red hair:1.2)"),
+                Family::Ideogram46
+            ),
+            "put image 2 on image 1, red hair"
+        );
+        assert_eq!(
+            format(
+                &sample("image 1の背景をImage 2の公園に変えて"),
+                Family::PH3Image
+            ),
+            "<Picture 1>の背景を<Picture 2>の公園に変えて"
+        );
+        assert_eq!(
+            format(&sample("in image 1 use image 2"), Family::QwenImage21),
+            "in <image1> use <image2>"
+        );
+        assert_eq!(
+            picture_tags("preimage 1 and image 10px and <image 2", Pictures::Picture),
+            "preimage 1 and image 10px and <image 2"
+        );
+    }
+
+    #[test]
+    fn structured_json_prompts_are_detected_only_for_non_empty_json_objects() {
+        assert!(is_structured_json(
+            r#"{"instruction_caption":{"high_level_instruction":"change sky"}}"#
+        ));
+        assert!(is_structured_json(
+            "  {\n  \"high_level_description\": \"a lighthouse\"\n}\n"
+        ));
+        assert!(!is_structured_json("{}"));
+        assert!(!is_structured_json("{\"broken\":"));
+        assert!(!is_structured_json("[1, 2, 3]"));
+        assert!(!is_structured_json("Change the sky of image 1 to night"));
     }
 
     #[test]

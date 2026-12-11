@@ -12,7 +12,7 @@
     type Template,
     type TemplateGiven,
   } from "./api";
-  import { editsPictures, models } from "./models.svelte";
+  import { editsPictures, models, modelUnavailableTag } from "./models.svelte";
   import Icon from "./Icon.svelte";
   import { arranging } from "./keys";
   import Modal from "./Modal.svelte";
@@ -34,6 +34,8 @@
       prompt: string;
       references: number[];
       count: number;
+      magicPrompt?: boolean;
+      snapback?: boolean;
     } | null;
     onclose: (saved: Template | null) => void;
   } = $props();
@@ -60,6 +62,14 @@
   let count = $state<number | null>(
     begun.template?.count ?? begun.start?.count ?? 1,
   );
+  let magicPrompt = $state<boolean>(
+    begun.template?.edit_options?.magic_prompt ??
+      begun.start?.magicPrompt ??
+      true,
+  );
+  let snapback = $state<boolean>(
+    begun.template?.edit_options?.snapback ?? begun.start?.snapback ?? true,
+  );
   let tool = $state(
     begun.template?.tool_id ??
       models.tools.find((one) => one.does === begun.template?.tool)?.id ??
@@ -72,10 +82,17 @@
   let picking = $state(false);
   let list = $state<HTMLElement | undefined>();
 
+  const chosenModel = $derived(editing.find((one) => one.id === model) ?? null);
+  const isIdeogram46 = $derived(chosenModel?.family === "ideogram-4.6");
+  const ideogramSummary = $derived.by((): string | null => {
+    const off: string[] = [];
+    if (!magicPrompt) off.push("Magic Prompt オフ");
+    if (!snapback) off.push("Snapback オフ");
+    return off.length > 0 ? off.join("・") : null;
+  });
+
   /** The pictures the model takes: the one applied to first, then these. */
-  const limit = $derived(
-    (editing.find((one) => one.id === model)?.pictures ?? 1) - 1,
-  );
+  const limit = $derived((chosenModel?.pictures ?? 1) - 1);
 
   $effect(() => {
     void tick().then(() => document.getElementById("template-name")?.focus());
@@ -141,6 +158,8 @@
             prompt,
             references: [...references],
             count: count as number,
+            ...(isIdeogram46 && !magicPrompt ? { magic_prompt: false } : {}),
+            ...(isIdeogram46 && !snapback ? { snapback: false } : {}),
           }
         : {
             name: name.trim(),
@@ -261,9 +280,9 @@
         <select id="template-model" bind:value={model}>
           {#each editing as one (one.id)}
             <option value={one.id} disabled={!one.available}
-              >{one.name}（{one.pictures}枚まで）{one.available
-                ? ""
-                : "（未導入）"}</option
+              >{one.name}（{one.pictures}枚まで）{modelUnavailableTag(
+                one,
+              )}</option
             >
           {/each}
         </select>
@@ -341,6 +360,25 @@
           <p class="error">{errors.count}</p>
         {/if}
       </div>
+      {#if isIdeogram46}
+        <details class="fold" data-fold="template-ideogram-options">
+          <summary>
+            Ideogram 4.6 詳細設定{#if ideogramSummary !== null}<span
+                class="filled">{ideogramSummary}</span
+              >{/if}
+          </summary>
+          <div class="ideogram-options">
+            <label class="toggle">
+              <input type="checkbox" bind:checked={magicPrompt} />
+              <span>Magic Prompt（指示を構造化 JSON へ変換）</span>
+            </label>
+            <label class="toggle">
+              <input type="checkbox" bind:checked={snapback} />
+              <span>Snapback（非編集領域の劣化を防ぐ）</span>
+            </label>
+          </div>
+        </details>
+      {/if}
     {:else}
       <div class="field">
         <label class="label" for="template-tool">道具</label>
@@ -415,7 +453,7 @@
     font-weight: 500
     line-height: 1.2
 
-  input:not([type="radio"]), select
+  input:not([type="radio"]):not([type="checkbox"]), select
     min-height: 44px
     padding: var(--sp-2) var(--sp-3)
     border: 1px solid var(--c-border-strong)
@@ -526,4 +564,24 @@
   .failed
     flex-basis: 100%
     margin: 0
+
+  .filled
+    margin-left: auto
+    color: var(--c-accent-text)
+    font-size: var(--fs-xs)
+
+  .ideogram-options
+    display: flex
+    flex-direction: column
+    gap: var(--sp-2)
+    padding-top: var(--sp-1)
+
+  .toggle
+    display: inline-flex
+    align-items: center
+    gap: var(--sp-2)
+    min-height: 36px
+    font-size: var(--fs-sm)
+    color: var(--c-on-surface)
+    cursor: pointer
 </style>

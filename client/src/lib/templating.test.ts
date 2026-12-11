@@ -61,6 +61,23 @@ describe("the templates", () => {
       references: [5, 6],
       count: 3,
     });
+    expect(
+      fromEdit({
+        model: "ideogram-4.6-realism",
+        inputs: [4],
+        prompt: "oil painting style",
+        count: 2,
+        magicPrompt: false,
+        snapback: false,
+      }),
+    ).toEqual({
+      model: "ideogram-4.6-realism",
+      prompt: "oil painting style",
+      references: [],
+      count: 2,
+      magicPrompt: false,
+      snapback: false,
+    });
   });
 
   it("tell the flows that take one", () => {

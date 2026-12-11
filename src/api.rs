@@ -217,6 +217,27 @@ fn rendered(
     text: &str,
     family: Family,
 ) -> Result<(Vec<Item>, Rendered), crate::tags::lookup::Refused> {
+    if family == Family::Ideogram46 && prompt::is_structured_json(text) {
+        let normalized = prompt::picture_tags(text.trim(), prompt::Pictures::PlainImage);
+        let item = Item {
+            kind: prompt::Is::Text,
+            text: normalized.clone(),
+            name: None,
+            kind_of_tag: None,
+            weight: 1.0,
+            newline: false,
+            strength: None,
+            problem: None,
+            alias_of: None,
+        };
+        return Ok((
+            vec![item],
+            Rendered {
+                text: normalized,
+                loras: Vec::new(),
+            },
+        ));
+    }
     let mut items = desk.tags.items(text)?;
     let loras = desk.loras.check(&mut items, family)?;
     let text = prompt::format(&items, family);
@@ -299,8 +320,8 @@ pub(crate) fn writer(desk: &Desk) -> impl Fn(&str, Family) -> Result<Rendered, S
     }
 }
 
-/// Refuses `recipe` when `ComfyUI` tells that it lacks a file it is drawn with; when it cannot
-/// tell, the pictures wait for it.
+/// Refuses `recipe` when `ComfyUI` tells that it lacks a file or required nodes it is drawn
+/// with; when it cannot tell, the pictures wait for it.
 pub(crate) async fn lacking(desk: &Desk, recipe: &Recipe) -> Result<(), Failure> {
     if let Some(model) = desk.catalog.model(&recipe.model)
         && let Ok(installed) = desk
@@ -314,6 +335,25 @@ pub(crate) async fn lacking(desk: &Desk, recipe: &Recipe) -> Result<(), Failure>
                 "model: ComfyUI does not have {}",
                 missing.join(", ")
             )));
+        }
+        if model.family == Family::Ideogram46
+            && let Ok(support) = desk.comfyui.ideogram46_support().await
+        {
+            let needs_mp = recipe.edit_options.use_magic_prompt()
+                && !prompt::is_structured_json(&recipe.sent.positive)
+                && model
+                    .magic_prompt_lora()
+                    .is_some_and(|used| !used.optional || installed.has(&used.path));
+            let missing_nodes = support.missing_reasons(needs_mp);
+            if !missing_nodes.is_empty() {
+                return Err(Failure(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "ComfyUI lacks the nodes ideogram-4.6 requires (ComfyUI v0.48+): {}",
+                        missing_nodes.join(", ")
+                    ),
+                ));
+            }
         }
     }
     Ok(())
@@ -356,6 +396,10 @@ struct ManyAsked {
     count: u32,
     #[serde(default)]
     seed: Option<u64>,
+    #[serde(default)]
+    magic_prompt: Option<bool>,
+    #[serde(default)]
+    snapback: Option<bool>,
 }
 
 /// `POST /api/edits/many`: has each of several models that edit pictures make the same edit,
@@ -400,6 +444,8 @@ async fn add_edits(
             height: asked.height,
             count: asked.count,
             seed,
+            magic_prompt: asked.magic_prompt,
+            snapback: asked.snapback,
         };
         let (recipe, seeds) =
             orders::edit(&desk.catalog, one, random(), &writer(&desk), first).map_err(bad)?;

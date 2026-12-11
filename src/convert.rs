@@ -492,6 +492,19 @@ mod tests {
             restored(To::Instruction, &image_answer, &image_kept),
             "Replace the background of <image1> with the shrine from <image2>.\n<lora:shrine:0.6>"
         );
+        let plain_kept = held("image 1の背景をimage 2の神社に替えて");
+        let plain_answer = read(
+            &reply(
+                r#"{"text": "Replace the background of image 1 with the shrine from image 2."}"#,
+            ),
+            To::Instruction,
+        )
+        .unwrap();
+        assert_eq!(
+            restored(To::Instruction, &plain_answer, &plain_kept),
+            "Replace the background of image 1 with the shrine from image 2."
+        );
+        assert!(TO_INSTRUCTION.contains("image 1"));
         assert_eq!(
             serde_json::to_value(To::Instruction).unwrap(),
             "instruction"

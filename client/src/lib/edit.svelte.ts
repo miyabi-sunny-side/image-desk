@@ -60,6 +60,10 @@ export interface EditDraft {
   height?: number | null;
   count: number | null;
   seed: number | null;
+  /** Ideogram 4.6 Magic Prompt toggle (default true). */
+  magicPrompt?: boolean;
+  /** Ideogram 4.6 Snapback toggle (default true). */
+  snapback?: boolean;
 }
 
 export interface Img2ImgDraft {
@@ -89,6 +93,8 @@ function emptyEdit(): EditDraft {
     height: null,
     count: EDIT_COUNT,
     seed: null,
+    magicPrompt: true,
+    snapback: true,
   };
 }
 
@@ -120,6 +126,7 @@ function roundTo8(n: number): number {
 export function editLargestSide(family: string | null | undefined): number {
   switch (family) {
     case "minimax-h3-image":
+    case "ideogram-4.6":
       return 4096;
     case "p-h3-image":
       return 2912;
@@ -146,6 +153,9 @@ function kept(): EditDraft {
       width: typeof read.width === "number" ? read.width : null,
       height: typeof read.height === "number" ? read.height : null,
       count: typeof read.count === "number" ? read.count : EDIT_COUNT,
+      magicPrompt:
+        typeof read.magicPrompt === "boolean" ? read.magicPrompt : true,
+      snapback: typeof read.snapback === "boolean" ? read.snapback : true,
     };
   } catch {
     return emptyEdit();
@@ -277,6 +287,23 @@ class EditDesk {
         model.id !== chosen &&
         (this.draft.also ?? []).includes(model.id),
     );
+  }
+
+  /** Whether the selected model or any comparison model belongs to Ideogram 4.6. */
+  get usesIdeogram46(): boolean {
+    return (
+      this.model?.family === "ideogram-4.6" ||
+      this.others.some((other) => other.family === "ideogram-4.6")
+    );
+  }
+
+  /** Whether at least one selected Ideogram 4.6 model has Magic Prompt available. */
+  get ideogram46SupportsMagicPrompt(): boolean {
+    const targets = [
+      ...(this.model === null ? [] : [this.model]),
+      ...this.others,
+    ].filter((one) => one.family === "ideogram-4.6");
+    return targets.some((one) => one.magic_prompt !== false);
   }
 
   /** How many pictures the instruction-edit models chosen take: as many as the one that takes fewest. */
@@ -503,6 +530,7 @@ class EditDesk {
     const w = this.draft.width ?? null;
     const h = this.draft.height ?? null;
     const maxSide = editLargestSide(model?.family);
+    const grid = model?.family === "ideogram-4.6" ? 32 : 16;
     if (w !== null || h !== null) {
       if (
         w === null ||
@@ -511,11 +539,16 @@ class EditDesk {
         !Number.isInteger(h) ||
         w < 256 ||
         h < 256 ||
-        w % 16 !== 0 ||
-        h % 16 !== 0 ||
+        w % grid !== 0 ||
+        h % grid !== 0 ||
         w * h > maxSide * maxSide
       ) {
-        errors.size = `幅と高さは 256 以上・16 の倍数・合計 ${maxSide}×${maxSide} 画素以内で両方指定してください`;
+        errors.size = `幅と高さは 256 以上・${grid} の倍数・合計 ${maxSide}×${maxSide} 画素以内で両方指定してください`;
+      } else if (
+        model?.family === "ideogram-4.6" &&
+        (w > maxSide || h > maxSide || Math.max(w, h) > Math.min(w, h) * 6)
+      ) {
+        errors.size = `Ideogram 4.6 は各辺 ${maxSide} 以下・縦横比 6:1 以内で指定してください`;
       }
     }
     if (model !== null && this.draft.inputs.length > this.limit) {
@@ -529,12 +562,21 @@ class EditDesk {
     }
     this.sending = true;
     try {
+      const ideogramOptions = this.usesIdeogram46
+        ? {
+            ...(this.draft.magicPrompt === false
+              ? { magic_prompt: false }
+              : {}),
+            ...(this.draft.snapback === false ? { snapback: false } : {}),
+          }
+        : {};
       const asked = {
         inputs: [...this.draft.inputs],
         prompt: this.draft.prompt,
         count: count as number,
         ...(w !== null && h !== null ? { width: w, height: h } : {}),
         ...(this.draft.seed === null ? {} : { seed: this.draft.seed }),
+        ...ideogramOptions,
       };
       const others = this.others.map((other) => other.id);
       if (others.length === 0) {

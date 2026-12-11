@@ -168,8 +168,25 @@ async fn models(State(desk): State<Desk>) -> Response {
             kinds.push((kind, has));
         }
     }
+    let has_ideogram46 = desk
+        .catalog
+        .models
+        .iter()
+        .any(|model| model.family == image_desk_catalog::Family::Ideogram46);
+    let ideogram46 = if has_ideogram46 && installed.is_ok() {
+        desk.comfyui.ideogram46_support().await.unwrap_or_default()
+    } else {
+        comfyui::Ideogram46Support::default()
+    };
     let nodes = |kind| kinds.contains(&(kind, true));
-    Json(models::answer(&desk.catalog, &installed, inpaint, &nodes)).into_response()
+    Json(models::answer(
+        &desk.catalog,
+        &installed,
+        inpaint,
+        ideogram46,
+        &nodes,
+    ))
+    .into_response()
 }
 
 async fn api_not_found() -> impl IntoResponse {

@@ -2031,6 +2031,7 @@ mod tests {
             masked: None,
             tool: None,
             tool_options: crate::orders::ToolOptions::default(),
+            edit_options: crate::orders::EditOptions::default(),
             controlnets: vec![ControlNetSlot {
                 controlnet: "sdxl-union".into(),
                 mode: ControlNetType::Openpose,

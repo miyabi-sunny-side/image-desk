@@ -32,17 +32,23 @@ export function fromEdit(draft: {
   inputs: readonly number[];
   prompt: string;
   count: number | null;
+  magicPrompt?: boolean;
+  snapback?: boolean;
 }): {
   model: string | null;
   prompt: string;
   references: number[];
   count: number;
+  magicPrompt?: boolean;
+  snapback?: boolean;
 } {
   return {
     model: draft.model,
     prompt: draft.prompt,
     references: draft.inputs.slice(1),
     count: draft.count ?? 1,
+    ...(draft.magicPrompt === false ? { magicPrompt: false } : {}),
+    ...(draft.snapback === false ? { snapback: false } : {}),
   };
 }
 

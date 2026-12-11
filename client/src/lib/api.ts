@@ -21,13 +21,17 @@ export interface Settings {
 /** A model of the catalogs (`GET /api/models`). */
 export interface Model {
   id: string;
-  /** `sdxl`, `anima`, `krea2` or `moss-image`. */
+  /** `sdxl`, `anima`, `krea2`, `moss-image`, `minimax-h3-image`, `p-h3-image`, `qwen-image-2.1`, or `ideogram-4.6`. */
   family: string;
   name: string;
-  /** Whether ComfyUI has every file the model cannot be drawn without. */
+  /** Whether ComfyUI has every file and node the model cannot be drawn without. */
   available: boolean;
   /** The files it cannot do without that ComfyUI does not have, by their paths in `models/`. */
   missing: string[];
+  /** Required ComfyUI nodes (or inputs) missing for this model, when ComfyUI answered and lacks them. */
+  missing_nodes?: string[];
+  /** For `ideogram-4.6`, whether a Magic Prompt LoRA is installed and its node is available. */
+  magic_prompt?: boolean;
   recommended: Settings;
   /** The share of the schedule of the finished picture a quick draft runs. */
   gacha: { cut: number };
@@ -114,6 +118,12 @@ export interface Tool {
 /** Where a job stands: a candidate or a finished picture. */
 export type JobState = "waiting" | "running" | "done" | "failed" | "cancelled";
 
+/** Optional family-specific parameters for an edit order or template (Ideogram 4.6). */
+export interface EditOptions {
+  magic_prompt?: boolean;
+  snapback?: boolean;
+}
+
 /** What the pictures of a gacha are drawn from, as it was asked for. */
 export interface Recipe {
   /** The id of the model, or of the tool. */
@@ -136,6 +146,8 @@ export interface Recipe {
   tool?: ToolWork;
   /** Custom parameters applied to a tool run, when non-default values were chosen. */
   tool_options?: ToolOptions;
+  /** Custom family-specific parameters applied to an edit run, when non-default values were chosen. */
+  edit_options?: EditOptions;
   /** ControlNet slots applied to SDXL gacha / final / img2img orders. */
   controlnets?: ControlNetSlot[];
 }
@@ -958,6 +970,8 @@ export interface EditAsked {
   height?: number;
   count: number;
   seed?: number;
+  magic_prompt?: boolean;
+  snapback?: boolean;
 }
 
 /** An edit: the finished pictures a model makes from pictures of the shelf. */
@@ -1264,6 +1278,8 @@ export interface Template {
   /** What a template of a tool does, and by which tool (the first that can, when none). */
   tool: ToolWork | null;
   tool_id: string | null;
+  /** Non-default Ideogram 4.6 options saved with the template, if any. */
+  edit_options?: EditOptions;
   created: number;
   updated: number;
 }
@@ -1277,6 +1293,8 @@ export type TemplateGiven =
       prompt: string;
       references?: number[];
       count?: number;
+      magic_prompt?: boolean;
+      snapback?: boolean;
     }
   | { name: string; reading?: string; tool: ToolWork; tool_id?: string };
 

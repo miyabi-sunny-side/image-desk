@@ -247,6 +247,10 @@ export class FakeDesk {
   converting: string | null = null;
   /** Whether the models that edit pictures can be drawn with. */
   editsAvailable = true;
+  /** Additional models appended to `MODELS` for targeted tests. */
+  extraModels: Model[] = [];
+  /** Recorded edit requests (`POST /api/edits` and `POST /api/edits/many`). */
+  editRequests: { path: string; body: Record<string, unknown> }[] = [];
   /** Why a picture brought is refused, when one is. */
   importRefusal: string | null = null;
   /** Whether ComfyUI has the nodes an inpaint is drawn with. */
@@ -939,9 +943,26 @@ export class FakeDesk {
           width?: number;
           height?: number;
           count: number;
+          magic_prompt?: boolean;
+          snapback?: boolean;
         };
+        this.editRequests.push({
+          path: "/api/edits/many",
+          body: structuredClone(asked),
+        });
+        const allModels = [...MODELS, ...this.extraModels];
         const edits = asked.models.map((model) => {
-          const found = MODELS.find((one) => one.id === model)!;
+          const found = allModels.find((one) => one.id === model)!;
+          const edit_options =
+            found.family === "ideogram-4.6" &&
+            (asked.magic_prompt === false || asked.snapback === false)
+              ? {
+                  ...(asked.magic_prompt === false
+                    ? { magic_prompt: false }
+                    : {}),
+                  ...(asked.snapback === false ? { snapback: false } : {}),
+                }
+              : undefined;
           const recipe = {
             model: found.id,
             family: found.family,
@@ -954,6 +975,7 @@ export class FakeDesk {
             },
             gacha: null,
             inputs: [...asked.inputs],
+            ...(edit_options === undefined ? {} : { edit_options }),
           };
           const made = Array.from({ length: asked.count }, () =>
             this.shelved("edit", { state: "waiting", recipe }),
@@ -1877,7 +1899,7 @@ export class FakeDesk {
           inpaint: this.inpaint,
           tools: structuredClone(this.tools),
           controlnets: structuredClone(this.controlnets),
-          models: MODELS.map((model) =>
+          models: [...MODELS, ...this.extraModels].map((model) =>
             (model.pictures ?? 0) > 0 && !this.editsAvailable
               ? {
                   ...model,
@@ -1959,7 +1981,13 @@ export class FakeDesk {
           width?: number;
           height?: number;
           count: number;
+          magic_prompt?: boolean;
+          snapback?: boolean;
         };
+        this.editRequests.push({
+          path: "/api/edits",
+          body: structuredClone(asked),
+        });
         for (const input of asked.inputs) {
           const there = this.finals.find((final) => final.id === input);
           if (there === undefined) {
@@ -1969,7 +1997,19 @@ export class FakeDesk {
             return json({ error: `picture ${input} is not drawn yet` }, 409);
           }
         }
-        const model = MODELS.find((one) => one.id === asked.model)!;
+        const model = [...MODELS, ...this.extraModels].find(
+          (one) => one.id === asked.model,
+        )!;
+        const edit_options =
+          model.family === "ideogram-4.6" &&
+          (asked.magic_prompt === false || asked.snapback === false)
+            ? {
+                ...(asked.magic_prompt === false
+                  ? { magic_prompt: false }
+                  : {}),
+                ...(asked.snapback === false ? { snapback: false } : {}),
+              }
+            : undefined;
         const recipe = {
           model: model.id,
           family: model.family,
@@ -1982,6 +2022,7 @@ export class FakeDesk {
           },
           gacha: null,
           inputs: [...asked.inputs],
+          ...(edit_options === undefined ? {} : { edit_options }),
         };
         const made = Array.from({ length: asked.count }, () =>
           this.shelved("edit", { state: "waiting", recipe }),

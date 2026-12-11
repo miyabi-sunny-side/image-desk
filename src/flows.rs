@@ -727,6 +727,7 @@ mod tests {
             masked: None,
             tool,
             tool_options: crate::orders::ToolOptions::default(),
+            edit_options: crate::orders::EditOptions::default(),
             controlnets: Vec::new(),
         }
     }
@@ -1041,6 +1042,8 @@ mod tests {
                 count: None,
                 tool: Some(Operation::Upscale),
                 tool_id: None,
+                magic_prompt: None,
+                snapback: None,
             };
             let checked =
                 templates::checked(&image_desk_catalog::Catalog::default(), &given).unwrap();

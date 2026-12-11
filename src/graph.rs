@@ -2,9 +2,12 @@
 //! families of models differ in how they are loaded and in their empty latent; the sampling
 //! is the same for all of them, so that a draft and the finished picture of one seed are the
 //! same picture at two points of one schedule.
-use image_desk_catalog::{Catalog, Family, Gacha, Model, Role, Settings, Tool, ToolKind};
+use image_desk_catalog::{
+    Catalog, Family, Gacha, LoraTarget, Model, Role, Settings, Tool, ToolKind,
+};
 use serde_json::{Map, Value, json};
 
+use crate::orders::EditOptions;
 use crate::picture;
 
 /// A `ControlNet` slot applied to positive and negative conditioning.
@@ -34,6 +37,8 @@ pub struct Order<'a> {
     pub loras: &'a [(String, f64)],
     /// `ControlNet` guidance slots chained onto positive and negative conditioning.
     pub controlnets: &'a [ControlInput],
+    /// Optional family-specific edit switches (Ideogram 4.6 Magic Prompt / Snapback).
+    pub edit_options: EditOptions,
 }
 
 /// Which picture of an order is drawn.
@@ -301,6 +306,10 @@ pub fn edit(
         vae: vae.clone(),
         pictures: loaded,
     };
+    if model.family == Family::Ideogram46 {
+        ideogram46_edit(&mut nodes, order, &taken, files.magic_prompt_lora.as_ref());
+        return Ok(Value::Object(nodes.0));
+    }
     let conditioned = if model.family == Family::QwenImage21 {
         qwen_condition(&mut nodes, order, taken)
     } else {
@@ -338,6 +347,166 @@ struct Conditioned {
     positive: Value,
     negative: Value,
     latent: Value,
+}
+
+/// Encodes the Ideogram 4.6 prompt (optionally via `Ideogram46MagicPrompt` on a CLIP-only LoRA,
+/// then always via `CLIPTextEncode` on the untouched base CLIP) and chains any reference images
+/// through 32px-aligned `ResizeImageMaskNode` -> `VAEEncode` -> `ReferenceLatent`.
+fn ideogram46_condition(
+    nodes: &mut Nodes,
+    order: &Order,
+    taken: &Taken,
+    magic_prompt_lora: Option<&(String, f64)>,
+) -> Value {
+    let settings = order.settings;
+    let use_magic =
+        order.edit_options.use_magic_prompt() && !crate::prompt::is_structured_json(order.positive);
+    let prompt_text = if use_magic && let Some((lora_name, strength_clip)) = magic_prompt_lora {
+        nodes.add(
+            "magic-prompt-lora",
+            "LoraLoader",
+            json!({
+                "model": link("model", 0),
+                "clip": taken.text_encoder,
+                "lora_name": lora_name,
+                "strength_model": 0.0,
+                "strength_clip": strength_clip,
+            }),
+        );
+        let mut mp = json!({
+            "clip": link("magic-prompt-lora", 1),
+            "prompt": order.positive,
+            "seed": order.seed,
+            "max_length": 2048,
+            "temperature": 0.7,
+            "top_k": 20,
+            "top_p": 0.8,
+        });
+        if taken.pictures.is_empty() {
+            mp["width"] = json!(settings.width);
+            mp["height"] = json!(settings.height);
+        } else {
+            for (at, picture) in taken.pictures.iter().enumerate() {
+                mp[format!("images.image{}", at + 1)] = picture.clone();
+            }
+        }
+        nodes.add("magic-prompt", "Ideogram46MagicPrompt", mp);
+        link("magic-prompt", 0)
+    } else {
+        json!(order.positive)
+    };
+    // Always encode with the untouched base CLIP (never the magic-prompt LoRA CLIP).
+    nodes.add(
+        "positive",
+        "CLIPTextEncode",
+        json!({"text": prompt_text, "clip": taken.text_encoder}),
+    );
+    let mut conditioning = link("positive", 0);
+    for (at, picture) in taken.pictures.iter().enumerate() {
+        let n = at + 1;
+        let fit_id = format!("fit-{n}");
+        nodes.add(
+            &fit_id,
+            "ResizeImageMaskNode",
+            json!({
+                "input": picture,
+                "resize_type": "stretch to multiple",
+                "resize_type.multiple": 32,
+                "scale_method": "lanczos",
+            }),
+        );
+        let encode_id = format!("encode-{n}");
+        nodes.add(
+            &encode_id,
+            "VAEEncode",
+            json!({"pixels": link(&fit_id, 0), "vae": taken.vae}),
+        );
+        let ref_id = format!("ref-{n}");
+        nodes.add(
+            &ref_id,
+            "ReferenceLatent",
+            json!({"conditioning": conditioning, "latent": link(&encode_id, 0)}),
+        );
+        conditioning = link(&ref_id, 0);
+    }
+    conditioning
+}
+
+/// Ideogram 4.6 graph: conditioning, `EmptyFlux2LatentImage`, `BasicGuider` +
+/// `Ideogram4Scheduler(mu=1.25, std=2.25, alpha=0.25)`, `VAEDecode`, and optional
+/// `Ideogram46Snapback` preserving unedited pixels against picture 1.
+fn ideogram46_edit(
+    nodes: &mut Nodes,
+    order: &Order,
+    taken: &Taken,
+    magic_prompt_lora: Option<&(String, f64)>,
+) {
+    let settings = order.settings;
+    let conditioning = ideogram46_condition(nodes, order, taken, magic_prompt_lora);
+    nodes.add(
+        "latent",
+        "EmptyFlux2LatentImage",
+        json!({"width": settings.width, "height": settings.height, "batch_size": 1}),
+    );
+    nodes.add(
+        "sigmas",
+        "Ideogram4Scheduler",
+        json!({
+            "steps": settings.steps,
+            "width": settings.width,
+            "height": settings.height,
+            "mu": 1.25,
+            "std": 2.25,
+            "alpha": 0.25,
+        }),
+    );
+    nodes.add("noise", "RandomNoise", json!({"noise_seed": order.seed}));
+    nodes.add(
+        "sampler",
+        "KSamplerSelect",
+        json!({"sampler_name": settings.sampler}),
+    );
+    nodes.add(
+        "guider",
+        "BasicGuider",
+        json!({"model": taken.weights, "conditioning": conditioning}),
+    );
+    nodes.add(
+        "sample",
+        "SamplerCustomAdvanced",
+        json!({
+            "noise": link("noise", 0),
+            "guider": link("guider", 0),
+            "sampler": link("sampler", 0),
+            "sigmas": link("sigmas", 0),
+            "latent_image": link("latent", 0),
+        }),
+    );
+    nodes.add(
+        "decode",
+        "VAEDecode",
+        json!({"samples": link("sample", 0), "vae": taken.vae}),
+    );
+    let picture = if let Some(first) = taken.pictures.first()
+        && order.edit_options.use_snapback()
+    {
+        nodes.add(
+            "snapback",
+            "Ideogram46Snapback",
+            json!({
+                "image": link("decode", 0),
+                "reference": first,
+                "change_threshold": 15.0,
+                "blur": 8.0,
+                "feather": 60.0,
+                "shade_match": true,
+            }),
+        );
+        link("snapback", 0)
+    } else {
+        link("decode", 0)
+    };
+    nodes.add(PICTURE, "PreviewImage", json!({"images": picture}));
 }
 
 /// The conditioning of Qwen-Image 2.1: its prompt and pictures at the resolution of the size
@@ -1832,6 +2001,7 @@ impl Way {
                 (Some("minimax"), "EmptyLatentImage", false)
             }
             Family::QwenImage21 => (Some("qwen_image"), "EmptyLatentImage", false),
+            Family::Ideogram46 => (Some("ideogram4"), "EmptyFlux2LatentImage", false),
         };
         Self {
             text_encoder,
@@ -1847,8 +2017,10 @@ struct Files {
     weights: (String, String),
     text_encoder: Option<String>,
     vae: Option<String>,
-    /// The LoRA files, in their order, with their strengths.
+    /// The diffusion LoRA files, in their order, with their strengths.
     loras: Vec<(String, f64)>,
+    /// The CLIP-only Magic Prompt LoRA (Ideogram 4.6), when configured and installed.
+    magic_prompt_lora: Option<(String, f64)>,
     /// The tiny autoencoder that decodes a draft quickly, when `ComfyUI` has it.
     tiny: Option<String>,
 }
@@ -1863,6 +2035,7 @@ impl Files {
         let mut text_encoder = None;
         let mut vae = None;
         let mut loras = Vec::new();
+        let mut magic_prompt_lora = None;
         let mut tiny = None;
         for used in &model.files {
             let path = used.path.as_str();
@@ -1886,6 +2059,14 @@ impl Files {
                 Role::Model => weights = Some((path.to_owned(), name)),
                 Role::TextEncoder => once(&mut text_encoder, "text encoder")?,
                 Role::Vae => once(&mut vae, "VAE")?,
+                Role::Lora if used.target == Some(LoraTarget::MagicPrompt) => {
+                    if magic_prompt_lora
+                        .replace((name, used.strength.unwrap_or(1.0)))
+                        .is_some()
+                    {
+                        return Err("it loads more than one magic-prompt LoRA".into());
+                    }
+                }
                 Role::Lora => loras.push((name, used.strength.unwrap_or(1.0))),
                 // the encoder and the decoder of a pair go by the name they share
                 Role::Taesd => {
@@ -1904,6 +2085,7 @@ impl Files {
             text_encoder,
             vae,
             loras,
+            magic_prompt_lora,
             tiny,
         })
     }
@@ -2195,6 +2377,7 @@ models:
             gacha: None,
             loras,
             controlnets: &[],
+            edit_options: EditOptions::default(),
         };
         let pictures: Vec<String> = pictures.iter().map(|&name| name.to_owned()).collect();
         let graph = edit(&catalog, model, &order, &pictures, &everything)
@@ -2618,6 +2801,7 @@ tools:
             gacha: None,
             loras: &user,
             controlnets: &[],
+            edit_options: EditOptions::default(),
         };
         let graph = inpaint(
             &catalog,
@@ -2710,6 +2894,7 @@ tools:
             gacha: None,
             loras: &[],
             controlnets: &[],
+            edit_options: EditOptions::default(),
         };
         let error =
             inpaint(&catalog, model, &order, "a.png", "m.png", 0.5, &everything).unwrap_err();
@@ -2732,6 +2917,7 @@ tools:
             gacha: gacha_model.gacha,
             loras: &[],
             controlnets: &[],
+            edit_options: EditOptions::default(),
         };
         let error = graph(&catalog, edit_model, &order, Pass::Final, &everything).unwrap_err();
         assert!(error.contains("edits"), "{error}");
@@ -2771,6 +2957,7 @@ tools:
             gacha,
             loras,
             controlnets: &[],
+            edit_options: EditOptions::default(),
         };
         graph(&catalog, model, &order, pass, listed)
             .unwrap_or_else(|error| panic!("{id} {pass:?}: {error}"))
@@ -3230,6 +3417,7 @@ tools:
             gacha: Some(Gacha { cut: 0.5 }),
             loras: &[],
             controlnets: &[],
+            edit_options: EditOptions::default(),
         };
         let finished = graph(&catalog, model, &order, Pass::Final, &everything).unwrap();
         let (sample, _) = sampled(&finished);
@@ -3350,6 +3538,7 @@ tools:
                 gacha,
                 loras: &[],
                 controlnets: &[],
+                edit_options: EditOptions::default(),
             };
             let error = graph(&catalog, model, &order, Pass::Final, &listed)
                 .expect_err(&format!("{id} without {path}"));
@@ -3416,6 +3605,7 @@ tools:
                 gacha,
                 loras: &[],
                 controlnets: &[],
+                edit_options: EditOptions::default(),
             };
             let error = graph(
                 &catalog,
@@ -3442,6 +3632,7 @@ tools:
                 gacha,
                 loras: &[],
                 controlnets: &[],
+                edit_options: EditOptions::default(),
             };
             if model.family.edits() {
                 for pictures in [Vec::new(), vec!["image-desk/aa.png".to_owned()]] {
@@ -3477,6 +3668,7 @@ tools:
             gacha,
             loras: &loras,
             controlnets: &[],
+            edit_options: EditOptions::default(),
         };
 
         // Same size omits resize node; Final pass uses full sigmas and sample output 0.
@@ -3665,6 +3857,7 @@ tools:
             gacha: gacha_cfg,
             loras: &[],
             controlnets: &controls,
+            edit_options: EditOptions::default(),
         };
 
         for pass in [Pass::Gacha, Pass::Final] {
@@ -3727,6 +3920,7 @@ tools:
                 gacha: sdxl.gacha,
                 loras: &[],
                 controlnets: &controls,
+                edit_options: EditOptions::default(),
             };
             let built = graph(&catalog, sdxl, &ord, Pass::Final, &everything).unwrap();
             assert_eq!(built["cn-type-1"]["inputs"]["type"], expected, "{mode:?}");
@@ -3787,6 +3981,7 @@ tools:
             gacha: sdxl.gacha,
             loras: &[],
             controlnets: &shared_controls,
+            edit_options: EditOptions::default(),
         };
         let i2i_src = Img2Img {
             picture: "image-desk/src.png",
@@ -4064,5 +4259,230 @@ tools:
         assert_eq!(g_mia["export"]["class_type"], "MakeItAnimatableRig");
         assert_eq!(g_mia["export"]["inputs"]["input_model_path"], "3d/raw.glb");
         assert!(rig_3d(&cat, mia, "", &everything).is_err());
+    }
+
+    fn ideogram46_catalog() -> Catalog {
+        let file = |role: &str| {
+            format!("{{url: https://example.com/f, sha256: {SUM}, size: 1, role: {role}}}")
+        };
+        image_desk_catalog::parse(&format!(
+            "\
+files:
+  diffusion_models/ideogram-4.6-dev-INT8-ConvRot.safetensors: {model}
+  text_encoders/qwen3vl_8b_int8_convrot.safetensors: {te}
+  vae/flux2-vae.safetensors: {vae}
+  loras/Ideogram-4.6/Realism_Engine_Ideogram_4_6_V1.safetensors: {lora}
+  loras/Ideogram-4.6/ideogram_4_turbotime_v1.safetensors: {lora}
+  loras/Ideogram-4.6/ideogram46_magic_prompt_bf16.safetensors: {lora}
+models:
+  - id: ideogram-4.6-realism-turbotime
+    family: ideogram-4.6
+    name: Ideogram 4.6 Realism TurboTime
+    files:
+      - path: diffusion_models/ideogram-4.6-dev-INT8-ConvRot.safetensors
+      - path: text_encoders/qwen3vl_8b_int8_convrot.safetensors
+      - path: vae/flux2-vae.safetensors
+      - path: loras/Ideogram-4.6/Realism_Engine_Ideogram_4_6_V1.safetensors
+        strength: 0.75
+      - path: loras/Ideogram-4.6/ideogram_4_turbotime_v1.safetensors
+        strength: 1.0
+      - path: loras/Ideogram-4.6/ideogram46_magic_prompt_bf16.safetensors
+        target: magic-prompt
+        optional: true
+    recommended: {{width: 1024, height: 1024, steps: 4, cfg: 1, sampler: euler, scheduler: simple}}
+",
+            model = file("model"),
+            te = file("text_encoder"),
+            vae = file("vae"),
+            lora = file("lora"),
+        ))
+        .unwrap()
+    }
+
+    fn ideogram46_sample_graph() -> Value {
+        let cat = ideogram46_catalog();
+        let model = cat.model("ideogram-4.6-realism-turbotime").unwrap();
+        let settings = Settings {
+            width: 992,
+            height: 1472,
+            ..model.recommended.clone()
+        };
+        let order = Order {
+            positive: "image 1の背景をimage 2の公園に変えて",
+            negative: "",
+            seed: SEED,
+            settings: &settings,
+            gacha: None,
+            loras: &[],
+            controlnets: &[],
+            edit_options: EditOptions::default(),
+        };
+        let pics = vec![
+            "image-desk/p1.png".to_owned(),
+            "image-desk/p2.png".to_owned(),
+        ];
+        let g = edit(&cat, model, &order, &pics, &everything).unwrap();
+        whole(&g);
+        g
+    }
+
+    #[test]
+    fn ideogram_46_edit_wires_diffusion_loras_and_magic_prompt() {
+        let g = ideogram46_sample_graph();
+
+        assert_eq!(g["model"]["class_type"], "UNETLoader");
+        assert_eq!(g["text-encoder"]["class_type"], "CLIPLoader");
+        assert_eq!(g["text-encoder"]["inputs"]["type"], "ideogram4");
+        assert_eq!(g["vae"]["class_type"], "VAELoader");
+
+        assert_eq!(g["lora-1"]["class_type"], "LoraLoaderModelOnly");
+        assert_eq!(
+            g["lora-1"]["inputs"]["lora_name"],
+            "Ideogram-4.6/Realism_Engine_Ideogram_4_6_V1.safetensors"
+        );
+        assert_eq!(g["lora-1"]["inputs"]["strength_model"], 0.75);
+        assert_eq!(g["lora-2"]["class_type"], "LoraLoaderModelOnly");
+        assert_eq!(
+            g["lora-2"]["inputs"]["lora_name"],
+            "Ideogram-4.6/ideogram_4_turbotime_v1.safetensors"
+        );
+        assert_eq!(g["lora-2"]["inputs"]["strength_model"], 1.0);
+        assert!(g.get("lora-3").is_none());
+        assert_eq!(g["guider"]["class_type"], "BasicGuider");
+        assert_eq!(g["guider"]["inputs"]["model"], json!(["lora-2", 0]));
+
+        assert_eq!(g["magic-prompt-lora"]["class_type"], "LoraLoader");
+        assert_eq!(g["magic-prompt-lora"]["inputs"]["strength_model"], 0.0);
+        assert_eq!(g["magic-prompt-lora"]["inputs"]["strength_clip"], 1.0);
+        assert_eq!(
+            g["magic-prompt-lora"]["inputs"]["clip"],
+            json!(["text-encoder", 0])
+        );
+        assert_eq!(g["magic-prompt"]["class_type"], "Ideogram46MagicPrompt");
+        assert_eq!(
+            g["magic-prompt"]["inputs"]["clip"],
+            json!(["magic-prompt-lora", 1])
+        );
+        assert_eq!(
+            g["magic-prompt"]["inputs"]["images.image1"],
+            json!(["picture-1", 0])
+        );
+        assert_eq!(
+            g["magic-prompt"]["inputs"]["images.image2"],
+            json!(["picture-2", 0])
+        );
+        assert!(g["magic-prompt"]["inputs"].get("width").is_none());
+        assert!(g["magic-prompt"]["inputs"].get("height").is_none());
+        assert_eq!(g["positive"]["class_type"], "CLIPTextEncode");
+        assert_eq!(
+            g["positive"]["inputs"]["clip"],
+            json!(["text-encoder", 0]),
+            "CLIPTextEncode must receive the untouched base CLIP"
+        );
+        assert_eq!(g["positive"]["inputs"]["text"], json!(["magic-prompt", 0]));
+    }
+
+    #[test]
+    fn ideogram_46_edit_wires_references_scheduler_and_snapback() {
+        let g = ideogram46_sample_graph();
+
+        for n in [1, 2] {
+            let fit = &g[format!("fit-{n}")];
+            assert_eq!(fit["class_type"], "ResizeImageMaskNode");
+            assert_eq!(fit["inputs"]["resize_type"], "stretch to multiple");
+            assert_eq!(fit["inputs"]["resize_type.multiple"], 32);
+            assert_eq!(fit["inputs"]["scale_method"], "lanczos");
+            assert_eq!(g[format!("encode-{n}")]["class_type"], "VAEEncode");
+            assert_eq!(g[format!("ref-{n}")]["class_type"], "ReferenceLatent");
+        }
+        assert_eq!(g["ref-1"]["inputs"]["conditioning"], json!(["positive", 0]));
+        assert_eq!(g["ref-2"]["inputs"]["conditioning"], json!(["ref-1", 0]));
+        assert_eq!(g["guider"]["inputs"]["conditioning"], json!(["ref-2", 0]));
+
+        assert_eq!(g["latent"]["class_type"], "EmptyFlux2LatentImage");
+        assert_eq!(g["latent"]["inputs"]["width"], 992);
+        assert_eq!(g["latent"]["inputs"]["height"], 1472);
+        assert_eq!(g["sigmas"]["class_type"], "Ideogram4Scheduler");
+        assert_eq!(g["sigmas"]["inputs"]["steps"], 4);
+        assert_eq!(g["sigmas"]["inputs"]["mu"], 1.25);
+        assert_eq!(g["sigmas"]["inputs"]["std"], 2.25);
+        assert_eq!(g["sigmas"]["inputs"]["alpha"], 0.25);
+        assert_eq!(g["snapback"]["class_type"], "Ideogram46Snapback");
+        assert_eq!(g["snapback"]["inputs"]["image"], json!(["decode", 0]));
+        assert_eq!(
+            g["snapback"]["inputs"]["reference"],
+            json!(["picture-1", 0])
+        );
+        assert_eq!(g["snapback"]["inputs"]["change_threshold"], 15.0);
+        assert_eq!(g["snapback"]["inputs"]["blur"], 8.0);
+        assert_eq!(g["snapback"]["inputs"]["feather"], 60.0);
+        assert_eq!(g["snapback"]["inputs"]["shade_match"], true);
+        assert_eq!(g[PICTURE]["inputs"]["images"], json!(["snapback", 0]));
+    }
+
+    #[test]
+    fn ideogram_46_handles_zero_refs_json_direct_magic_off_missing_mp_lora_and_snapback_off() {
+        let cat = ideogram46_catalog();
+        let model = cat.model("ideogram-4.6-realism-turbotime").unwrap();
+        let settings = model.recommended.clone();
+
+        // 0 references: Magic Prompt receives width/height; no ReferenceLatent; no Snapback
+        let t2i_order = Order {
+            positive: "a red fox in snow",
+            negative: "",
+            seed: SEED,
+            settings: &settings,
+            gacha: None,
+            loras: &[],
+            controlnets: &[],
+            edit_options: EditOptions::default(),
+        };
+        let t2i = edit(&cat, model, &t2i_order, &[], &everything).unwrap();
+        whole(&t2i);
+        assert_eq!(t2i["magic-prompt"]["inputs"]["width"], 1024);
+        assert_eq!(t2i["magic-prompt"]["inputs"]["height"], 1024);
+        assert!(t2i["magic-prompt"]["inputs"].get("images.image1").is_none());
+        assert!(t2i.get("ref-1").is_none());
+        assert!(t2i.get("snapback").is_none());
+        assert_eq!(t2i[PICTURE]["inputs"]["images"], json!(["decode", 0]));
+
+        // Structured JSON prompt bypasses Magic Prompt even when enabled
+        let json_prompt =
+            r#"{"instruction_caption":{"high_level_instruction":"change hat to red"}}"#;
+        let json_order = Order {
+            positive: json_prompt,
+            ..t2i_order.clone()
+        };
+        let pics = vec!["image-desk/p1.png".to_owned()];
+        let g_json = edit(&cat, model, &json_order, &pics, &everything).unwrap();
+        whole(&g_json);
+        assert!(g_json.get("magic-prompt-lora").is_none());
+        assert!(g_json.get("magic-prompt").is_none());
+        assert_eq!(g_json["positive"]["inputs"]["text"], json_prompt);
+        assert!(g_json.get("snapback").is_some());
+
+        // Magic Prompt OFF + Snapback OFF
+        let off_order = Order {
+            edit_options: EditOptions {
+                magic_prompt: Some(false),
+                snapback: Some(false),
+            },
+            ..t2i_order.clone()
+        };
+        let g_off = edit(&cat, model, &off_order, &pics, &everything).unwrap();
+        whole(&g_off);
+        assert!(g_off.get("magic-prompt-lora").is_none());
+        assert!(g_off.get("magic-prompt").is_none());
+        assert_eq!(g_off["positive"]["inputs"]["text"], "a red fox in snow");
+        assert!(g_off.get("snapback").is_none());
+        assert_eq!(g_off[PICTURE]["inputs"]["images"], json!(["decode", 0]));
+
+        // Optional Magic Prompt LoRA not installed -> bypasses Magic Prompt cleanly
+        let without_mp = all_but(&["loras/Ideogram-4.6/ideogram46_magic_prompt_bf16.safetensors"]);
+        let g_no_mp = edit(&cat, model, &t2i_order, &pics, &without_mp).unwrap();
+        whole(&g_no_mp);
+        assert!(g_no_mp.get("magic-prompt-lora").is_none());
+        assert!(g_no_mp.get("magic-prompt").is_none());
+        assert_eq!(g_no_mp["positive"]["inputs"]["text"], "a red fox in snow");
     }
 }

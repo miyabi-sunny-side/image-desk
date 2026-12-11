@@ -1178,3 +1178,198 @@ async fn img2img_redraws_a_picture_records_lineage_and_refuses_bad_requests() {
         .await;
     assert_eq!(code, 404);
 }
+
+const IDEOGRAM_V047_LISTS: &[Listed] = &[
+    ("UNETLoader", "unet_name", &["ideogram-4.6.safetensors"]),
+    ("CLIPLoader", "clip_name", &["qwen3vl.safetensors"]),
+    ("VAELoader", "vae_name", &["flux2-vae.safetensors"]),
+    (
+        "LoraLoaderModelOnly",
+        "lora_name",
+        &[
+            "Ideogram-4.6/realism.safetensors",
+            "Ideogram-4.6/turbotime.safetensors",
+            "Ideogram-4.6/magic.safetensors",
+        ],
+    ),
+    ("Ideogram4Scheduler", "steps", &[]),
+];
+
+const IDEOGRAM_V048_LISTS: &[Listed] = &[
+    ("UNETLoader", "unet_name", &["ideogram-4.6.safetensors"]),
+    ("CLIPLoader", "clip_name", &["qwen3vl.safetensors"]),
+    ("VAELoader", "vae_name", &["flux2-vae.safetensors"]),
+    (
+        "LoraLoaderModelOnly",
+        "lora_name",
+        &[
+            "Ideogram-4.6/realism.safetensors",
+            "Ideogram-4.6/turbotime.safetensors",
+            "Ideogram-4.6/magic.safetensors",
+        ],
+    ),
+    ("Ideogram4Scheduler", "alpha", &[]),
+    ("Ideogram46Snapback", "image", &[]),
+    ("Ideogram46MagicPrompt", "clip", &[]),
+];
+
+async fn start_ideogram_rig(lists: &[Listed]) -> Rig {
+    let file = |role: &str| {
+        format!("{{url: https://example.com/f, sha256: {SUM}, size: 1, role: {role}}}")
+    };
+    let cat = format!(
+        "\
+files:
+  diffusion_models/ideogram-4.6.safetensors: {model}
+  text_encoders/qwen3vl.safetensors: {te}
+  vae/flux2-vae.safetensors: {vae}
+  loras/Ideogram-4.6/realism.safetensors: {lora}
+  loras/Ideogram-4.6/turbotime.safetensors: {lora}
+  loras/Ideogram-4.6/magic.safetensors: {lora}
+models:
+  - id: ideogram-4.6-realism
+    family: ideogram-4.6
+    name: Ideogram 4.6 Realism
+    files:
+      - path: diffusion_models/ideogram-4.6.safetensors
+      - path: text_encoders/qwen3vl.safetensors
+      - path: vae/flux2-vae.safetensors
+      - path: loras/Ideogram-4.6/realism.safetensors
+        strength: 0.75
+      - path: loras/Ideogram-4.6/magic.safetensors
+        target: magic-prompt
+    recommended: {{width: 1024, height: 1024, steps: 12, cfg: 1, sampler: euler, scheduler: simple}}
+  - id: ideogram-4.6-realism-turbotime
+    family: ideogram-4.6
+    name: Ideogram 4.6 Realism TurboTime
+    files:
+      - path: diffusion_models/ideogram-4.6.safetensors
+      - path: text_encoders/qwen3vl.safetensors
+      - path: vae/flux2-vae.safetensors
+      - path: loras/Ideogram-4.6/realism.safetensors
+        strength: 0.75
+      - path: loras/Ideogram-4.6/turbotime.safetensors
+        strength: 1.0
+      - path: loras/Ideogram-4.6/magic.safetensors
+        target: magic-prompt
+    recommended: {{width: 1024, height: 1024, steps: 4, cfg: 1, sampler: euler, scheduler: simple}}
+",
+        model = file("model"),
+        te = file("text_encoder"),
+        vae = file("vae"),
+        lora = file("lora"),
+    );
+    let painter = Painter::start(lists, false).await;
+    let home = tempfile::tempdir().expect("home");
+    std::fs::write(home.path().join("catalog.yaml"), cat).expect("catalog");
+    let settings = home.path().join("config.yaml");
+    std::fs::write(
+        &settings,
+        format!(
+            "comfyui: {}\ncatalogs: [catalog.yaml]\nmanage_models: false\n",
+            painter.address
+        ),
+    )
+    .expect("settings");
+    let server = Server::start(home.path(), |command| {
+        command.arg("--config").arg(&settings);
+    });
+    Rig {
+        _home: home,
+        painter,
+        server,
+        http: reqwest::Client::new(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ideogram_46_edits_are_refused_on_comfyui_v047() {
+    let rig = start_ideogram_rig(IDEOGRAM_V047_LISTS).await;
+    let (_, pic) = rig.import("photo.png", png(512, 512)).await;
+    let (status, body) = rig
+        .post(
+            "/api/edits",
+            &json!({
+                "model": "ideogram-4.6-realism",
+                "inputs": [pic["id"]],
+                "prompt": "<Picture 1>の空を夜にして",
+                "count": 1
+            }),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Ideogram46Snapback"),
+        "{body}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ideogram_46_edits_support_magic_prompt_snapback_json_and_comparison() {
+    let rig = start_ideogram_rig(IDEOGRAM_V048_LISTS).await;
+    let (_, pic) = rig.import("photo.png", png(500, 600)).await;
+    let (status, many) = rig
+        .post(
+            "/api/edits/many",
+            &json!({
+                "models": ["ideogram-4.6-realism", "ideogram-4.6-realism-turbotime"],
+                "inputs": [pic["id"]],
+                "prompt": "<Picture 1>の空を夕焼けにして",
+                "count": 1,
+                "seed": 42
+            }),
+        )
+        .await;
+    assert_eq!(status, 201, "{many}");
+    let edits = many["edits"].as_array().unwrap();
+    assert_eq!(edits.len(), 2);
+    rig.made(&edits[0]["id"]).await;
+    rig.made(&edits[1]["id"]).await;
+    let prompts = rig.painter.prompts();
+    assert_eq!(prompts.len(), 2);
+    let g0 = rig.painter.graph(&prompts[0]);
+    let g1 = rig.painter.graph(&prompts[1]);
+    assert_eq!(g0["sigmas"]["inputs"]["steps"], 12);
+    assert_eq!(g1["sigmas"]["inputs"]["steps"], 4);
+    assert_eq!(
+        g0["magic-prompt"]["inputs"]["prompt"],
+        "image 1の空を夕焼けにして"
+    );
+    assert_eq!(g0["positive"]["inputs"]["clip"], json!(["text-encoder", 0]));
+    assert_eq!(g0["snapback"]["class_type"], "Ideogram46Snapback");
+    assert!(g0.get("lora-2").is_none());
+    assert_eq!(
+        g1["lora-2"]["inputs"]["lora_name"],
+        "Ideogram-4.6/turbotime.safetensors"
+    );
+
+    let json_prompt =
+        "{\n  \"instruction_caption\": \"Change sky of <Picture 1> to night, starry\"\n}";
+    let (status_json, edit_json) = rig
+        .post(
+            "/api/edits",
+            &json!({
+                "model": "ideogram-4.6-realism-turbotime",
+                "inputs": [pic["id"]],
+                "prompt": json_prompt,
+                "count": 1,
+                "seed": 77,
+                "snapback": false
+            }),
+        )
+        .await;
+    assert_eq!(status_json, 201, "{edit_json}");
+    rig.made(&edit_json["id"]).await;
+    let g_json = rig.painter.graph(rig.painter.prompts().last().unwrap());
+    assert!(g_json.get("magic-prompt").is_none(), "{g_json}");
+    assert!(g_json.get("snapback").is_none(), "{g_json}");
+    let sent_text = g_json["positive"]["inputs"]["text"].as_str().unwrap();
+    let parsed: Value = serde_json::from_str(sent_text).expect("valid JSON preserved");
+    assert_eq!(
+        parsed["instruction_caption"],
+        "Change sky of image 1 to night, starry"
+    );
+}

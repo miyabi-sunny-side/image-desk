@@ -34,6 +34,7 @@ const KNOWN_FAMILIES: readonly FamilyInfo[] = [
   { id: "minimax-h3-image", label: "H3-Image", loras: false, words: true },
   { id: "p-h3-image", label: "P-Image", loras: false, words: true },
   { id: "qwen-image-2.1", label: "Qwen-Image 2.1", loras: false, words: true },
+  { id: "ideogram-4.6", label: "Ideogram 4.6", loras: false, words: true },
 ];
 
 /** The families in the order they are offered, with the names their makers use. */
@@ -67,6 +68,43 @@ export function chosenFamily(): string | null {
 /** The name the makers of `family` use. */
 export function familyLabel(family: string): string {
   return KNOWN_FAMILIES.find((one) => one.id === family)?.label ?? family;
+}
+
+/** Short parenthetical suffix for a disabled `<option>` telling why `model` is unavailable. */
+export function modelUnavailableTag(
+  model: Pick<Model, "available" | "missing" | "missing_nodes">,
+): string {
+  if (model.available) {
+    return "";
+  }
+  const hasMissingFiles = model.missing.length > 0;
+  const hasMissingNodes = (model.missing_nodes?.length ?? 0) > 0;
+  if (hasMissingFiles && hasMissingNodes) {
+    return "（未導入・ComfyUI v0.48以降が必要）";
+  }
+  if (hasMissingNodes) {
+    return "（ComfyUI v0.48以降が必要）";
+  }
+  return "（未導入）";
+}
+
+/** Human-readable lines explaining why `model` cannot be used right now. */
+export function modelUnavailableReasons(
+  model: Pick<Model, "available" | "missing" | "missing_nodes">,
+): string[] {
+  if (model.available) {
+    return [];
+  }
+  const reasons: string[] = [];
+  if (model.missing_nodes !== undefined && model.missing_nodes.length > 0) {
+    reasons.push(
+      `ComfyUI v0.48 以降が必要です（不足ノード: ${model.missing_nodes.join("、")}）`,
+    );
+  }
+  if (model.missing.length > 0) {
+    reasons.push(`未導入ファイル: ${model.missing.join("、")}`);
+  }
+  return reasons.length > 0 ? reasons : ["ComfyUI に接続できません"];
 }
 
 /** `wanted` while it can be drawn with, else the first model that can be; null if none can. */

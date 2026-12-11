@@ -507,6 +507,11 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE orders ADD COLUMN tool_options TEXT;
     ALTER TABLE turnarounds ADD COLUMN seed INTEGER;
     ",
+    // 21: optional per-order and per-template edit options (Ideogram 4.6 Magic Prompt / Snapback)
+    "
+    ALTER TABLE orders ADD COLUMN edit_options TEXT;
+    ALTER TABLE templates ADD COLUMN edit_options TEXT;
+    ",
 ];
 
 /// Opens the database at `path`, made if it is not there, in WAL mode, and brings it to the

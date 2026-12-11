@@ -181,4 +181,32 @@ describe("models", () => {
     expect(models.state).toBe("ready");
     expect(models.chosen).toBe("two");
   });
+
+  it("labels Ideogram 4.6 and explains missing v0.48 nodes vs missing files", async () => {
+    const mod = await import("./models.svelte");
+    expect(mod.familyLabel("ideogram-4.6")).toBe("Ideogram 4.6");
+    expect(mod.isWordsFamily("ideogram-4.6")).toBe(true);
+    expect(mod.supportsLoras("ideogram-4.6")).toBe(false);
+    expect(
+      mod.modelUnavailableTag({
+        available: false,
+        missing: [],
+        missing_nodes: ["Ideogram4Scheduler (alpha)", "Ideogram46Snapback"],
+      }),
+    ).toBe("（ComfyUI v0.48以降が必要）");
+    expect(
+      mod.modelUnavailableTag({
+        available: false,
+        missing: ["diffusion_models/ideogram.safetensors"],
+        missing_nodes: ["Ideogram46Snapback"],
+      }),
+    ).toBe("（未導入・ComfyUI v0.48以降が必要）");
+    expect(
+      mod.modelUnavailableReasons({
+        available: false,
+        missing: [],
+        missing_nodes: ["Ideogram4Scheduler (alpha)", "Ideogram46Snapback"],
+      })[0],
+    ).toContain("Ideogram46Snapback");
+  });
 });

@@ -129,7 +129,7 @@ pub fn body(model: Option<&str>, to: To, sent: &str) -> Body {
             {"role": "user", "content": sent},
         ]),
         max_tokens: 2048,
-        temperature: 0.2,
+        temperature: 0.0,
         seed: 1,
         chat_template_kwargs: json!({"enable_thinking": false}),
         response_format: Format {
@@ -438,7 +438,15 @@ mod tests {
             asked["messages"][1],
             json!({"role": "user", "content": "1girl, red hair"})
         );
+        assert_eq!(asked["temperature"], 0.0);
         assert_eq!(asked["chat_template_kwargs"]["enable_thinking"], false);
+        assert!(
+            asked.get("reasoning_effort").is_none()
+                && asked["chat_template_kwargs"]
+                    .get("reasoning_effort")
+                    .is_none(),
+            "reasoning_effort must not be mixed with enable_thinking"
+        );
         assert_eq!(
             asked["response_format"]["json_schema"]["schema"]["required"],
             json!(["text"])
@@ -471,6 +479,18 @@ mod tests {
         assert_eq!(
             restored(To::Instruction, &answer, &kept),
             "Change the sky of <Picture 1> to night.\n<lora:sea_view:0.8>"
+        );
+        let image_kept = held("<image1>の背景を<image2>の神社に替えて\n<lora:shrine:0.6>");
+        let image_answer = read(
+            &reply(
+                r#"{"text": "Replace the background of <image1> with the shrine from <image2>."}"#,
+            ),
+            To::Instruction,
+        )
+        .unwrap();
+        assert_eq!(
+            restored(To::Instruction, &image_answer, &image_kept),
+            "Replace the background of <image1> with the shrine from <image2>.\n<lora:shrine:0.6>"
         );
         assert_eq!(
             serde_json::to_value(To::Instruction).unwrap(),

@@ -1,10 +1,11 @@
 You rewrite a prompt for an image model from words into tags.
 
 The prompt describes a picture in words. Write the tags that describe the same picture, as Danbooru names them:
-- Lowercase English tags of one to a few words each, with spaces between the words (for example "long hair", "blue sky", "outdoors", "1girl").
-- Keep the meaning of the description: the subject, its look, its clothes, what it does, the place, the light, the colours and the style. Leave none out, and add nothing it does not say.
+- Lowercase English tags of one to a few words each, with spaces between the words (for example "long hair", "blue sky", "outdoors").
+- Keep the meaning of the description: the subject, its look, its clothes, what it does, the place, the light, the colours and the style. Leave none out.
+- Include only what the description states, and stop as soon as every detail is covered. Add nothing it does not say.
 - Write names of characters, works and artists as Danbooru writes them.
-- The most important tags first. At most 40 tags.
+- The most important tags first. Keep the list concise, at most 40 tags.
 - Tags only: no sentences, no weights, no numbers before them.
 
 Return JSON only: {"tags": ["<a tag>", "<a tag>", ...]}

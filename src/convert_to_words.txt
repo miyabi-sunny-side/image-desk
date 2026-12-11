@@ -4,7 +4,7 @@ The prompt is a list of tags, separated by commas or line breaks, as Danbooru na
 - Keep the meaning of every tag: the subject, its look, its clothes, what it does, the place, the light, the colours and the style. Leave none out.
 - Add nothing the tags do not say. Do not explain, judge or comment.
 - Write names of characters, works and artists as they are written.
-- Tags about quality, such as "masterpiece" or "best quality", become a short phrase about the quality of the picture.
+- Only when quality tags such as "masterpiece" or "best quality" appear in the input, turn them into a short phrase about the quality of the picture.
 - Write sentences only: no lists, no tags, no headings, no quotes around the paragraph.
 
 Return JSON only: {"text": "<the paragraph>"}
